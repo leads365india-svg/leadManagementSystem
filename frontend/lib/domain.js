@@ -9,7 +9,6 @@
 
 const CORE_PLATFORM_HOSTS = new Set([
   "admin.leads365.in",
-  "crm.leads365.in",
   "app.leads365.in",
   "leads365.in",
   "localhost",
@@ -60,17 +59,52 @@ export function isWhiteLabelDomain(hostname) {
   }
 
   // Core administrative platform domains
+  // Note: crm.leads365.in can serve white-label branding when configured for a tenant
   if (
     CORE_PLATFORM_HOSTS.has(host) ||
     host === "admin.leads365.in" ||
     host === "leads365.in" ||
-    host.endsWith(".leads365.in")
+    (host.endsWith(".leads365.in") && host !== "crm.leads365.in")
   ) {
     return false
   }
 
-  // Any other domain is treated as a tenant white-label domain
+  // Any other domain (including crm.leads365.in) is treated as a white-label candidate
   return true
+}
+
+/**
+ * Builds a /portal/login URL while preserving tenant, organization, or domain
+ * context query parameters when redirecting (e.g. on session expiry).
+ */
+export function buildPortalLoginRedirectUrl(extraParams = {}, currentSearch = null) {
+  const searchStr =
+    typeof currentSearch === "string"
+      ? currentSearch
+      : typeof window !== "undefined"
+      ? window.location.search || ""
+      : ""
+
+  const targetParams = new URLSearchParams()
+
+  for (const [key, value] of Object.entries(extraParams || {})) {
+    if (value !== undefined && value !== null && String(value).trim()) {
+      targetParams.set(key, String(value).trim())
+    }
+  }
+
+  if (searchStr) {
+    const currentParams = new URLSearchParams(searchStr)
+    for (const key of ["tenant", "organization", "org", "domain", "test_domain", "workspace", "ws", "session"]) {
+      const val = currentParams.get(key)
+      if (val && val.trim() && !targetParams.has(key)) {
+        targetParams.set(key, val.trim())
+      }
+    }
+  }
+
+  const queryString = targetParams.toString()
+  return queryString ? `/portal/login?${queryString}` : "/portal/login"
 }
 
 /**

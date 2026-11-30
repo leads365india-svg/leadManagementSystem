@@ -105,7 +105,7 @@ export default function PortalLoginClient({
   const { login, user: authUser, status: authStatus, setActiveWorkspace, reloadWorkspaces } = useAuth()
 
   // Determine candidate domain status synchronously to prevent flash of generic form
-  const [effectiveHost] = useState(() => {
+  const [effectiveHost, setEffectiveHost] = useState(() => {
     if (typeof window !== "undefined") {
       const clientHost = normalizeHostname(window.location.hostname)
       const urlParams = new URLSearchParams(window.location.search)
@@ -116,7 +116,11 @@ export default function PortalLoginClient({
   })
 
   const [isWhiteLabelCandidate, setIsWhiteLabelCandidate] = useState(() => {
+    if (initialIsWhiteLabel) return true
     if (initialIsWhiteLabelCandidate) return true
+    if (initialHost === "crm.leads365.in" && !initialIsWhiteLabelCandidate) {
+      return false
+    }
     if (typeof window !== "undefined") {
       const clientHost = normalizeHostname(window.location.hostname)
       const urlParams = new URLSearchParams(window.location.search)
@@ -182,6 +186,7 @@ export default function PortalLoginClient({
     const queryHost = testDomain ? normalizeHostname(testDomain) : clientHost
     const domainIsCandidate = isWhiteLabelDomain(queryHost) || Boolean(testDomain)
 
+    setEffectiveHost(queryHost)
     setIsWhiteLabelCandidate(domainIsCandidate)
 
     // If initial SSR already resolved branding for this domain, skip full network call
@@ -223,12 +228,18 @@ export default function PortalLoginClient({
           return
         }
 
-        // 2. If domain is not white-labeled according to DB, transition out of skeleton
+        // 2. If domain is not white-labeled according to DB, transition cleanly
+        // Note: crm.leads365.in falls back to standard non-white-label portal when unconfigured
         if (isMounted) {
           setIsWhiteLabel(false)
           setTenantInfo(null)
-          if (domainIsCandidate) {
+          if (domainIsCandidate && queryHost !== "crm.leads365.in") {
             setDomainUnresolved(true)
+          } else {
+            setDomainUnresolved(false)
+            if (queryHost === "crm.leads365.in") {
+              setIsWhiteLabelCandidate(false)
+            }
           }
         }
 
@@ -254,8 +265,13 @@ export default function PortalLoginClient({
         if (isMounted) {
           setIsWhiteLabel(false)
           setTenantInfo(null)
-          if (domainIsCandidate) {
+          if (domainIsCandidate && queryHost !== "crm.leads365.in") {
             setDomainUnresolved(true)
+          } else {
+            setDomainUnresolved(false)
+            if (queryHost === "crm.leads365.in") {
+              setIsWhiteLabelCandidate(false)
+            }
           }
         }
       } finally {

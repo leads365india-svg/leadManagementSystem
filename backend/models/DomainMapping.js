@@ -23,7 +23,7 @@ const domainMappingSchema = new mongoose.Schema(
           const clean = v.toLowerCase().trim().replace(/^https?:\/\//i, "").split("/")[0].split(":")[0]
           if (
             clean === "leads365.in" ||
-            clean.endsWith(".leads365.in") ||
+            (clean.endsWith(".leads365.in") && clean !== "crm.leads365.in") ||
             clean === "localhost" ||
             clean.endsWith(".localhost") ||
             clean.endsWith(".vercel.app") ||

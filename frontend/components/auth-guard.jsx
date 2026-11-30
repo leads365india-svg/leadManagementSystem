@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react"
 import { usePathname, useRouter } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
-import { isWhiteLabelDomain } from "@/lib/domain"
+import { isWhiteLabelDomain, buildPortalLoginRedirectUrl } from "@/lib/domain"
 
 const PUBLIC_EXACT_ROUTES = new Set([
   "/",
@@ -51,14 +51,14 @@ export default function AuthGuard({ children }) {
     // On white-label domains, super-admin routes are strictly forbidden
     if (typeof window !== "undefined" && isWhiteLabelDomain(window.location.hostname)) {
       if (pathname.startsWith("/super-admin")) {
-        router.replace("/portal/login")
+        router.replace(buildPortalLoginRedirectUrl())
         return
       }
     }
 
     // If session check finished and user is not authenticated, redirect to portal login
     if (status === "unauthenticated") {
-      router.replace("/portal/login")
+      router.replace(buildPortalLoginRedirectUrl())
       return
     }
 
@@ -74,7 +74,7 @@ export default function AuthGuard({ children }) {
 
       if (!effectiveTenant) {
         if (typeof window !== "undefined" && isWhiteLabelDomain(window.location.hostname)) {
-          router.replace("/portal/login")
+          router.replace(buildPortalLoginRedirectUrl())
         } else {
           router.replace("/super-admin")
         }

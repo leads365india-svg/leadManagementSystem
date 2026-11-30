@@ -1,4 +1,4 @@
-import { isWhiteLabelDomain } from "@/lib/domain"
+import { isWhiteLabelDomain, buildPortalLoginRedirectUrl } from "@/lib/domain"
 
 // Robust API base URL normalization: trims whitespace, strips trailing slashes, ensures /api suffix
 const normalizeApiBase = (url) => {
@@ -148,8 +148,8 @@ class ApiClient {
                 const redirectUrl = window.location.pathname.startsWith("/super-admin")
                   ? "/super-admin/login?session=expired"
                   : data?.code === "CROSS_TENANT_SESSION_MISMATCH"
-                  ? "/portal/login?session=mismatch"
-                  : "/portal/login?session=expired"
+                  ? buildPortalLoginRedirectUrl({ session: "mismatch" })
+                  : buildPortalLoginRedirectUrl({ session: "expired" })
                 window.location.href = redirectUrl
               }
             }

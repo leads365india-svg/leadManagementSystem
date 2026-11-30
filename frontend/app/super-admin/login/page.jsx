@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { apiClient } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
-import { isWhiteLabelDomain } from "@/lib/domain"
+import { isWhiteLabelDomain, buildPortalLoginRedirectUrl } from "@/lib/domain"
 import {
   ShieldCheck,
   Lock,
@@ -53,7 +53,7 @@ export default function SuperAdminLoginPage() {
   useEffect(() => {
     // White-label domains must NEVER display Super Admin Login
     if (typeof window !== "undefined" && isWhiteLabelDomain(window.location.hostname)) {
-      router.replace("/portal/login")
+      router.replace(buildPortalLoginRedirectUrl())
       return
     }
 

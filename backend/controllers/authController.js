@@ -174,12 +174,31 @@ const login = async (req, res) => {
         })
       }
 
-      // Disallow Super Admin credentials from authenticating into a tenant-specific portal
+      // Disallow Super Admin credentials from authenticating into a tenant-specific portal or white-label domain
       if (cleanTenantId && !isSuperAdminPortal) {
         return res.status(403).json({
           success: false,
           error: "Access denied: Super Admin credentials cannot be used for tenant portal login.",
         })
+      }
+
+      const rawSuperDomain =
+        (req.body && req.body.domain) ||
+        req.headers["x-tenant-domain"] ||
+        req.headers["x-forwarded-host"] ||
+        req.headers.origin ||
+        ""
+      const cleanSuperDomain = sanitizeHostname(rawSuperDomain)
+      if (cleanSuperDomain && !isPlatformDomain(cleanSuperDomain)) {
+        const domainAccount = await getAccountByCustomDomainCached(cleanSuperDomain)
+        if (domainAccount) {
+          console.warn(`[Auth:SuperAdmin] Rejected login on dedicated white-label domain: ${cleanSuperDomain}`)
+          return res.status(403).json({
+            success: false,
+            error: "Access denied: Platform Super Admin accounts must sign in via the Super Admin portal.",
+            code: "SUPER_ADMIN_DOMAIN_MISMATCH",
+          })
+        }
       }
     } else {
       // Tenant / Client User Authentication Path
@@ -840,8 +859,9 @@ const getBranding = async (req, res) => {
       host === "::1" ||
       host.endsWith(".localhost") ||
       host.endsWith(".vercel.app") ||
-      host === "admin.leads365.in" ||
-      host === "leads365.in"
+      host.endsWith(".onrender.com") ||
+      host === "leads365.in" ||
+      (host.endsWith(".leads365.in") && host !== "crm.leads365.in")
     ) {
       return res.status(200).json({
         success: true,
@@ -858,7 +878,7 @@ const getBranding = async (req, res) => {
         success: true,
         data: {
           isWhiteLabel: false,
-          unconfiguredDomain: true,
+          ...(host === "crm.leads365.in" ? {} : { unconfiguredDomain: true }),
         },
       })
     }

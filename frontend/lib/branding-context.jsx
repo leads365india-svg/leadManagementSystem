@@ -1,6 +1,7 @@
 "use client"
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react"
+import { usePathname } from "next/navigation"
 import { apiClient } from "@/lib/api"
 import { isWhiteLabelDomain, normalizeHostname } from "@/lib/domain"
 import { useAuth } from "@/lib/auth-context"
@@ -25,6 +26,7 @@ const BrandingContext = createContext({
 })
 
 export function BrandingProvider({ children }) {
+  const pathname = usePathname()
   const { user } = useAuth()
   const [branding, setBranding] = useState(DEFAULT_BRANDING)
   const [isWhiteLabel, setIsWhiteLabel] = useState(false)
@@ -72,22 +74,26 @@ export function BrandingProvider({ children }) {
     const host = normalizeHostname(window.location.hostname)
     const urlParams = new URLSearchParams(window.location.search)
     const testDomain = urlParams.get("domain") || urlParams.get("test_domain") || ""
-    const queryTenant = urlParams.get("tenant") || ""
+    const queryTenant = urlParams.get("tenant") || urlParams.get("organization") || urlParams.get("org") || ""
+    const queryWorkspace = urlParams.get("workspace") || urlParams.get("ws") || ""
 
     const effectiveHost = testDomain ? normalizeHostname(testDomain) : host
     const domainIsWhiteLabel = isWhiteLabelDomain(effectiveHost) || Boolean(testDomain)
 
-    setIsWhiteLabel(domainIsWhiteLabel)
+    if (effectiveHost !== "crm.leads365.in") {
+      setIsWhiteLabel(domainIsWhiteLabel)
+    }
 
-    // Lookup identifier: domain host or test domain or query tenant
+    // Lookup identifier: domain host or test domain or query tenant/organization
     const lookupIdentifier = testDomain || (domainIsWhiteLabel ? effectiveHost : queryTenant)
     if (!lookupIdentifier) {
+      setIsWhiteLabel(false)
       return
     }
 
     try {
       setLoading(true)
-      const cacheKey = `__branding_${lookupIdentifier}`
+      const cacheKey = `__branding_${lookupIdentifier}${queryWorkspace ? `:${queryWorkspace}` : ""}`
       const cached = sessionStorage.getItem(cacheKey)
       if (cached) {
         try {
@@ -96,9 +102,10 @@ export function BrandingProvider({ children }) {
             const resolved = {
               ...DEFAULT_BRANDING,
               ...parsed,
-              isWhiteLabel: true,
+              isWhiteLabel: Boolean(parsed.isWhiteLabel),
             }
             setBranding(resolved)
+            setIsWhiteLabel(Boolean(resolved.isWhiteLabel))
             applyBrandingToDOM(resolved)
           }
         } catch (_e) {}
@@ -122,12 +129,13 @@ export function BrandingProvider({ children }) {
           isWhiteLabel: true,
         }
         setBranding(resolved)
+        setIsWhiteLabel(true)
         applyBrandingToDOM(resolved)
         try {
           sessionStorage.setItem(cacheKey, JSON.stringify(resolved))
         } catch (_e) {}
-      } else {
-        res = await apiClient.getTenantInfo(lookupIdentifier)
+      } else if (queryTenant || (!domainIsWhiteLabel && lookupIdentifier)) {
+        res = await apiClient.getTenantInfo(queryTenant || lookupIdentifier, queryWorkspace)
         if (res && res.success && res.data) {
           const data = res.data
           const resolved = {
@@ -142,14 +150,27 @@ export function BrandingProvider({ children }) {
             tenantId: data.accountId || "",
             accountId: data.accountId || "",
             status: data.status || "active",
-            isWhiteLabel: Boolean(domainIsWhiteLabel || data.customDomain),
+            isWhiteLabel: Boolean((domainIsWhiteLabel && effectiveHost !== "crm.leads365.in") || data.customDomain),
           }
           setBranding(resolved)
+          setIsWhiteLabel(resolved.isWhiteLabel)
           applyBrandingToDOM(resolved)
           try {
             sessionStorage.setItem(cacheKey, JSON.stringify(resolved))
           } catch (_e) {}
+        } else {
+          setIsWhiteLabel(false)
+          setBranding(DEFAULT_BRANDING)
+          try {
+            sessionStorage.removeItem(cacheKey)
+          } catch (_e) {}
         }
+      } else {
+        setIsWhiteLabel(false)
+        setBranding(DEFAULT_BRANDING)
+        try {
+          sessionStorage.removeItem(cacheKey)
+        } catch (_e) {}
       }
     } catch (err) {
       console.warn("Could not fetch domain branding for:", lookupIdentifier, err)
@@ -158,10 +179,10 @@ export function BrandingProvider({ children }) {
     }
   }, [applyBrandingToDOM])
 
-  // Initial domain branding check
+  // Initial domain branding check and re-check across route transitions
   useEffect(() => {
     resolveDomainBranding()
-  }, [resolveDomainBranding])
+  }, [resolveDomainBranding, pathname])
 
   // Apply resolved branding side-effects cleanly after commit
   useEffect(() => {

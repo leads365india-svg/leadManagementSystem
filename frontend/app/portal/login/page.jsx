@@ -8,9 +8,9 @@ import PortalLoginClient from "./portal-login-client"
  * Allows SSR to fetch and embed tenant branding in initial HTML before first paint,
  * eliminating any flash of generic "Client CRM Portal Login" or "Tenant Account ID".
  */
-const fetchServerBranding = cache(async (queryHost) => {
+const fetchServerBrandingResult = cache(async (queryHost) => {
   if (!queryHost || !isWhiteLabelDomain(queryHost)) {
-    return null
+    return { branding: null, confirmedNonWhiteLabel: true }
   }
 
   try {
@@ -33,14 +33,17 @@ const fetchServerBranding = cache(async (queryHost) => {
     if (res.ok) {
       const json = await res.json()
       if (json?.success && json?.data?.isWhiteLabel) {
-        return json.data
+        return { branding: json.data, confirmedNonWhiteLabel: false }
+      }
+      if (json?.success && json?.data && json.data.isWhiteLabel === false && queryHost === "crm.leads365.in") {
+        return { branding: null, confirmedNonWhiteLabel: true }
       }
     }
   } catch (_e) {
     // Graceful fallback for SSR; client component handles graceful skeleton hydration
   }
 
-  return null
+  return { branding: null, confirmedNonWhiteLabel: false }
 })
 
 export async function generateMetadata({ searchParams }) {
@@ -55,7 +58,7 @@ export async function generateMetadata({ searchParams }) {
   const testDomain = resolvedParams.domain || resolvedParams.test_domain || ""
   const queryHost = testDomain ? normalizeHostname(testDomain) : host
 
-  const branding = await fetchServerBranding(queryHost)
+  const { branding } = await fetchServerBrandingResult(queryHost)
 
   if (branding?.isWhiteLabel) {
     const brandTitle =
@@ -86,10 +89,11 @@ export default async function PortalLoginPage({ searchParams }) {
   const resolvedParams = searchParams ? await searchParams : {}
   const testDomain = resolvedParams.domain || resolvedParams.test_domain || ""
   const queryHost = testDomain ? normalizeHostname(testDomain) : host
-  const isWhiteLabelCandidate = isWhiteLabelDomain(queryHost) || Boolean(testDomain)
 
-  const initialBranding = await fetchServerBranding(queryHost)
+  const { branding: initialBranding, confirmedNonWhiteLabel } = await fetchServerBrandingResult(queryHost)
   const initialIsWhiteLabel = Boolean(initialBranding?.isWhiteLabel)
+  const initialIsWhiteLabelCandidate =
+    (isWhiteLabelDomain(queryHost) || Boolean(testDomain)) && !confirmedNonWhiteLabel
 
   return (
     <Suspense
@@ -102,7 +106,7 @@ export default async function PortalLoginPage({ searchParams }) {
       <PortalLoginClient
         initialBranding={initialBranding}
         initialHost={queryHost || host}
-        initialIsWhiteLabelCandidate={isWhiteLabelCandidate}
+        initialIsWhiteLabelCandidate={initialIsWhiteLabelCandidate}
         initialIsWhiteLabel={initialIsWhiteLabel}
         initialSearchParams={resolvedParams}
       />

@@ -3,7 +3,7 @@
 import React, { useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
-import { isWhiteLabelDomain } from "@/lib/domain"
+import { isWhiteLabelDomain, buildPortalLoginRedirectUrl } from "@/lib/domain"
 
 /**
  * Platform Root Entry Router (Phase 27)
@@ -32,7 +32,7 @@ export default function RootEntryPage() {
     // On white-label domains (e.g. crm.medical365.in), NEVER expose Super Admin routes
     if (isWhiteLabel) {
       if (status === "unauthenticated") {
-        router.replace("/portal/login")
+        router.replace(buildPortalLoginRedirectUrl())
         return
       }
       if (status === "authenticated" && user) {

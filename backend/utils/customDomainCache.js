@@ -49,9 +49,10 @@ const isPlatformDomain = (hostname) => {
   }
 
   // Core production & preview platform domains
+  // Note: crm.leads365.in may optionally resolve tenant white-label branding when configured
   if (
     clean === "leads365.in" ||
-    clean.endsWith(".leads365.in") ||
+    (clean.endsWith(".leads365.in") && clean !== "crm.leads365.in") ||
     clean.endsWith(".vercel.app") ||
     clean.endsWith(".onrender.com")
   ) {
@@ -234,6 +235,11 @@ const isCustomDomainAllowed = async (origin) => {
     if (origin.startsWith("http://") && !origin.startsWith("https://")) {
       return false
     }
+  }
+
+  // Always allow CRM portal host even if no white-label tenant mapping is configured yet
+  if (cleanHost === "crm.leads365.in") {
+    return true
   }
 
   try {

@@ -3,6 +3,7 @@
 import React, { useEffect } from "react"
 import { usePathname, useRouter } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
+import { buildPortalLoginRedirectUrl } from "@/lib/domain"
 
 export default function PortalLayout({ children }) {
   const pathname = usePathname()
@@ -15,7 +16,7 @@ export default function PortalLayout({ children }) {
     if (isLoginPage) return
 
     if (status === "unauthenticated") {
-      router.replace("/portal/login")
+      router.replace(buildPortalLoginRedirectUrl())
       return
     }
 
