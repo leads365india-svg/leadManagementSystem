@@ -15,7 +15,21 @@ const DEFAULT_CANONICAL_SOURCES = [
   {
     name: "Website",
     code: "website",
-    aliases: ["web", "site", "landing_page", "website_form", "wordpress", "wix", "web_webhook"],
+    aliases: [
+      "web",
+      "site",
+      "landing_page",
+      "website_form",
+      "wordpress",
+      "wix",
+      "web_webhook",
+      "html",
+      "html_form",
+      "html_webhook",
+      "php",
+      "react",
+      "nextjs",
+    ],
     color: "#2563eb",
     isSystem: true,
     description: "Inbound leads submitted via website contact forms and landing pages",
@@ -258,7 +272,12 @@ async function normalizeSource(tenantId, rawSource) {
   if (slugified.includes("wordpress") || slugified.startsWith("wp_")) {
     return "WordPress"
   }
-  if (slugified.includes("website") || slugified.includes("landing") || slugified.includes("web_form")) {
+  if (
+    slugified.includes("website") ||
+    slugified.includes("landing") ||
+    slugified.includes("web_form") ||
+    ["html", "html_form", "html_webhook", "php", "react", "nextjs"].includes(slugified)
+  ) {
     return "Website"
   }
 

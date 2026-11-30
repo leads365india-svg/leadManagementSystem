@@ -58,6 +58,58 @@ const normalizePhoneDigits = (phone) => {
   return phone.replace(/[^\d+]/g, "").trim()
 }
 
+const WEBSITE_INTEGRATION_TYPES = new Set([
+  "website",
+  "html",
+  "wordpress",
+  "php",
+  "react",
+  "nextjs",
+  "wix",
+])
+
+/**
+ * Resolves the default lead source for an integration when neither payload nor field mapping specifies one.
+ */
+const resolveDefaultIntegrationSource = (integration) => {
+  const customLeadSource =
+    typeof integration?.settings?.leadSource === "string"
+      ? integration.settings.leadSource.trim()
+      : ""
+  if (customLeadSource) return customLeadSource
+  return WEBSITE_INTEGRATION_TYPES.has(integration?.type)
+    ? "Website"
+    : integration?.type || "Website"
+}
+
+/**
+ * Reads a field value from either SDK customFields array ([{ key, value }]) or a plain customFields object.
+ */
+const getCustomFieldValue = (customFields, fieldName) => {
+  if (!customFields || !fieldName) return undefined
+  const lookup = String(fieldName).trim()
+  if (!lookup) return undefined
+  if (Array.isArray(customFields)) {
+    const match = customFields.find(
+      (item) => item && typeof item.key === "string" && item.key.trim() === lookup,
+    )
+    return match ? match.value : undefined
+  }
+  if (typeof customFields === "object") {
+    return customFields[lookup]
+  }
+  return undefined
+}
+
+const firstNonEmptyString = (...values) => {
+  for (const val of values) {
+    if (typeof val === "string" && val.trim()) {
+      return val.trim()
+    }
+  }
+  return ""
+}
+
 // Helper: Cryptographically verify email verification token or OTP proof using integration key
 const verifyEmailToken = async (email, token, rawApiKey, tenantId, strictMode = false) => {
   if (!email || !token || typeof token !== "string" || !rawApiKey) return false
@@ -504,7 +556,7 @@ async function intakeWebhookPayload({
         integrationType: integration.type,
         headers,
         rawPayload: body,
-        source: "Website",
+        source: resolveDefaultIntegrationSource(integration),
         status: "failed",
         httpStatus: 403,
         errorMessage: "Website lead integration is currently disabled for this account",
@@ -598,7 +650,7 @@ async function intakeWebhookPayload({
       idempotencyKey: idempotencyKey || null,
       headers,
       rawPayload: body,
-      source: "Website",
+      source: resolveDefaultIntegrationSource(integration),
       status: "received",
     })
     await event.save()
@@ -689,11 +741,16 @@ async function processIntakePayload({
     }
     // 1. Source Normalization
     const settings = integration.settings || {}
-    const defaultSource = settings.leadSource || (integration.type === "website" ? "Website" : integration.type)
+    const defaultSource = resolveDefaultIntegrationSource(integration)
+    const customFieldSource = firstNonEmptyString(
+      getCustomFieldValue(body.customFields, "source"),
+      getCustomFieldValue(body.customFields, "utm_source"),
+      getCustomFieldValue(body.customFields, "lead_source"),
+      getCustomFieldValue(body.customFields, "leadsource"),
+    )
     let rawSource =
-      body.source ||
-      body.utm_source ||
-      body.lead_source ||
+      firstNonEmptyString(body.source, body.utm_source, body.lead_source) ||
+      customFieldSource ||
       defaultSource
 
     // 2. Extract and sanitize fields (with field mapping support)
@@ -743,6 +800,15 @@ async function processIntakePayload({
       for (const map of integration.fieldMapping) {
         if (!map.sourceField || !map.targetField) continue
         let val = body[map.sourceField]
+        if (val === undefined || val === null || val === "") {
+          const cfKey = map.sourceField.startsWith("customFields.")
+            ? map.sourceField.slice(13)
+            : map.sourceField
+          const cfVal = getCustomFieldValue(body.customFields, cfKey)
+          if (cfVal !== undefined && cfVal !== null && cfVal !== "") {
+            val = cfVal
+          }
+        }
         if ((val === undefined || val === null || val === "") && map.defaultValue) {
           val = map.defaultValue
         }
@@ -776,7 +842,9 @@ async function processIntakePayload({
           else if (map.targetField === "formId") formId = processedVal
           else if (map.targetField === "company") company = processedVal
           else if (map.targetField === "landingPage") landingPage = processedVal
-          else if (map.targetField === "source") rawSource = processedVal
+          else if (map.targetField === "source") {
+            if (processedVal.trim()) rawSource = processedVal.trim()
+          }
           else {
             const cleanKey = map.targetField.startsWith("customFields.")
               ? map.targetField.slice(13)
@@ -1480,4 +1548,5 @@ module.exports = {
   replayEvent,
   migrateLegacyLeadFeedConfig,
   syncLegacyToIntegration,
+  resolveDefaultIntegrationSource,
 }

@@ -619,7 +619,7 @@ const sendTestLead = async (req, res) => {
         source: "Website",
         headers: req.headers,
         rawPayload: testPayload,
-        status: "pending",
+        status: "received",
         ipAddress: req.ip || "127.0.0.1",
       })
 
@@ -1844,7 +1844,12 @@ const testIntegrationById = async (req, res) => {
       email: incoming.email || `lead-${Date.now()}@example.com`,
       phone: incoming.phone || "+919876543210",
       message: incoming.message || (createRealLead ? `Real lead submitted via ${integration.name}` : `Testing website lead ingestion pipeline for ${integration.name}`),
-      source: incoming.source || integration.settings?.leadSource || (integration.type === "website" ? "Website" : integration.name),
+      source:
+        incoming.source ||
+        integration.settings?.leadSource ||
+        (["website", "html", "wordpress", "php", "react", "nextjs", "wix"].includes(integration.type)
+          ? "Website"
+          : integration.name),
       ...incoming,
     }
     testPayload.isTest = isTest
@@ -1858,7 +1863,7 @@ const testIntegrationById = async (req, res) => {
         source: testPayload.source,
         headers: req.headers,
         rawPayload: testPayload,
-        status: "pending",
+        status: "received",
         ipAddress: req.ip || "127.0.0.1",
       })
     }
