@@ -7,6 +7,11 @@ const { activity } = require("./activityService")
 const { normalizePhoneE164 } = require("../utils/phoneNormalizer")
 const { checkDirectObjectAccess, scopeFilter } = require("../utils/rbacScope")
 const { getTenantContext } = require("../middleware/tenantContext")
+const {
+  buildInitialRecordingSubdoc,
+  enrichCallsWithRecordingStatus,
+  ACTIVE_UPLOAD_TTL_MS,
+} = require("../utils/recordingStatusResolver")
 
 /**
  * Leads-365 CRM - Call Service (Phase 14)
@@ -183,10 +188,10 @@ async function logCall(params = {}) {
       clientCallId: trimmedClientCallId,
     }).setOptions({ skipTenantFilter: true })
 
-    const preConnectionStates = new Set(["", "ringing", "initiated", "dialing", "queued", "pending", "unanswered", "missed", "no-answer", "no_answer"])
-    const normalizedExistingDisp = String(existingCall.disposition || existingCall.callOutcome || "").trim().toLowerCase()
-    const normalizedIncomingDisp = String(disposition || "").trim().toLowerCase()
     if (existingCall) {
+      const preConnectionStates = new Set(["", "ringing", "initiated", "dialing", "queued", "pending", "unanswered", "missed", "no-answer", "no_answer"])
+      const normalizedExistingDisp = String(existingCall.disposition || existingCall.callOutcome || "").trim().toLowerCase()
+      const normalizedIncomingDisp = String(disposition || "").trim().toLowerCase()
       let updated = false
       if (
         disposition &&
@@ -223,10 +228,25 @@ async function logCall(params = {}) {
         existingCall.notes = notes.trim()
         updated = true
       }
-      if (recording && recording.fileId) {
-        existingCall.recording = { ...existingCall.recording, ...recording }
+      if (recording && (recording.fileId || recording.mp3FileId)) {
+        existingCall.recording = {
+          ...(existingCall.recording?.toObject ? existingCall.recording.toObject() : existingCall.recording || {}),
+          ...recording,
+        }
         existingCall.hasRecording = true
         updated = true
+      } else if (
+        recording &&
+        !["stored", "ready", "skipped_dnr", "expired"].includes(existingCall.recording?.status)
+      ) {
+        const recUpdate = buildInitialRecordingSubdoc({ recordingInput: recording })
+        if (recUpdate.status !== "none") {
+          existingCall.recording = {
+            ...(existingCall.recording?.toObject ? existingCall.recording.toObject() : existingCall.recording || {}),
+            ...recUpdate,
+          }
+          updated = true
+        }
       }
       if (updated) {
         await existingCall.save()
@@ -318,13 +338,7 @@ async function logCall(params = {}) {
     disposition: disposition ? String(disposition).trim() : (resolvedCreateStatus === "completed" ? "Interested" : resolvedCreateStatus),
     notes: notes ? String(notes).trim().slice(0, 2000) : "",
     source: ["android_sync", "whatsapp_voip", "manual", "exotel", "twilio", "mobile"].includes(source) ? source : "manual",
-    recording: {
-      fileId: recording?.fileId || null,
-      sizeBytes: recording?.sizeBytes || 0,
-      sha256: recording?.sha256 || "",
-      status: recording?.status || "pending",
-      expiresAt: recording?.expiresAt || null,
-    },
+    recording: buildInitialRecordingSubdoc({ recordingInput: recording }),
   })
 
   let savedCall
@@ -511,24 +525,106 @@ async function listCalls(query = {}, user = null, explicitTenantId = null) {
     if (query.startDate) filter.startedAt.$gte = new Date(query.startDate)
     if (query.endDate) filter.startedAt.$lte = new Date(query.endDate)
   }
+  const uploadCutoff = new Date(Date.now() - ACTIVE_UPLOAD_TTL_MS)
+  const pushAndCondition = (cond) => {
+    filter.$and = filter.$and || []
+    filter.$and.push(cond)
+  }
+
   if (query.recordingStatus) {
-    filter["recording.status"] = query.recordingStatus
+    const reqRecStatus = String(query.recordingStatus).trim().toLowerCase()
+    if (reqRecStatus === "uploading") {
+      pushAndCondition({
+        "recording.status": { $in: ["uploading", "pending"] },
+        "recording.sourceAvailable": true,
+        "recording.uploadTaskId": { $nin: [null, ""] },
+        "recording.uploadState": { $in: ["queued", "uploading"] },
+        "recording.uploadUpdatedAt": { $gte: uploadCutoff },
+      })
+    } else if (reqRecStatus === "none") {
+      pushAndCondition({
+        $or: [
+          { "recording.status": "none" },
+          { "recording.status": { $exists: false } },
+          { "recording.status": null },
+          {
+            "recording.status": { $in: ["pending", "uploading"] },
+            $or: [
+              { "recording.sourceAvailable": { $ne: true } },
+              { "recording.uploadTaskId": { $in: [null, ""] } },
+              { "recording.uploadTaskId": { $exists: false } },
+              {
+                "recording.uploadState": { $ne: "uploading" },
+                "recording.uploadUpdatedAt": { $lt: uploadCutoff },
+              },
+            ],
+          },
+        ],
+      })
+    } else if (reqRecStatus === "failed") {
+      pushAndCondition({
+        "recording.status": { $nin: ["stored", "ready", "skipped_dnr", "expired"] },
+        $or: [
+          { "recording.status": "failed" },
+          { "recording.uploadState": "failed" },
+          { "recording.isPermanentFailure": true },
+        ],
+      })
+    } else if (reqRecStatus === "processing") {
+      pushAndCondition({
+        $or: [
+          { "recording.status": "processing" },
+          {
+            "recording.conversionStatus": "processing",
+            "recording.status": { $nin: ["stored", "failed", "skipped_dnr", "expired"] },
+          },
+        ],
+      })
+    } else if (reqRecStatus === "unavailable") {
+      pushAndCondition({
+        $or: [
+          { "recording.status": "unavailable" },
+          {
+            "recording.status": { $in: ["stored", "ready"] },
+            "recording.fileId": null,
+            "recording.mp3FileId": null,
+            "recording.imagekitUrl": { $in: [null, ""] },
+            "recording.imagekitMp3Url": { $in: [null, ""] },
+          },
+        ],
+      })
+    } else if (reqRecStatus === "expired" || reqRecStatus === "purged") {
+      filter["recording.status"] = { $in: ["expired", "purged"] }
+    } else if (reqRecStatus === "stored" || reqRecStatus === "playable" || reqRecStatus === "ready") {
+      filter["recording.status"] = { $in: ["stored", "ready"] }
+    } else {
+      filter["recording.status"] = query.recordingStatus
+    }
   }
   if (query.hasRecording === "true" || query.hasRecording === true) {
     filter["recording.status"] = "stored"
+    pushAndCondition({
+      $or: [
+        { "recording.fileId": { $ne: null } },
+        { "recording.mp3FileId": { $ne: null } },
+        { "recording.imagekitUrl": { $nin: [null, ""] } },
+        { "recording.imagekitMp3Url": { $nin: [null, ""] } },
+        { "metadata.recordingUrl": { $nin: [null, ""] } },
+      ],
+    })
   } else if (query.hasRecording === "false" || query.hasRecording === false) {
-    filter["recording.status"] = { $ne: "stored" }
+    filter["recording.status"] = { $nin: ["stored", "ready"] }
   }
   if (query.missingRecording === "true" || query.missingRecording === true) {
     filter.status = "completed"
-    filter["recording.status"] = { $ne: "stored" }
+    filter["recording.status"] = { $nin: ["stored", "ready"] }
   }
 
   const pageNum = Math.max(1, parseInt(query.page, 10) || 1)
   const limitNum = Math.min(100, Math.max(1, parseInt(query.limit, 10) || 20))
   const skip = (pageNum - 1) * limitNum
 
-  const [calls, total] = await Promise.all([
+  const [rawCalls, total] = await Promise.all([
     Call.find(filter)
       .setOptions({ skipTenantFilter: true })
       .sort({ startedAt: -1 })
@@ -539,6 +635,8 @@ async function listCalls(query = {}, user = null, explicitTenantId = null) {
       .lean(),
     Call.countDocuments(filter).setOptions({ skipTenantFilter: true }),
   ])
+
+  const calls = await enrichCallsWithRecordingStatus(rawCalls)
 
   return {
     success: true,
@@ -590,6 +688,21 @@ async function getCallMetrics(queryOrTenantId = {}, maybeQuery = {}) {
     if (query.endDate) matchStage.startedAt.$lte = new Date(query.endDate)
   }
 
+  const hasStoredAudioExpr = {
+    $and: [
+      { $in: ["$recording.status", ["stored", "ready"]] },
+      {
+        $or: [
+          { $ne: [{ $ifNull: ["$recording.fileId", null] }, null] },
+          { $ne: [{ $ifNull: ["$recording.mp3FileId", null] }, null] },
+          { $ne: [{ $ifNull: ["$recording.imagekitUrl", ""] }, ""] },
+          { $ne: [{ $ifNull: ["$recording.imagekitMp3Url", ""] }, ""] },
+          { $ne: [{ $ifNull: ["$metadata.recordingUrl", ""] }, ""] },
+        ],
+      },
+    ],
+  }
+
   const [summary] = await Call.aggregate([
     { $match: matchStage },
     {
@@ -608,7 +721,7 @@ async function getCallMetrics(queryOrTenantId = {}, maybeQuery = {}) {
           $sum: { $cond: [{ $eq: ["$status", "completed"] }, 1, 0] },
         },
         withRecordingCount: {
-          $sum: { $cond: [{ $eq: ["$recording.status", "stored"] }, 1, 0] },
+          $sum: { $cond: [hasStoredAudioExpr, 1, 0] },
         },
         missingRecordingCount: {
           $sum: {
@@ -616,7 +729,7 @@ async function getCallMetrics(queryOrTenantId = {}, maybeQuery = {}) {
               {
                 $and: [
                   { $eq: ["$status", "completed"] },
-                  { $ne: ["$recording.status", "stored"] },
+                  { $not: [hasStoredAudioExpr] },
                 ],
               },
               1,
@@ -651,11 +764,33 @@ async function getCallMetrics(queryOrTenantId = {}, maybeQuery = {}) {
     { $sort: { count: -1 } },
   ])
 
+  const uploadCutoff = new Date(Date.now() - ACTIVE_UPLOAD_TTL_MS)
   const byRecordingStatus = await Call.aggregate([
     { $match: matchStage },
     {
       $group: {
-        _id: { $ifNull: ["$recording.status", "none"] },
+        _id: {
+          $switch: {
+            branches: [
+              {
+                case: {
+                  $and: [
+                    { $in: ["$recording.status", ["uploading", "pending"]] },
+                    { $eq: ["$recording.sourceAvailable", true] },
+                    { $ne: [{ $ifNull: ["$recording.uploadTaskId", ""] }, ""] },
+                    { $gte: ["$recording.uploadUpdatedAt", uploadCutoff] },
+                  ],
+                },
+                then: "uploading",
+              },
+              {
+                case: { $in: ["$recording.status", ["pending", "uploading", null]] },
+                then: "none",
+              },
+            ],
+            default: { $ifNull: ["$recording.status", "none"] },
+          },
+        },
         count: { $sum: 1 },
       },
     },

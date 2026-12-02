@@ -6,6 +6,7 @@ const recordingStorage = require("../services/recordingStorage")
 const { checkDirectObjectAccess } = require("../utils/rbacScope")
 const audit = require("../services/auditService")
 const { getEffectiveTenant } = require("../middleware/tenantContext")
+const { enrichCallsWithRecordingStatus } = require("../utils/recordingStatusResolver")
 
 /**
  * Leads-365 CRM - Call & Device Controller (Phase 14)
@@ -191,10 +192,12 @@ const getCallById = async (req, res) => {
       })
     }
 
+    const [enrichedCall] = await enrichCallsWithRecordingStatus([call])
+
     return res.status(200).json({
       success: true,
-      data: call,
-      call,
+      data: enrichedCall,
+      call: enrichedCall,
     })
   } catch (err) {
     console.error("[CallController GetById Error]:", err)

@@ -8,6 +8,7 @@ const { Activity } = require("../models/Activity")
 const callService = require("./callService")
 const { getJwtSecret } = require("../middleware/authMiddleware")
 const { normalizePhoneE164 } = require("../utils/phoneNormalizer")
+const { buildInitialRecordingSubdoc } = require("../utils/recordingStatusResolver")
 
 /**
  * Leads-365 CRM - Mobile Sync Service (Phase 15)
@@ -196,6 +197,71 @@ async function reportMobileCall({ tenantId, agentId, deviceId, callData = {} }) 
     recording = {},
   } = callData
 
+  const normalizedUploadStatus = String(
+    callData.recording_upload_status ||
+      callData.recordingUploadStatus ||
+      recording?.uploadState ||
+      recording?.status ||
+      "",
+  )
+    .trim()
+    .toLowerCase()
+  const rawSourceAvailable =
+    callData.recording_available ??
+    callData.recordingAvailable ??
+    callData.recording_found ??
+    callData.recordingFound ??
+    recording?.sourceAvailable
+  const explicitTaskId =
+    callData.upload_task_id || callData.uploadTaskId || recording?.uploadTaskId || null
+  const normalizedRecordingInput = buildInitialRecordingSubdoc({
+    recordingInput: {
+      ...(recording && typeof recording === "object" ? recording : {}),
+      status:
+        normalizedUploadStatus === "failed" ||
+        normalizedUploadStatus === "upload_failed" ||
+        normalizedUploadStatus === "permanent_failure"
+          ? "failed"
+          : normalizedUploadStatus === "uploading" || normalizedUploadStatus === "queued"
+            ? "uploading"
+            : normalizedUploadStatus === "skipped_dnr"
+              ? "skipped_dnr"
+              : normalizedUploadStatus === "none" ||
+                  normalizedUploadStatus === "no_recording" ||
+                  normalizedUploadStatus === "not_found"
+                ? "none"
+                : recording?.status,
+      sourceAvailable: rawSourceAvailable === true,
+      uploadTaskId:
+        explicitTaskId ||
+        (rawSourceAvailable === true &&
+        ["uploading", "queued", "in_progress"].includes(normalizedUploadStatus) &&
+        clientCallId
+          ? `mobile_${String(clientCallId).trim()}`
+          : null),
+      uploadState:
+        normalizedUploadStatus === "uploading" || normalizedUploadStatus === "in_progress"
+          ? "uploading"
+          : normalizedUploadStatus === "queued"
+            ? "queued"
+            : normalizedUploadStatus === "failed" ||
+                normalizedUploadStatus === "upload_failed" ||
+                normalizedUploadStatus === "permanent_failure"
+              ? "failed"
+              : undefined,
+      failureReason:
+        callData.recording_failure_reason ||
+        callData.recordingFailureReason ||
+        recording?.failureReason ||
+        null,
+      isPermanentFailure: Boolean(
+        callData.recording_permanent_failure ??
+          callData.recordingPermanentFailure ??
+          recording?.isPermanentFailure,
+      ),
+    },
+  })
+
   if (!rawNumber) {
     const err = new Error("Phone number is required to log a call")
     err.status = 400
@@ -212,6 +278,34 @@ async function reportMobileCall({ tenantId, agentId, deviceId, callData = {} }) 
     }).setOptions({ skipTenantFilter: true })
 
     if (existingCall) {
+      if (
+        !["stored", "ready", "skipped_dnr", "expired"].includes(existingCall.recording?.status) &&
+        (normalizedRecordingInput.status === "uploading" ||
+          normalizedRecordingInput.status === "failed" ||
+          rawSourceAvailable === false ||
+          ["none", "no_recording", "not_found"].includes(normalizedUploadStatus))
+      ) {
+        const currentRec = existingCall.recording?.toObject
+          ? existingCall.recording.toObject()
+          : existingCall.recording || {}
+        existingCall.recording = {
+          ...currentRec,
+          status:
+            normalizedRecordingInput.status === "uploading"
+              ? "uploading"
+              : normalizedRecordingInput.status === "failed"
+                ? "failed"
+                : "none",
+          uploadTaskId: normalizedRecordingInput.uploadTaskId || currentRec.uploadTaskId || null,
+          uploadState: normalizedRecordingInput.uploadState || "none",
+          sourceAvailable: Boolean(normalizedRecordingInput.sourceAvailable),
+          uploadStartedAt: normalizedRecordingInput.uploadStartedAt || currentRec.uploadStartedAt || null,
+          uploadUpdatedAt: new Date(),
+          failureReason: normalizedRecordingInput.failureReason || null,
+          isPermanentFailure: Boolean(normalizedRecordingInput.isPermanentFailure),
+        }
+        await existingCall.save().catch(() => {})
+      }
       return {
         success: true,
         call: existingCall,
@@ -236,7 +330,7 @@ async function reportMobileCall({ tenantId, agentId, deviceId, callData = {} }) 
     source: callData.source === "whatsapp_voip" ? "whatsapp_voip" : "android_sync",
     startedAt,
     endedAt,
-    recording,
+    recording: normalizedRecordingInput,
     actor: { id: agentId, role: "agent", name: "Mobile Agent" },
   })
 
@@ -312,7 +406,17 @@ async function reportMobileCall({ tenantId, agentId, deviceId, callData = {} }) 
  * Pre-flight verification for audio recording upload ticket (Phase 15 / 16 integration).
  * Verifies call exists, belongs to agent, is linked to a lead, and DNR is not active.
  */
-async function issueRecordingTicket({ tenantId, agentId, callId, deviceId = null, tokenVersion = undefined, workspaceId = null }) {
+async function issueRecordingTicket({
+  tenantId,
+  agentId,
+  callId,
+  deviceId = null,
+  tokenVersion = undefined,
+  workspaceId = null,
+  sourceAvailable = false,
+  uploadTaskId = null,
+  uploadState = null,
+}) {
   if (!callId) {
     const err = new Error("Missing callId")
     err.statusCode = 400
@@ -402,12 +506,43 @@ async function issueRecordingTicket({ tenantId, agentId, callId, deviceId = null
 
   const expiresAt = new Date(Date.now() + 30 * 60 * 1000)
 
+  // Only track an active upload task when the caller confirms the source recording exists
+  // and the call does not already have a stored/terminal recording status.
+  let activeUploadTaskId = uploadTaskId || call.recording?.uploadTaskId || null
+  const currentRecStatus = call.recording?.status
+  const canTrackActiveUpload =
+    sourceAvailable === true &&
+    !["stored", "ready", "skipped_dnr", "expired", "purged"].includes(currentRecStatus)
+
+  if (canTrackActiveUpload) {
+    const now = new Date()
+    activeUploadTaskId = activeUploadTaskId || `ticket_${call._id}_${now.getTime()}`
+    await Call.updateOne(
+      { _id: call._id, "recording.status": { $nin: ["stored", "ready", "skipped_dnr", "expired", "purged"] } },
+      {
+        $set: {
+          "recording.status": "uploading",
+          "recording.uploadTaskId": activeUploadTaskId,
+          "recording.uploadState": uploadState === "uploading" ? "uploading" : "queued",
+          "recording.sourceAvailable": true,
+          "recording.uploadStartedAt": call.recording?.uploadStartedAt || now,
+          "recording.uploadUpdatedAt": now,
+          "recording.failureReason": null,
+          "recording.isPermanentFailure": false,
+        },
+      },
+    )
+      .setOptions({ skipTenantFilter: true })
+      .catch(() => {})
+  }
+
   return {
     eligible: true,
     callId: call._id,
     leadId: call.leadId,
     uploadUrl: `/api/calls/${call._id}/recording`,
     ticket: ticketToken,
+    uploadTaskId: activeUploadTaskId,
     expiresAt: expiresAt.toISOString(),
     maxSizeBytes: 52428800, // 50MB maximum audio payload
     acceptedFormats: ["audio/mp4", "audio/m4a", "audio/3gpp", "audio/aac", "audio/mpeg", "audio/wav"],

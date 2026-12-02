@@ -20,6 +20,7 @@ const { normalizePhoneE164 } = require("../utils/phoneNormalizer")
 const assignmentService = require("../services/assignmentService")
 const audit = require("../services/auditService")
 const { Activity } = require("../models/Activity")
+const { enrichCallsWithRecordingStatus } = require("../utils/recordingStatusResolver")
 
 const getLeads = async (req, res) => {
   try {
@@ -255,7 +256,7 @@ const getLeads = async (req, res) => {
               },
               {
                 hasRecording: true,
-                "recording.status": { $nin: ["pending", "skipped_dnr", "expired", "failed"] },
+                "recording.status": { $nin: ["pending", "none", "uploading", "processing", "unavailable", "skipped_dnr", "expired", "purged", "failed"] },
                 ...hasAudioFileFilter,
               },
             ],
@@ -605,7 +606,7 @@ const getLeadById = async (req, res) => {
             },
             {
               hasRecording: true,
-              "recording.status": { $nin: ["pending", "skipped_dnr", "expired", "failed"] },
+              "recording.status": { $nin: ["pending", "none", "uploading", "processing", "unavailable", "skipped_dnr", "expired", "purged", "failed"] },
               ...hasAudioFileFilter,
             },
           ],
@@ -1397,9 +1398,11 @@ const getLeadCalls = async (req, res) => {
       callQuery.tenantId = req.user.tenantId
     }
     applyWorkspaceScope(callQuery, req)
-    const calls = await Call.find(callQuery)
+    const rawCalls = await Call.find(callQuery)
       .sort({ startTimeMs: -1, createdAt: -1 })
       .lean()
+
+    const calls = await enrichCallsWithRecordingStatus(rawCalls)
 
     return res.status(200).json({
       success: true,

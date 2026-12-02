@@ -12,6 +12,7 @@ const {
   mobileLogout,
   mobileRevokeDevice,
   uploadMobileRecording,
+  updateMobileRecordingStatus,
   streamCallRecording,
   getMobilePolicy,
   setMobileRecordingSyncPause,
@@ -134,6 +135,7 @@ router.post("/calls/:id/recording-ticket", authenticateAnyMobile, (req, res, nex
 // ----------------------------------------------------
 // Phase 8: Call Recording Streaming Upload & Playback
 // ----------------------------------------------------
+router.post("/calls/:callId/recording-status", authenticateAnyMobile, updateMobileRecordingStatus)
 router.put("/calls/:callId/recording", authenticateRecordingUpload, uploadMobileRecording)
 router.get("/calls/:callId/recording", authenticateAnyMobile, streamCallRecording)
 

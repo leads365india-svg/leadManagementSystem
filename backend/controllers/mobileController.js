@@ -13,6 +13,10 @@ const Account = require("../models/Account")
 const Device = require("../models/Device")
 const { getJwtSecret } = require("../middleware/authMiddleware")
 const { getEffectiveTenant, applyWorkspaceScope } = require("../middleware/tenantContext")
+const {
+  buildInitialRecordingSubdoc,
+  enrichCallsWithRecordingStatus,
+} = require("../utils/recordingStatusResolver")
 
 // Escape special characters before compiling user-supplied regex patterns
 const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
@@ -23,6 +27,132 @@ const maskPhone = (phone) => {
   const cleaned = phone.trim()
   if (cleaned.length <= 4) return "****"
   return `${cleaned.slice(0, 2)}****${cleaned.slice(-2)}`
+}
+
+/**
+ * Normalizes mobile upload status payloads into canonical Call.recording subdocuments.
+ * Never infers uploading status when source availability or upload task context is missing.
+ */
+function buildMobileRecordingInput(body = {}, clientCallId = null) {
+  const b = body && typeof body === "object" ? body : {}
+  const nestedRec = b.recording && typeof b.recording === "object" ? b.recording : {}
+  const rawUploadStatus = String(
+    b.recording_upload_status ||
+      b.recordingUploadStatus ||
+      nestedRec.uploadState ||
+      nestedRec.status ||
+      "",
+  )
+    .trim()
+    .toLowerCase()
+  const rawSourceAvailable =
+    b.recording_available ??
+    b.recordingAvailable ??
+    b.recording_found ??
+    b.recordingFound ??
+    nestedRec.sourceAvailable
+  const explicitTaskId = b.upload_task_id || b.uploadTaskId || nestedRec.uploadTaskId || null
+
+  const mappedStatus =
+    rawUploadStatus === "failed" ||
+    rawUploadStatus === "upload_failed" ||
+    rawUploadStatus === "permanent_failure"
+      ? "failed"
+      : rawUploadStatus === "uploading" || rawUploadStatus === "queued" || rawUploadStatus === "in_progress"
+        ? "uploading"
+        : rawUploadStatus === "processing"
+          ? "processing"
+          : rawUploadStatus === "skipped_dnr"
+            ? "skipped_dnr"
+            : rawUploadStatus === "unavailable"
+              ? "unavailable"
+              : rawUploadStatus === "none" ||
+                  rawUploadStatus === "no_recording" ||
+                  rawUploadStatus === "not_found" ||
+                  rawUploadStatus === "source_missing"
+                ? "none"
+                : nestedRec.status
+
+  const resolvedTaskId =
+    explicitTaskId ||
+    (rawSourceAvailable === true &&
+    ["uploading", "queued", "in_progress"].includes(rawUploadStatus) &&
+    clientCallId
+      ? `mobile_${String(clientCallId).trim()}`
+      : null)
+
+  return buildInitialRecordingSubdoc({
+    recordingInput: {
+      ...nestedRec,
+      status: mappedStatus,
+      sourceAvailable: rawSourceAvailable === true,
+      uploadTaskId: resolvedTaskId,
+      uploadState:
+        rawUploadStatus === "uploading" || rawUploadStatus === "in_progress"
+          ? "uploading"
+          : rawUploadStatus === "queued"
+            ? "queued"
+            : rawUploadStatus === "failed" ||
+                rawUploadStatus === "upload_failed" ||
+                rawUploadStatus === "permanent_failure"
+              ? "failed"
+              : nestedRec.uploadState,
+      failureReason:
+        b.recording_failure_reason || b.recordingFailureReason || nestedRec.failureReason || null,
+      isPermanentFailure: Boolean(
+        b.recording_permanent_failure ??
+          b.recordingPermanentFailure ??
+          nestedRec.isPermanentFailure,
+      ),
+    },
+  })
+}
+
+function hasExplicitMobileRecordingFields(body = {}) {
+  if (!body || typeof body !== "object") return false
+  return (
+    body.recording_available !== undefined ||
+    body.recordingAvailable !== undefined ||
+    body.recording_found !== undefined ||
+    body.recordingFound !== undefined ||
+    body.recording_upload_status !== undefined ||
+    body.recordingUploadStatus !== undefined ||
+    body.upload_task_id !== undefined ||
+    body.uploadTaskId !== undefined ||
+    body.recording_failure_reason !== undefined ||
+    body.recordingFailureReason !== undefined ||
+    body.recording_permanent_failure !== undefined ||
+    body.recordingPermanentFailure !== undefined ||
+    (body.recording && typeof body.recording === "object" && Object.keys(body.recording).length > 0)
+  )
+}
+
+function applyMobileRecordingUpdateToDoc(callDoc, body = {}, now = new Date()) {
+  if (!callDoc || !hasExplicitMobileRecordingFields(body)) return false
+  const currentStatus = callDoc.recording?.status
+  if (["stored", "ready", "skipped_dnr", "expired", "purged"].includes(currentStatus)) {
+    return false
+  }
+  const nextRec = buildMobileRecordingInput(body, callDoc.clientCallId)
+  const existingRec = callDoc.recording?.toObject
+    ? callDoc.recording.toObject()
+    : callDoc.recording || {}
+
+  callDoc.recording = {
+    ...existingRec,
+    status: nextRec.status,
+    uploadTaskId: nextRec.uploadTaskId || existingRec.uploadTaskId || null,
+    uploadState: nextRec.uploadState,
+    sourceAvailable: nextRec.sourceAvailable,
+    uploadStartedAt: nextRec.uploadStartedAt || existingRec.uploadStartedAt || null,
+    uploadUpdatedAt: now,
+    failureReason: nextRec.failureReason || null,
+    isPermanentFailure: Boolean(nextRec.isPermanentFailure),
+  }
+  if (["none", "failed", "unavailable", "uploading", "skipped_dnr"].includes(nextRec.status)) {
+    callDoc.hasRecording = false
+  }
+  return true
 }
 
 /**
@@ -839,6 +969,9 @@ const reportMobileCall = async (req, res) => {
         existingCall.workspaceId = resolvedWorkspaceId
         isUpdated = true
       }
+      if (applyMobileRecordingUpdateToDoc(existingCall, req.body)) {
+        isUpdated = true
+      }
       if (isUpdated) {
         await existingCall.save()
       }
@@ -932,6 +1065,7 @@ const reportMobileCall = async (req, res) => {
         if (resolvedWorkspaceId && !matchedCall.workspaceId) {
           matchedCall.workspaceId = resolvedWorkspaceId
         }
+        applyMobileRecordingUpdateToDoc(matchedCall, req.body)
         await matchedCall.save()
 
         let matchedInteractionLead = lead
@@ -984,6 +1118,7 @@ const reportMobileCall = async (req, res) => {
       nextFollowUpAt: next_followup_at || null,
       simId: sim_id ? sim_id.trim() : null,
       source: isWhatsAppVoip ? "whatsapp_voip" : "android_sync",
+      recording: buildMobileRecordingInput(req.body, trimmedClientCallId),
       metadata: {
         reportedVia: "android_app",
         reportedAt: Date.now(),
@@ -1065,15 +1200,17 @@ const getMobileCalls = async (req, res) => {
       query.agentId = user.id
     }
 
-    const calls = await Call.find(query)
+    const rawCalls = await Call.find(query)
       .sort({ startTimeMs: -1 })
       .limit(50)
       .lean()
 
+    const calls = await enrichCallsWithRecordingStatus(rawCalls)
+
     const formattedCalls = calls.map((c) => {
       const isCloud = c.source === "ai_receptionist" || Boolean(c.metadata?.aiReceptionist)
       const isWhatsApp = c.source === "whatsapp_voip"
-      const isRecReady = Boolean(c.hasRecording || (c.recording && (c.recording.status === "ready" || c.recording.status === "stored")))
+      const isRecReady = Boolean(c.isRecordingPlayable)
       return ({
       ...c,
       id: c._id.toString(),
@@ -1811,7 +1948,31 @@ const uploadMobileRecording = async (req, res) => {
       "audio/x-m4a",
       "application/octet-stream"
     ]
+    const markPreStreamUploadFailure = async (reason) => {
+      if (
+        !["stored", "ready", "skipped_dnr", "expired", "purged"].includes(call.recording?.status) &&
+        (call.recording?.status === "uploading" || req.headers["x-upload-task-id"])
+      ) {
+        await Call.updateOne(
+          { _id: call._id, "recording.status": { $nin: ["stored", "ready", "skipped_dnr", "expired", "purged"] } },
+          {
+            $set: {
+              hasRecording: false,
+              "recording.status": "failed",
+              "recording.uploadState": "failed",
+              "recording.failureReason": reason,
+              "recording.isPermanentFailure": true,
+              "recording.uploadUpdatedAt": new Date(),
+            },
+          },
+        )
+          .setOptions({ skipTenantFilter: true })
+          .catch(() => {})
+      }
+    }
+
     if (!validMimeTypes.includes(mimeType)) {
+      await markPreStreamUploadFailure(`Unsupported Media Type: ${mimeType}`)
       return res.status(415).json({
         success: false,
         error: `Unsupported Media Type: ${mimeType}. Permitted audio formats: m4a, mp3, aac, amr, wav, 3gpp.`,
@@ -1822,6 +1983,7 @@ const uploadMobileRecording = async (req, res) => {
     const MAX_FILE_SIZE = 50 * 1024 * 1024 // 50MB
     const contentLength = parseInt(req.headers["content-length"], 10)
     if (contentLength && contentLength > MAX_FILE_SIZE) {
+      await markPreStreamUploadFailure(`File size exceeded 50MB limit (${contentLength} bytes)`)
       return res.status(413).json({
         success: false,
         error: `File size exceeds the 50MB maximum permitted limit (Content-Length: ${contentLength} bytes).`,
@@ -1874,6 +2036,7 @@ const uploadMobileRecording = async (req, res) => {
       retentionDays: 30,
       allowOverwrite: true,
       allowUnmatchedReview: Boolean(!call.leadId || call.isUnlinked),
+      uploadTaskId: req.headers["x-upload-task-id"] || null,
     })
 
     try {
@@ -2723,6 +2886,11 @@ async function getRecordingTicket(req, res) {
       deviceId: req.device?._id || null,
       tokenVersion: req.user?.tokenVersion,
       workspaceId,
+      sourceAvailable: Boolean(
+        req.body?.sourceAvailable ?? req.body?.recording_available ?? req.body?.recordingAvailable,
+      ),
+      uploadTaskId: req.body?.uploadTaskId || req.body?.upload_task_id || null,
+      uploadState: req.body?.uploadState || req.body?.recording_upload_status || null,
     })
 
     return res.status(200).json({
@@ -2773,6 +2941,74 @@ async function getDeviceStatus(req, res) {
 }
 
 
+/**
+ * Updates active upload / failure status for an existing call recording without
+ * altering call direction, duration, disposition, or completion status.
+ * POST /api/mobile/v1/calls/:callId/recording-status
+ */
+async function updateMobileRecordingStatus(req, res) {
+  try {
+    const user = req.user
+    if (!user || (!user.tenantId && user.role !== "super_admin")) {
+      return res.status(401).json({ success: false, error: "Authentication required." })
+    }
+
+    const callId = (req.params.callId || "").trim()
+    if (!callId) {
+      return res.status(400).json({ success: false, error: "callId parameter is required" })
+    }
+
+    const isObjectId = mongoose.Types.ObjectId.isValid(callId)
+    const callQuery = {
+      $or: [{ clientCallId: callId }, ...(isObjectId ? [{ _id: callId }] : [])],
+    }
+    if (user.role !== "super_admin") {
+      callQuery.tenantId = user.tenantId
+    }
+    applyWorkspaceScope(callQuery, req)
+
+    const call = await Call.findOne(callQuery).setOptions({ skipTenantFilter: true })
+    if (!call) {
+      return res.status(404).json({ success: false, error: "Call record not found" })
+    }
+
+    const isTenantAdmin = user.role === "account_admin" || user.role === "super_admin"
+    const currentUserId = (user._id || user.id || "").toString()
+    const isCallAgent = call.agentId && currentUserId && call.agentId.toString() === currentUserId
+    if (!isTenantAdmin && !isCallAgent) {
+      return res.status(403).json({
+        success: false,
+        error: "Access denied: Only the assigned agent or admin can update recording status.",
+      })
+    }
+
+    const normalizedPayload = {
+      ...(req.body || {}),
+      recording_upload_status:
+        req.body?.recording_upload_status ?? req.body?.recordingUploadStatus ?? req.body?.status,
+    }
+    const updated = applyMobileRecordingUpdateToDoc(call, normalizedPayload)
+    if (updated) {
+      await call.save()
+    }
+
+    const [enrichedCall] = await enrichCallsWithRecordingStatus([call])
+    return res.status(200).json({
+      success: true,
+      updated,
+      call: enrichedCall,
+      recording: enrichedCall?.recording,
+      recordingDisplayStatus: enrichedCall?.recordingDisplayStatus,
+    })
+  } catch (err) {
+    console.error("Error in updateMobileRecordingStatus:", err.message)
+    return res.status(500).json({
+      success: false,
+      error: "Failed to update recording status: " + err.message,
+    })
+  }
+}
+
 module.exports = {
   // Mobile v1 / Android Client API
   syncMobileLeads,
@@ -2780,6 +3016,7 @@ module.exports = {
   linkCallToLead,
   getMobileCalls,
   uploadMobileRecording,
+  updateMobileRecordingStatus,
   streamCallRecording,
   streamRecordingByPath,
   streamAudioFile,

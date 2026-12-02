@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useCallback } from "react"
 import { createPortal } from "react-dom"
 import { useRouter } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
+import { useBranding } from "@/lib/branding-context"
 import { apiClient } from "@/lib/api"
 import {
   Bell,
@@ -53,6 +54,7 @@ function saveAlertHistory(user, history) {
 export default function FollowUpAlertManager() {
   const router = useRouter()
   const { user } = useAuth()
+  const { branding } = useBranding()
   const [activeAlerts, setActiveAlerts] = useState([])
   const [browserPermission, setBrowserPermission] = useState("default")
   const [mounted, setMounted] = useState(false)
@@ -98,7 +100,7 @@ export default function FollowUpAlertManager() {
         const body = `${action} • ${task.customerPhone || task.lead?.phone || "Phone not listed"}`
         const notification = new Notification(title, {
           body,
-          icon: "/favicon.svg",
+          icon: branding?.logoUrl || "/favicon.svg",
           tag: `followup_${task.id || task._id}_${alertType}`,
         })
 
@@ -111,7 +113,7 @@ export default function FollowUpAlertManager() {
         console.warn("Could not display browser notification:", err)
       }
     },
-    [router]
+    [router, branding?.logoUrl]
   )
 
   // Core evaluation of pending follow-ups

@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback, useMemo, Suspense } from "reac
 import Link from "next/link"
 import dynamic from "next/dynamic"
 import { apiClient } from "@/lib/api"
+import { resolveCallRecordingUIState, isCallRecordingPlayable } from "@/lib/recording-status"
 import { toast } from "react-hot-toast"
 import Breadcrumb from "@/components/breadcrumb"
 
@@ -44,6 +45,90 @@ import {
   BarChart3,
   SlidersHorizontal,
 } from "lucide-react"
+
+function CallRecordingStatusCell({ call, isPlaying, onTogglePlay }) {
+  const recState = resolveCallRecordingUIState(call)
+
+  if (recState.key === "playable") {
+    return (
+      <button
+        type="button"
+        onClick={onTogglePlay}
+        className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-lg border transition shadow-2xs ${
+          isPlaying
+            ? "bg-indigo-600 text-white border-indigo-700 ring-2 ring-indigo-400/30"
+            : "bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200"
+        }`}
+        title="Play audio recording in browser"
+      >
+        <Mic className="w-3.5 h-3.5" />
+        <span>{isPlaying ? "Playing" : "Play"}</span>
+      </button>
+    )
+  }
+
+  if (recState.key === "skipped_dnr") {
+    return (
+      <span
+        className="inline-flex items-center gap-1 text-[10px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md"
+        title="Excluded by Do-Not-Record compliance"
+      >
+        <Shield className="w-3 h-3 text-rose-500" /> Skipped (DNR)
+      </span>
+    )
+  }
+
+  if (recState.key === "expired") {
+    return (
+      <span
+        className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md"
+        title="Purged after 30-day retention"
+      >
+        <Clock className="w-3 h-3 text-amber-500" /> Purged (30d)
+      </span>
+    )
+  }
+
+  if (recState.key === "uploading") {
+    return (
+      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
+        <RefreshCw className="w-3 h-3 animate-spin text-amber-600" /> Uploading
+      </span>
+    )
+  }
+
+  if (recState.key === "processing") {
+    return (
+      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-700 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-md">
+        <RefreshCw className="w-3 h-3 animate-spin text-sky-600" /> Processing
+      </span>
+    )
+  }
+
+  if (recState.key === "failed") {
+    return (
+      <span
+        className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md"
+        title={call.recording?.failureReason || "Recording upload permanently failed"}
+      >
+        <AlertCircle className="w-3 h-3 text-rose-600" /> Upload Failed
+      </span>
+    )
+  }
+
+  if (recState.key === "unavailable") {
+    return (
+      <span
+        className="inline-flex items-center gap-1 text-[11px] font-medium text-orange-700 bg-orange-50 border border-orange-200 px-2 py-0.5 rounded-md"
+        title="Recording file or URL is invalid or unavailable"
+      >
+        <AlertCircle className="w-3 h-3 text-orange-500" /> Unavailable
+      </span>
+    )
+  }
+
+  return <span className="text-slate-400 text-[11px]">No Recording</span>
+}
 
 export default function CallReportsPage() {
   return (
@@ -145,6 +230,11 @@ function CallReportsClient() {
       if (sourceFilter !== "all") query.source = sourceFilter
       if (recordingFilter === "stored") query.hasRecording = "true"
       else if (recordingFilter === "missing") query.missingRecording = "true"
+      else if (recordingFilter === "none") query.recordingStatus = "none"
+      else if (recordingFilter === "uploading") query.recordingStatus = "uploading"
+      else if (recordingFilter === "processing") query.recordingStatus = "processing"
+      else if (recordingFilter === "failed") query.recordingStatus = "failed"
+      else if (recordingFilter === "unavailable") query.recordingStatus = "unavailable"
       else if (recordingFilter === "expired") query.recordingStatus = "expired"
       else if (recordingFilter === "skipped_dnr") query.recordingStatus = "skipped_dnr"
 
@@ -555,6 +645,11 @@ function CallReportsClient() {
                 >
                   <option value="all">All Audio</option>
                   <option value="stored">Has Stored Recording</option>
+                  <option value="uploading">Uploading</option>
+                  <option value="processing">Processing</option>
+                  <option value="failed">Upload Failed</option>
+                  <option value="unavailable">Unavailable</option>
+                  <option value="none">No Recording</option>
                   <option value="missing">Missing Recording</option>
                   <option value="skipped_dnr">Skipped (DNR)</option>
                   <option value="expired">Purged (30d)</option>
@@ -702,39 +797,15 @@ function CallReportsClient() {
 
                           {/* Recording */}
                           <td className="px-5 py-4 whitespace-nowrap">
-                            {call.recording?.status === "stored" || call.recording?.status === "ready" ? (
-                              <button
-                                type="button"
-                                onClick={() => setActivePlayingCall(activePlayingCall?._id === (call._id || call.id) ? null : call)}
-                                className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-lg border transition shadow-2xs ${
-                                  activePlayingCall?._id === (call._id || call.id)
-                                    ? "bg-indigo-600 text-white border-indigo-700 ring-2 ring-indigo-400/30"
-                                    : "bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200"
-                                }`}
-                                title="Play audio recording in browser"
-                              >
-                                <Mic className="w-3.5 h-3.5" />
-                                <span>{activePlayingCall?._id === (call._id || call.id) ? "Playing" : "Play"}</span>
-                              </button>
-                            ) : call.recording?.status === "skipped_dnr" ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md" title="Excluded by Do-Not-Record compliance">
-                                <Shield className="w-3 h-3 text-rose-500" /> Skipped (DNR)
-                              </span>
-                            ) : call.recording?.status === "expired" ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md" title="Purged after 30-day retention">
-                                <Clock className="w-3 h-3 text-amber-500" /> Purged (30d)
-                              </span>
-                            ) : call.recording?.status === "pending" ? (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md">
-                                <RefreshCw className="w-3 h-3 animate-spin text-amber-600" /> Uploading
-                              </span>
-                            ) : call.status === "completed" ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md" title="Call completed but no recording was uploaded">
-                                <AlertCircle className="w-3 h-3 text-slate-400" /> Missing Audio
-                              </span>
-                            ) : (
-                              <span className="text-slate-400 text-[11px]">No Recording</span>
-                            )}
+                            <CallRecordingStatusCell
+                              call={call}
+                              isPlaying={activePlayingCall?._id === (call._id || call.id)}
+                              onTogglePlay={() =>
+                                setActivePlayingCall(
+                                  activePlayingCall?._id === (call._id || call.id) ? null : call,
+                                )
+                              }
+                            />
                           </td>
 
                           {/* Started At */}
@@ -745,7 +816,7 @@ function CallReportsClient() {
                           {/* Actions */}
                           <td className="px-5 py-4 whitespace-nowrap text-right">
                             <div className="flex items-center justify-end space-x-1">
-                              {Boolean(call.hasRecording || call.recording?.status === "stored" || call.recording?.fileId || call.recording?.mp3FileId || call.recordingUrl) && (
+                              {isCallRecordingPlayable(call) && (
                                 <Link
                                   href={`/dashboard/ai-call-intelligence?callId=${call._id || call.id}`}
                                   className="p-1.5 text-indigo-500 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg transition"

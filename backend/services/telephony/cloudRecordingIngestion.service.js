@@ -65,7 +65,7 @@ class CloudRecordingIngestionService extends EventEmitter {
           clientCallId: callSid,
           tenantId,
           source: "ai_receptionist",
-          recording: { status: "pending" },
+          recording: { status: "none" },
           createdAt: new Date(),
         }
         inMemoryStore.calls.set(callSid, call)
@@ -78,7 +78,7 @@ class CloudRecordingIngestionService extends EventEmitter {
           tenantId,
           clientCallId: callSid,
           source: "ai_receptionist",
-          recording: { status: "pending" },
+          recording: { status: "none" },
         })
       }
     }

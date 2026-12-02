@@ -13,10 +13,6 @@ const inter = Inter({ subsets: ["latin"] })
 export const metadata = {
   title: "LeadFlow - Lead Management System",
   description: "Streamline your sales process with comprehensive lead tracking and management",
-  icons: {
-    icon: "/favicon.svg",
-    shortcut: "/favicon.ico",
-  },
 }
 
 export default function RootLayout({ children }) {

@@ -27,9 +27,51 @@ const recordingSubSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["pending", "ready", "stored", "expired", "failed", "none", "skipped_dnr"],
-      default: "pending",
+      enum: [
+        "none",
+        "pending",
+        "uploading",
+        "processing",
+        "ready",
+        "stored",
+        "expired",
+        "purged",
+        "failed",
+        "unavailable",
+        "skipped_dnr",
+      ],
+      default: "none",
       index: true,
+    },
+    uploadTaskId: {
+      type: String,
+      default: null,
+      index: true,
+    },
+    uploadState: {
+      type: String,
+      enum: ["none", "queued", "uploading", "completed", "failed"],
+      default: "none",
+    },
+    sourceAvailable: {
+      type: Boolean,
+      default: false,
+    },
+    uploadStartedAt: {
+      type: Date,
+      default: null,
+    },
+    uploadUpdatedAt: {
+      type: Date,
+      default: null,
+    },
+    failureReason: {
+      type: String,
+      default: null,
+    },
+    isPermanentFailure: {
+      type: Boolean,
+      default: false,
     },
     expiresAt: {
       type: Date,
@@ -343,12 +385,38 @@ function syncCallFields(doc) {
     doc.callOutcome = doc.disposition
   }
 
-  // Sync recording flag & status
-  if (doc.hasRecording && doc.recording && doc.recording.status === "pending") {
+  // Sync recording flag & status without ever promoting unbacked calls to ready
+  const hasRecordingReference = Boolean(
+    doc.recording?.fileId ||
+      doc.recording?.mp3FileId ||
+      doc.recordingFileId ||
+      doc.recording?.imagekitUrl ||
+      doc.recording?.imagekitMp3Url ||
+      doc.metadata?.recordingUrl ||
+      doc.recordingUrl ||
+      doc.audioUrl,
+  )
+  if (
+    doc.hasRecording &&
+    doc.recording &&
+    (doc.recording.status === "pending" || doc.recording.status === "none") &&
+    hasRecordingReference
+  ) {
     doc.recording.status = "ready"
   }
-  if (doc.recording && (doc.recording.status === "stored" || doc.recording.status === "ready")) {
+  if (
+    doc.recording &&
+    (doc.recording.status === "stored" || doc.recording.status === "ready") &&
+    hasRecordingReference
+  ) {
     doc.hasRecording = true
+  } else if (
+    doc.recording &&
+    ["none", "skipped_dnr", "expired", "purged", "failed", "unavailable", "uploading"].includes(
+      doc.recording.status,
+    )
+  ) {
+    doc.hasRecording = false
   }
 
   // Normalize empty clientCallId to null before persistence

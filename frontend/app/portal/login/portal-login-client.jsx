@@ -6,6 +6,7 @@ import Link from "next/link"
 import { apiClient } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
 import { isWhiteLabelDomain, normalizeHostname } from "@/lib/domain"
+import { applyFaviconToDocument } from "@/lib/favicon"
 import { toast } from "react-hot-toast"
 import {
   Building2,
@@ -157,7 +158,7 @@ export default function PortalLoginClient({
   const passwordInputRef = useRef(null)
   const isSubmittingRef = useRef(false)
 
-  // Apply theme styling and document title
+  // Apply theme styling, document title, and tenant favicon
   const applyBrandingVisuals = useCallback((brand) => {
     if (typeof window === "undefined" || !brand) return
     const brandTitle = brand.browserPageTitle || brand.displayName || brand.companyName
@@ -167,6 +168,9 @@ export default function PortalLoginClient({
     const color = brand.brandPrimaryColor || brand.primaryColor
     if (color) {
       document.documentElement.style.setProperty("--brand-primary", color)
+    }
+    if (brand.logoUrl) {
+      applyFaviconToDocument(brand.logoUrl)
     }
   }, [])
 
@@ -258,6 +262,9 @@ export default function PortalLoginClient({
               tenantRes.data.companyName
             if (brandTitle) {
               document.title = `${brandTitle} - Sign In`
+            }
+            if (tenantRes.data.logoUrl) {
+              applyFaviconToDocument(tenantRes.data.logoUrl)
             }
           }
         }

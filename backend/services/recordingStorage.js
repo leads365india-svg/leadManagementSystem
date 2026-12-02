@@ -202,6 +202,9 @@ async function validateUploadEligibility({ callId, tenantId, user, allowUnmatche
   if (!privacyCheck.allowed) {
     call.recording = call.recording || {}
     call.recording.status = "skipped_dnr"
+    call.recording.uploadState = "none"
+    call.recording.sourceAvailable = false
+    call.hasRecording = false
     await call.save()
 
     const err = new Error(privacyCheck.message || "Recording rejected: Lead has Do-Not-Record (DNR) enabled")
@@ -252,6 +255,11 @@ async function processAndConvertGridFSRecording({
       call.recording.sizeBytes = bytesWritten
       call.recording.sha256 = computedSha256
       call.recording.status = "stored"
+      call.recording.uploadState = "completed"
+      call.recording.sourceAvailable = true
+      call.recording.failureReason = null
+      call.recording.isPermanentFailure = false
+      call.recording.uploadUpdatedAt = new Date()
       call.recording.expiresAt = expiresAt
       call.recording.conversionStatus = "failed"
       call.recording.codec = probe.codec || "unknown"
@@ -279,6 +287,11 @@ async function processAndConvertGridFSRecording({
     call.recording.sizeBytes = bytesWritten
     call.recording.sha256 = computedSha256
     call.recording.status = "stored"
+    call.recording.uploadState = "completed"
+    call.recording.sourceAvailable = true
+    call.recording.failureReason = null
+    call.recording.isPermanentFailure = false
+    call.recording.uploadUpdatedAt = new Date()
     call.recording.expiresAt = expiresAt
     call.recording.duration = duration
     call.recording.codec = probe.codec
@@ -443,6 +456,7 @@ async function streamUpload({
   allowUnmatchedReview = false,
   allowOverwrite = false,
   workspaceId = null,
+  uploadTaskId = null,
 }) {
   // Validate eligibility before reading any audio stream
   const readStream = inputReadStream || inputStream
@@ -486,6 +500,38 @@ async function streamUpload({
   const bucket = getBucket()
   await ensureGridFSIndexes()
 
+  const activeTaskId = uploadTaskId || call.recording?.uploadTaskId || `upload_${call._id}_${Date.now()}`
+  const wasAlreadyStored = Boolean(call.recording?.status === "stored" && call.recording?.fileId)
+  if (!wasAlreadyStored) {
+    const uploadNow = new Date()
+    call.recording = call.recording || {}
+    call.recording.status = "uploading"
+    call.recording.uploadTaskId = activeTaskId
+    call.recording.uploadState = "uploading"
+    call.recording.sourceAvailable = true
+    call.recording.uploadStartedAt = call.recording.uploadStartedAt || uploadNow
+    call.recording.uploadUpdatedAt = uploadNow
+    call.recording.failureReason = null
+    call.recording.isPermanentFailure = false
+    await Call.updateOne(
+      { _id: call._id, tenantId, "recording.status": { $nin: ["stored", "ready", "skipped_dnr", "expired"] } },
+      {
+        $set: {
+          "recording.status": "uploading",
+          "recording.uploadTaskId": activeTaskId,
+          "recording.uploadState": "uploading",
+          "recording.sourceAvailable": true,
+          "recording.uploadStartedAt": call.recording.uploadStartedAt,
+          "recording.uploadUpdatedAt": uploadNow,
+          "recording.failureReason": null,
+          "recording.isPermanentFailure": false,
+        },
+      },
+    )
+      .setOptions({ skipTenantFilter: true })
+      .catch(() => {})
+  }
+
   const safeFilename = filename || `call_${call._id}_${Date.now()}.m4a`
   const expiresAt = new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000)
 
@@ -518,6 +564,25 @@ async function streamUpload({
         uploadStream.destroy()
         await bucket.delete(uploadStream.id).catch(() => {})
       } catch (_) {}
+      if (!wasAlreadyStored) {
+        await Call.updateOne(
+          { _id: call._id, tenantId, "recording.status": { $nin: ["stored", "ready", "skipped_dnr", "expired"] } },
+          {
+            $set: {
+              hasRecording: false,
+              "recording.status": "failed",
+              "recording.uploadState": "failed",
+              "recording.failureReason": err && err.message ? String(err.message).slice(0, 300) : "Upload failed",
+              "recording.isPermanentFailure": Boolean(
+                err?.isPermanentFailure || err?.statusCode === 413 || err?.statusCode === 415,
+              ),
+              "recording.uploadUpdatedAt": new Date(),
+            },
+          },
+        )
+          .setOptions({ skipTenantFilter: true })
+          .catch(() => {})
+      }
       reject(err)
     }
 
@@ -562,6 +627,21 @@ async function streamUpload({
         const previousFileId = call.recording?.fileId
         const previousMp3FileId = call.recording?.mp3FileId
 
+        // Mark recording as processing while transcoding/metadata extraction runs
+        await Call.updateOne(
+          { _id: call._id, tenantId, "recording.status": { $nin: ["stored", "ready", "skipped_dnr", "expired"] } },
+          {
+            $set: {
+              "recording.status": "processing",
+              "recording.conversionStatus": "processing",
+              "recording.uploadState": "completed",
+              "recording.uploadUpdatedAt": new Date(),
+            },
+          },
+        )
+          .setOptions({ skipTenantFilter: true })
+          .catch(() => {})
+
         // Run MP3 conversion and duration extraction
         let conversionResult = null
         try {
@@ -588,10 +668,17 @@ async function streamUpload({
           // Fallback: Ensure basic stored status and metadata are set even if conversion failed
           call.hasRecording = true
           call.recording = {
+            ...(call.recording?.toObject ? call.recording.toObject() : call.recording || {}),
             fileId: uploadStream.id,
             sizeBytes: bytesWritten,
             sha256: computedSha256,
             status: "stored",
+            uploadTaskId: activeTaskId,
+            uploadState: "completed",
+            sourceAvailable: true,
+            failureReason: null,
+            isPermanentFailure: false,
+            uploadUpdatedAt: new Date(),
             expiresAt,
             conversionStatus: "failed",
           }

@@ -171,7 +171,7 @@ async function runTests() {
     })
 
     assert(callRawPhone.phoneNormalized === "+919876543210", "Pre-save hook normalized raw 10-digit number to +919876543210")
-    assert(callRawPhone.recording && callRawPhone.recording.status === "pending", "Default recording subdocument initialized with status='pending'")
+    assert(callRawPhone.recording && callRawPhone.recording.status === "none", "Default recording subdocument initialized with status='none'")
     assert(callRawPhone.tenantId === tenantA, "TenantIsolationPlugin applied tenantId automatically")
 
     console.log("\n--- TEST GROUP 3: PHONE MATCHING HELPER (findLeadByPhoneNumber) ---")

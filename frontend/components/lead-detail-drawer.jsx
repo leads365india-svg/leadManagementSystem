@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import Link from "next/link"
 import { useAuth } from "@/lib/auth-context"
 import { apiClient, API_BASE_URL } from "@/lib/api"
+import { resolveCallRecordingUIState } from "@/lib/recording-status"
 import InBrowserAudioPlayer from "@/components/in-browser-audio-player"
 import { toast } from "react-hot-toast"
 import {
@@ -2023,26 +2024,65 @@ export default function LeadDetailDrawer({
                               <span>{c.agentId?.name || "Agent"}</span>
                             </div>
                             <div className="flex items-center space-x-1.5">
-                              {c.recording?.status === "stored" || c.recording?.status === "ready" || c.hasRecording ? (
-                                <button
-                                  type="button"
-                                  onClick={() => setPlayingCallId(playingCallId === (c._id || c.id || c.clientCallId) ? null : (c._id || c.id || c.clientCallId))}
-                                  className="inline-flex items-center text-indigo-600 hover:text-indigo-800 font-bold gap-1 px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 transition"
-                                >
-                                  <Mic className="w-3 h-3" />
-                                  <span>{playingCallId === (c._id || c.id || c.clientCallId) ? "Hide Player" : "Play Recording"}</span>
-                                </button>
-                              ) : c.recording?.status === "skipped_dnr" ? (
-                                <span className="inline-flex items-center text-rose-600 text-[10px] font-semibold gap-1">
-                                  <Shield className="w-3 h-3" /> Skipped (DNR)
-                                </span>
-                              ) : c.recording?.status === "expired" ? (
-                                <span className="inline-flex items-center text-amber-600 text-[10px] font-semibold gap-1">
-                                  <Clock className="w-3 h-3" /> Purged (30d)
-                                </span>
-                              ) : (
-                                <span className="text-slate-400">No recording</span>
-                              )}
+                              {(() => {
+                                const recState = resolveCallRecordingUIState(c)
+                                const cId = c._id || c.id || c.clientCallId
+                                if (recState.key === "playable") {
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() => setPlayingCallId(playingCallId === cId ? null : cId)}
+                                      className="inline-flex items-center text-indigo-600 hover:text-indigo-800 font-bold gap-1 px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 transition"
+                                    >
+                                      <Mic className="w-3 h-3" />
+                                      <span>{playingCallId === cId ? "Hide Player" : "Play Recording"}</span>
+                                    </button>
+                                  )
+                                }
+                                if (recState.key === "skipped_dnr") {
+                                  return (
+                                    <span className="inline-flex items-center text-rose-600 text-[10px] font-semibold gap-1">
+                                      <Shield className="w-3 h-3" /> Skipped (DNR)
+                                    </span>
+                                  )
+                                }
+                                if (recState.key === "expired") {
+                                  return (
+                                    <span className="inline-flex items-center text-amber-600 text-[10px] font-semibold gap-1">
+                                      <Clock className="w-3 h-3" /> Purged (30d)
+                                    </span>
+                                  )
+                                }
+                                if (recState.key === "uploading") {
+                                  return (
+                                    <span className="inline-flex items-center text-amber-700 text-[10px] font-semibold gap-1">
+                                      <RefreshCw className="w-3 h-3 animate-spin" /> Uploading
+                                    </span>
+                                  )
+                                }
+                                if (recState.key === "processing") {
+                                  return (
+                                    <span className="inline-flex items-center text-sky-700 text-[10px] font-semibold gap-1">
+                                      <RefreshCw className="w-3 h-3 animate-spin" /> Processing
+                                    </span>
+                                  )
+                                }
+                                if (recState.key === "failed") {
+                                  return (
+                                    <span className="inline-flex items-center text-rose-700 text-[10px] font-semibold gap-1">
+                                      <AlertCircle className="w-3 h-3" /> Upload Failed
+                                    </span>
+                                  )
+                                }
+                                if (recState.key === "unavailable") {
+                                  return (
+                                    <span className="inline-flex items-center text-orange-700 text-[10px] font-semibold gap-1">
+                                      <AlertCircle className="w-3 h-3" /> Unavailable
+                                    </span>
+                                  )
+                                }
+                                return <span className="text-slate-400">No Recording</span>
+                              })()}
                               <span>•</span>
                               <span>{c.startedAt ? new Date(c.startedAt).toLocaleString() : "—"}</span>
                             </div>

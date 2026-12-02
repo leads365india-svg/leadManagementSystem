@@ -139,7 +139,12 @@ async function ingestAudioRecording({
     notes: notes || (lead ? `Manual audio upload: ${safeName}` : `Unmatched manual upload: ${safeName}`),
     source: "manual",
     recording: {
-      status: "pending",
+      status: "uploading",
+      uploadTaskId: `manual_ingest_${Date.now()}`,
+      uploadState: "uploading",
+      sourceAvailable: true,
+      uploadStartedAt: new Date(),
+      uploadUpdatedAt: new Date(),
       sizeBytes: contentLength || 0,
     },
   })
@@ -159,10 +164,15 @@ async function ingestAudioRecording({
       contentLength,
       expectedSha256,
       allowUnmatchedReview: true, // Allow review queue staging
+      uploadTaskId: call.recording.uploadTaskId,
     })
   } catch (uploadErr) {
     // If upload fails, mark recording status as failed
+    call.hasRecording = false
     call.recording.status = "failed"
+    call.recording.uploadState = "failed"
+    call.recording.failureReason = uploadErr?.message ? String(uploadErr.message).slice(0, 300) : "Manual upload failed"
+    call.recording.uploadUpdatedAt = new Date()
     await call.save()
     throw uploadErr
   }

@@ -1,9 +1,10 @@
 "use client"
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from "react"
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { usePathname } from "next/navigation"
 import { apiClient } from "@/lib/api"
 import { isWhiteLabelDomain, normalizeHostname } from "@/lib/domain"
+import { applyFaviconToDocument } from "@/lib/favicon"
 import { useAuth } from "@/lib/auth-context"
 
 const DEFAULT_BRANDING = {
@@ -25,28 +26,85 @@ const BrandingContext = createContext({
   refreshBranding: async () => {},
 })
 
+function readBrandingCache(cacheKey) {
+  if (typeof window === "undefined" || !cacheKey) return null
+  try {
+    const raw = sessionStorage.getItem(cacheKey) || localStorage.getItem(cacheKey)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (parsed && (parsed.displayName || parsed.companyName || parsed.logoUrl)) {
+      return parsed
+    }
+  } catch (_e) {}
+  return null
+}
+
+function writeBrandingCache(cacheKey, resolved) {
+  if (typeof window === "undefined" || !cacheKey) return
+  try {
+    const serialized = JSON.stringify(resolved)
+    sessionStorage.setItem(cacheKey, serialized)
+    localStorage.setItem(cacheKey, serialized)
+  } catch (_e) {}
+}
+
+function clearBrandingCache(cacheKey) {
+  if (typeof window === "undefined" || !cacheKey) return
+  try {
+    sessionStorage.removeItem(cacheKey)
+    localStorage.removeItem(cacheKey)
+  } catch (_e) {}
+}
+
+function hasExplicitBrandingQueryParam() {
+  if (typeof window === "undefined") return false
+  const urlParams = new URLSearchParams(window.location.search)
+  return Boolean(
+    urlParams.get("domain") ||
+      urlParams.get("test_domain") ||
+      urlParams.get("tenant") ||
+      urlParams.get("organization") ||
+      urlParams.get("org")
+  )
+}
+
 export function BrandingProvider({ children }) {
   const pathname = usePathname()
-  const { user } = useAuth()
+  const { user, activeWorkspace, workspaces } = useAuth()
   const [branding, setBranding] = useState(DEFAULT_BRANDING)
   const [isWhiteLabel, setIsWhiteLabel] = useState(false)
   const [loading, setLoading] = useState(false)
 
-  // Apply visual branding to document (title, meta, CSS theme variables)
+  const appliedTenantTitleRef = useRef(false)
+  const userAccountRef = useRef(user?.account || null)
+  useEffect(() => {
+    userAccountRef.current = user?.account || null
+  }, [user?.account])
+
+  // Apply visual branding to document (title, CSS theme variables, and tab favicon)
   const applyBrandingToDOM = useCallback((brandData) => {
     if (typeof window === "undefined" || !brandData) return
 
-    // 1. Update document title
-    const isLoginPage = typeof window !== "undefined" && window.location.pathname.startsWith("/portal/login")
-    const brandName = brandData.displayName || brandData.companyName
-    let title =
-      brandData.pageTitle ||
-      (brandName ? `${brandName} CRM` : null)
-    if (isLoginPage && brandName) {
-      title = `${brandName} - Sign In`
-    }
-    if (title) {
-      document.title = title
+    const hasTenantBranding = Boolean(
+      brandData.accountId || brandData.isWhiteLabel || brandData.logoUrl
+    )
+
+    // 1. Update document title when tenant/white-label branding is active,
+    //    or reset if transitioning back to unbranded platform view.
+    if (hasTenantBranding) {
+      const isLoginPage = window.location.pathname.startsWith("/portal/login")
+      const brandName = brandData.displayName || brandData.companyName
+      let title = brandData.pageTitle || (brandName ? `${brandName} CRM` : null)
+      if (isLoginPage && brandName) {
+        title = `${brandName} - Sign In`
+      }
+      if (title) {
+        document.title = title
+        appliedTenantTitleRef.current = true
+      }
+    } else if (appliedTenantTitleRef.current) {
+      document.title = DEFAULT_BRANDING.pageTitle
+      appliedTenantTitleRef.current = false
     }
 
     // 2. Set dynamic brand primary CSS custom property
@@ -54,17 +112,8 @@ export function BrandingProvider({ children }) {
       document.documentElement.style.setProperty("--brand-primary", brandData.primaryColor)
     }
 
-    // 3. Update custom tenant favicon without mutating Next-managed icon links
-    if (brandData.logoUrl) {
-      let iconLink = document.querySelector("link[data-tenant-favicon='true']")
-      if (!iconLink) {
-        iconLink = document.createElement("link")
-        iconLink.rel = "icon"
-        iconLink.setAttribute("data-tenant-favicon", "true")
-        document.head.appendChild(iconLink)
-      }
-      iconLink.href = brandData.logoUrl
-    }
+    // 3. Always sync browser tab favicon with tenant logo (or default Leads365 favicon)
+    applyFaviconToDocument(brandData.logoUrl || "")
   }, [])
 
   // Resolve branding on initial mount based on current hostname or query params
@@ -94,21 +143,16 @@ export function BrandingProvider({ children }) {
     try {
       setLoading(true)
       const cacheKey = `__branding_${lookupIdentifier}${queryWorkspace ? `:${queryWorkspace}` : ""}`
-      const cached = sessionStorage.getItem(cacheKey)
+      const cached = readBrandingCache(cacheKey)
       if (cached) {
-        try {
-          const parsed = JSON.parse(cached)
-          if (parsed && (parsed.displayName || parsed.companyName)) {
-            const resolved = {
-              ...DEFAULT_BRANDING,
-              ...parsed,
-              isWhiteLabel: Boolean(parsed.isWhiteLabel),
-            }
-            setBranding(resolved)
-            setIsWhiteLabel(Boolean(resolved.isWhiteLabel))
-            applyBrandingToDOM(resolved)
-          }
-        } catch (_e) {}
+        const resolved = {
+          ...DEFAULT_BRANDING,
+          ...cached,
+          isWhiteLabel: Boolean(cached.isWhiteLabel),
+        }
+        setBranding(resolved)
+        setIsWhiteLabel(Boolean(resolved.isWhiteLabel))
+        applyBrandingToDOM(resolved)
       }
 
       let res = await apiClient.getBranding(lookupIdentifier)
@@ -125,15 +169,14 @@ export function BrandingProvider({ children }) {
           customDomain: effectiveHost,
           tenantId: data.tenantId || data.accountId || "",
           accountId: data.accountId || data.tenantId || "",
+          isWorkspaceDomain: Boolean(data.isWorkspaceDomain),
           status: "active",
           isWhiteLabel: true,
         }
         setBranding(resolved)
         setIsWhiteLabel(true)
         applyBrandingToDOM(resolved)
-        try {
-          sessionStorage.setItem(cacheKey, JSON.stringify(resolved))
-        } catch (_e) {}
+        writeBrandingCache(cacheKey, resolved)
       } else if (queryTenant || (!domainIsWhiteLabel && lookupIdentifier)) {
         res = await apiClient.getTenantInfo(queryTenant || lookupIdentifier, queryWorkspace)
         if (res && res.success && res.data) {
@@ -149,28 +192,27 @@ export function BrandingProvider({ children }) {
             customDomain: data.customDomain || effectiveHost,
             tenantId: data.accountId || "",
             accountId: data.accountId || "",
+            isWorkspaceDomain: Boolean(data.isWorkspaceDomain),
             status: data.status || "active",
             isWhiteLabel: Boolean((domainIsWhiteLabel && effectiveHost !== "crm.leads365.in") || data.customDomain),
           }
           setBranding(resolved)
           setIsWhiteLabel(resolved.isWhiteLabel)
           applyBrandingToDOM(resolved)
-          try {
-            sessionStorage.setItem(cacheKey, JSON.stringify(resolved))
-          } catch (_e) {}
+          writeBrandingCache(cacheKey, resolved)
         } else {
           setIsWhiteLabel(false)
-          setBranding(DEFAULT_BRANDING)
-          try {
-            sessionStorage.removeItem(cacheKey)
-          } catch (_e) {}
+          if (!userAccountRef.current) {
+            setBranding(DEFAULT_BRANDING)
+          }
+          clearBrandingCache(cacheKey)
         }
       } else {
         setIsWhiteLabel(false)
-        setBranding(DEFAULT_BRANDING)
-        try {
-          sessionStorage.removeItem(cacheKey)
-        } catch (_e) {}
+        if (!userAccountRef.current) {
+          setBranding(DEFAULT_BRANDING)
+        }
+        clearBrandingCache(cacheKey)
       }
     } catch (err) {
       console.warn("Could not fetch domain branding for:", lookupIdentifier, err)
@@ -183,13 +225,6 @@ export function BrandingProvider({ children }) {
   useEffect(() => {
     resolveDomainBranding()
   }, [resolveDomainBranding, pathname])
-
-  // Apply resolved branding side-effects cleanly after commit
-  useEffect(() => {
-    if (branding?.accountId || branding?.logoUrl || branding?.isWhiteLabel || branding?.primaryColor !== DEFAULT_BRANDING.primaryColor) {
-      applyBrandingToDOM(branding)
-    }
-  }, [branding, applyBrandingToDOM])
 
   // Synchronize branding with authenticated user account metadata
   // Strictly prohibits cross-tenant contamination: user session from Tenant A cannot override Tenant B domain branding
@@ -211,24 +246,55 @@ export function BrandingProvider({ children }) {
         if (isWhiteLabel && prev.accountId && acc.accountId && acc.accountId !== prev.accountId) {
           return prev
         }
+        const base =
+          !isWhiteLabel && prev.accountId && acc.accountId && prev.accountId !== acc.accountId
+            ? DEFAULT_BRANDING
+            : prev
         return {
-          ...prev,
-          displayName: acc.displayName || acc.companyName || prev.displayName,
-          companyName: acc.companyName || acc.displayName || prev.companyName,
-          pageTitle: acc.pageTitle || acc.displayName || acc.companyName || prev.pageTitle,
-          logoUrl: acc.logoUrl || prev.logoUrl,
-          primaryColor: acc.primaryColor || prev.primaryColor,
-          customDomain: acc.customDomain || prev.customDomain,
-          accountId: acc.accountId || prev.accountId,
-          status: acc.status || prev.status,
-          isWhiteLabel: prev.isWhiteLabel || Boolean(acc.customDomain),
+          ...base,
+          displayName: acc.displayName || acc.companyName || base.displayName,
+          companyName: acc.companyName || acc.displayName || base.companyName,
+          pageTitle: acc.pageTitle || acc.displayName || acc.companyName || base.pageTitle,
+          logoUrl: base.isWorkspaceDomain
+            ? base.logoUrl || acc.logoUrl || ""
+            : acc.logoUrl !== undefined
+            ? acc.logoUrl
+            : base.logoUrl,
+          primaryColor: acc.primaryColor || base.primaryColor,
+          customDomain: acc.customDomain || base.customDomain,
+          accountId: acc.accountId || base.accountId,
+          status: acc.status || base.status,
+          isWhiteLabel: base.isWhiteLabel || Boolean(acc.customDomain),
         }
       })
+    } else if (!isWhiteLabel && !hasExplicitBrandingQueryParam()) {
+      setBranding(DEFAULT_BRANDING)
     }
   }, [user, isWhiteLabel, branding?.accountId])
 
+  // Apply active workspace logo override when workspace has its own custom logoUrl
+  const effectiveBranding = useMemo(() => {
+    if (activeWorkspace && activeWorkspace !== "all" && Array.isArray(workspaces)) {
+      const activeWsObj = workspaces.find(
+        (w) => (w._id || w.id)?.toString() === activeWorkspace
+      )
+      if (activeWsObj?.branding?.logoUrl) {
+        return {
+          ...branding,
+          logoUrl: activeWsObj.branding.logoUrl,
+        }
+      }
+    }
+    return branding
+  }, [branding, activeWorkspace, workspaces])
+
+  // Apply resolved branding side-effects cleanly after commit and across route transitions
+  useEffect(() => {
+    applyBrandingToDOM(effectiveBranding)
+  }, [effectiveBranding, pathname, applyBrandingToDOM])
+
   const value = {
-    branding,
+    branding: effectiveBranding,
     isWhiteLabel,
     loading,
     refreshBranding: resolveDomainBranding,
