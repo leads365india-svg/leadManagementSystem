@@ -270,10 +270,15 @@ class ApiClient {
     return this.request(`/integrations/whatsapp-qr/status${q}`)
   }
 
-  async connectWhatsAppQr(tenantId) {
+  async connectWhatsAppQr(tenantId, options = {}) {
+    const payload = {}
+    if (tenantId) payload.tenantId = tenantId
+    if (options && typeof options === "object" && options.forceNew) {
+      payload.forceNew = true
+    }
     return this.request("/integrations/whatsapp-qr/connect", {
       method: "POST",
-      body: JSON.stringify(tenantId ? { tenantId } : {}),
+      body: JSON.stringify(payload),
     })
   }
 

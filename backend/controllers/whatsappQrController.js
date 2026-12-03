@@ -49,7 +49,8 @@ const connectQrSession = async (req, res) => {
     }
 
     const workspaceId = req.tenantContext?.mode === "single_workspace" ? req.tenantContext.workspaceId : null
-    const sessionData = await whatsappQrService.startSession(tenantId, { workspaceId })
+    const forceNew = Boolean(req.body?.forceNew)
+    const sessionData = await whatsappQrService.startSession(tenantId, { workspaceId, forceNew })
 
     // Audit log
     try {

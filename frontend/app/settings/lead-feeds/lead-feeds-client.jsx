@@ -291,6 +291,7 @@ export default function LeadFeedsClient() {
   const [disconnectingWhatsAppQr, setDisconnectingWhatsAppQr] = useState(false)
   const [showWhatsAppQrModal, setShowWhatsAppQrModal] = useState(false)
   const whatsAppQrPollTimerRef = React.useRef(null)
+  const isWhatsAppQrModalOpenRef = React.useRef(false)
 
   // Load Website settings on mount
   const loadSettings = useCallback(async () => {
@@ -789,25 +790,6 @@ export default function LeadFeedsClient() {
     }
   }, [])
 
-  const startWhatsAppQrPolling = useCallback(() => {
-    if (whatsAppQrPollTimerRef.current) {
-      clearInterval(whatsAppQrPollTimerRef.current)
-    }
-    whatsAppQrPollTimerRef.current = setInterval(async () => {
-      try {
-        const res = await apiClient.getWhatsAppQrStatus()
-        if (res && res.success && res.data) {
-          setWhatsAppQrData(res.data)
-          if (res.data.status === "connected") {
-            clearInterval(whatsAppQrPollTimerRef.current)
-            whatsAppQrPollTimerRef.current = null
-            toast.success(`WhatsApp connected successfully (${res.data.phoneNumber || "Paired"})!`)
-          }
-        }
-      } catch (_) {}
-    }, 2500)
-  }, [])
-
   const stopWhatsAppQrPolling = useCallback(() => {
     if (whatsAppQrPollTimerRef.current) {
       clearInterval(whatsAppQrPollTimerRef.current)
@@ -815,30 +797,148 @@ export default function LeadFeedsClient() {
     }
   }, [])
 
+  const closeWhatsAppQrModal = useCallback(() => {
+    isWhatsAppQrModalOpenRef.current = false
+    stopWhatsAppQrPolling()
+    setShowWhatsAppQrModal(false)
+  }, [stopWhatsAppQrPolling])
+
+  const startWhatsAppQrPolling = useCallback(() => {
+    stopWhatsAppQrPolling()
+    let connectingPollCount = 0
+    let consecutiveErrors = 0
+    const MAX_CONNECTING_POLLS = 20 // ~50s max waiting for initial QR before showing retryable timeout
+
+    whatsAppQrPollTimerRef.current = setInterval(async () => {
+      if (!isWhatsAppQrModalOpenRef.current) {
+        stopWhatsAppQrPolling()
+        return
+      }
+      try {
+        const res = await apiClient.getWhatsAppQrStatus()
+        if (!isWhatsAppQrModalOpenRef.current) {
+          stopWhatsAppQrPolling()
+          return
+        }
+        if (res && res.success && res.data) {
+          consecutiveErrors = 0
+          setWhatsAppQrData(res.data)
+
+          if (res.data.status === "connected") {
+            stopWhatsAppQrPolling()
+            toast.success(`WhatsApp connected successfully (${res.data.phoneNumber || "Paired"})!`)
+            return
+          }
+
+          if (res.data.status === "failed" || (res.data.status === "disconnected" && res.data.lastError)) {
+            stopWhatsAppQrPolling()
+            return
+          }
+
+          if (res.data.status === "connecting" && !res.data.qrDataUrl) {
+            connectingPollCount += 1
+            if (connectingPollCount >= MAX_CONNECTING_POLLS) {
+              stopWhatsAppQrPolling()
+              setWhatsAppQrData((prev) => ({
+                ...prev,
+                status: "failed",
+                qrDataUrl: "",
+                lastError:
+                  prev.lastError ||
+                  "Timed out waiting for WhatsApp QR code. Click Regenerate QR to clear session state and try again.",
+              }))
+            }
+          } else {
+            connectingPollCount = 0
+          }
+        } else if (res && res.success === false) {
+          consecutiveErrors += 1
+          if (consecutiveErrors >= 3) {
+            stopWhatsAppQrPolling()
+            setWhatsAppQrData((prev) => ({
+              ...prev,
+              status: "failed",
+              qrDataUrl: "",
+              lastError: res.error || "Unable to fetch WhatsApp QR status. Click Regenerate QR to try again.",
+            }))
+          }
+        }
+      } catch (err) {
+        consecutiveErrors += 1
+        if (consecutiveErrors >= 3) {
+          stopWhatsAppQrPolling()
+          setWhatsAppQrData((prev) => ({
+            ...prev,
+            status: "failed",
+            qrDataUrl: "",
+            lastError: err?.message || "Lost connection while polling WhatsApp QR status. Click Regenerate QR to retry.",
+          }))
+        }
+      }
+    }, 2500)
+  }, [stopWhatsAppQrPolling])
+
+  useEffect(() => {
+    isWhatsAppQrModalOpenRef.current = showWhatsAppQrModal
+  }, [showWhatsAppQrModal])
+
   useEffect(() => {
     return () => {
+      isWhatsAppQrModalOpenRef.current = false
       if (whatsAppQrPollTimerRef.current) {
         clearInterval(whatsAppQrPollTimerRef.current)
       }
     }
   }, [])
 
-  const handleConnectWhatsAppQr = async () => {
+  const handleConnectWhatsAppQr = async (forceNewArg = false) => {
+    const forceNew = forceNewArg === true
+    stopWhatsAppQrPolling()
+    isWhatsAppQrModalOpenRef.current = true
+    setShowWhatsAppQrModal(true)
+    setConnectingWhatsAppQr(true)
+    setWhatsAppQrData((prev) => ({
+      ...prev,
+      status: "connecting",
+      qrDataUrl: "",
+      lastError: null,
+    }))
+
     try {
-      setConnectingWhatsAppQr(true)
-      setShowWhatsAppQrModal(true)
-      const res = await apiClient.connectWhatsAppQr()
+      const res = await apiClient.connectWhatsAppQr(undefined, { forceNew })
       if (res && res.success) {
         if (res.data) {
           setWhatsAppQrData(res.data)
+          if (res.data.status === "failed" || (res.data.status === "disconnected" && res.data.lastError)) {
+            return
+          }
+          if (res.data.status === "connected") {
+            return
+          }
         }
-        startWhatsAppQrPolling()
+        if (isWhatsAppQrModalOpenRef.current) {
+          startWhatsAppQrPolling()
+        }
       } else {
-        toast.error(res?.error || "Failed to initialize WhatsApp QR session")
+        const errMsg = res?.error || "Failed to initialize WhatsApp QR session"
+        setWhatsAppQrData((prev) => ({
+          ...prev,
+          status: "failed",
+          qrDataUrl: "",
+          lastError: errMsg,
+        }))
+        toast.error(errMsg)
       }
     } catch (err) {
       console.error("Failed to connect WhatsApp QR:", err)
-      toast.error(err.message || "Failed to initialize WhatsApp QR session")
+      const errMsg = err?.message || "Failed to initialize WhatsApp QR session"
+      setWhatsAppQrData((prev) => ({
+        ...prev,
+        status: "failed",
+        qrDataUrl: "",
+        lastError: errMsg,
+      }))
+      toast.error(errMsg)
     } finally {
       setConnectingWhatsAppQr(false)
     }
@@ -2223,6 +2323,7 @@ export default function LeadFeedsClient() {
                         type="button"
                         onClick={() => {
                           loadWhatsAppQrStatus()
+                          isWhatsAppQrModalOpenRef.current = true
                           setShowWhatsAppQrModal(true)
                         }}
                         className="px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-all cursor-pointer"
@@ -2233,7 +2334,7 @@ export default function LeadFeedsClient() {
                   ) : (
                     <button
                       type="button"
-                      onClick={handleConnectWhatsAppQr}
+                      onClick={() => handleConnectWhatsAppQr(false)}
                       disabled={connectingWhatsAppQr}
                       className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm shadow-emerald-100 transition-all cursor-pointer disabled:opacity-50"
                     >
@@ -6060,10 +6161,7 @@ export default function LeadFeedsClient() {
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  stopWhatsAppQrPolling()
-                  setShowWhatsAppQrModal(false)
-                }}
+                onClick={closeWhatsAppQrModal}
                 className="text-white/80 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -6089,10 +6187,7 @@ export default function LeadFeedsClient() {
                   <div className="pt-2 flex justify-center gap-3">
                     <button
                       type="button"
-                      onClick={() => {
-                        stopWhatsAppQrPolling()
-                        setShowWhatsAppQrModal(false)
-                      }}
+                      onClick={closeWhatsAppQrModal}
                       className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all cursor-pointer"
                     >
                       Done
@@ -6133,6 +6228,15 @@ export default function LeadFeedsClient() {
                           className="w-60 h-60 object-contain rounded-lg"
                         />
                       </div>
+                    ) : !connectingWhatsAppQr &&
+                      (whatsAppQrData.status === "failed" || Boolean(whatsAppQrData.lastError)) ? (
+                      <div className="w-60 h-60 flex flex-col items-center justify-center space-y-2.5 p-4 text-center bg-rose-50/70 rounded-xl border border-dashed border-rose-300">
+                        <AlertCircle className="w-8 h-8 text-rose-500" />
+                        <p className="text-xs font-bold text-rose-800">QR Generation Failed</p>
+                        <p className="text-[11px] text-rose-600 leading-snug">
+                          Click <strong>Regenerate QR</strong> below to reset session credentials and generate a fresh QR code.
+                        </p>
+                      </div>
                     ) : (
                       <div className="w-60 h-60 flex flex-col items-center justify-center space-y-3 bg-white rounded-xl border border-dashed border-slate-300">
                         <RefreshCw className="w-8 h-8 animate-spin text-emerald-600" />
@@ -6140,10 +6244,14 @@ export default function LeadFeedsClient() {
                       </div>
                     )}
 
-                    <div className="mt-3 flex items-center gap-2 text-xs text-slate-500">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
-                      <span>Auto-detecting scan... Keep this window open</span>
-                    </div>
+                    {(whatsAppQrData.qrDataUrl ||
+                      connectingWhatsAppQr ||
+                      (whatsAppQrData.status !== "failed" && !whatsAppQrData.lastError)) && (
+                      <div className="mt-3 flex items-center gap-2 text-xs text-slate-500">
+                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
+                        <span>Auto-detecting scan... Keep this window open</span>
+                      </div>
+                    )}
                   </div>
 
                   {whatsAppQrData.lastError && (
@@ -6157,19 +6265,16 @@ export default function LeadFeedsClient() {
                   <div className="flex items-center justify-between pt-2 border-t border-slate-100">
                     <button
                       type="button"
-                      onClick={handleConnectWhatsAppQr}
+                      onClick={() => handleConnectWhatsAppQr(true)}
                       disabled={connectingWhatsAppQr}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${connectingWhatsAppQr ? "animate-spin" : ""}`} />
-                      <span>Regenerate QR</span>
+                      <span>{connectingWhatsAppQr ? "Regenerating..." : "Regenerate QR"}</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        stopWhatsAppQrPolling()
-                        setShowWhatsAppQrModal(false)
-                      }}
+                      onClick={closeWhatsAppQrModal}
                       className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all cursor-pointer"
                     >
                       Cancel

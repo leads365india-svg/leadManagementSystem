@@ -22,7 +22,7 @@ const whatsAppQrSessionSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["disconnected", "qr_ready", "connecting", "connected"],
+      enum: ["disconnected", "qr_ready", "connecting", "connected", "failed"],
       default: "disconnected",
       index: true,
     },
