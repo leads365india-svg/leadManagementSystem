@@ -16,11 +16,14 @@ const User = require("../models/User")
 const Lead = require("../models/Lead")
 const Call = require("../models/Call")
 const { Activity } = require("../models/Activity")
+const { Integration } = require("../models/Integration")
+const { LeadSource } = require("../models/LeadSource")
 const leadController = require("../controllers/leadController")
 const mobileController = require("../controllers/mobileController")
 const callService = require("../services/callService")
 const mobileSyncService = require("../services/mobileSyncService")
 const leadService = require("../services/leadService")
+const integrationService = require("../services/integrationService")
 const { runWithTenantContext } = require("../middleware/tenantContext")
 
 let passed = 0
@@ -89,6 +92,8 @@ async function runTests() {
     await Lead.deleteMany({ tenantId: { $in: [TENANT_A, TENANT_B] } }).setOptions({ skipTenantFilter: true })
     await Call.deleteMany({ tenantId: { $in: [TENANT_A, TENANT_B] } }).setOptions({ skipTenantFilter: true })
     await Activity.deleteMany({ tenantId: { $in: [TENANT_A, TENANT_B] } }).setOptions({ skipTenantFilter: true })
+    await Integration.deleteMany({ tenantId: { $in: [TENANT_A, TENANT_B] } }).setOptions({ skipTenantFilter: true })
+    await LeadSource.deleteMany({ tenantId: { $in: [TENANT_A, TENANT_B] } }).setOptions({ skipTenantFilter: true })
     await WorkspaceMembership.deleteMany({ tenantId: { $in: [TENANT_A, TENANT_B] } }).setOptions({ skipTenantFilter: true })
     await Workspace.deleteMany({ tenantId: { $in: [TENANT_A, TENANT_B] } }).setOptions({ skipTenantFilter: true })
     await User.deleteMany({ tenantId: { $in: [TENANT_A, TENANT_B] } }).setOptions({ skipTenantFilter: true })
@@ -206,7 +211,7 @@ async function runTests() {
       phone: "+919876100004",
       phoneNormalized: "+919876100004",
       status: "New",
-      createdAt: daysAgo(0),
+      createdAt: daysAgo(1),
     })
 
     const leadE = await Lead.create({
@@ -722,6 +727,242 @@ async function runTests() {
     assert(
       recLead.lastInteractionAt && new Date(recLead.lastInteractionAt).getTime() === now - 250000,
       `Reconciled lead lastInteractionAt uses completed call end timestamp (expected ${now - 250000}, got ${recLead.lastInteractionAt ? new Date(recLead.lastInteractionAt).getTime() : null})`
+    )
+
+    // -----------------------------------------------------------------------
+    // 13. Newly created Website/WordPress & Manual leads (lastInteractionAt: null)
+    //     sort ABOVE older call leads in Latest Interaction AND Home Recent Leads
+    // -----------------------------------------------------------------------
+    console.log("\n[13] Brand-new WordPress/Website & Manual leads (lastInteractionAt: null) sort to top")
+
+    // Create an older lead whose last voice call happened 2 days ago (like Dec 1 vs Dec 3)
+    const olderCallLeadRes = await runWithTenantContext(
+      { tenantId: TENANT_A, workspaceId: wsAlpha._id.toString(), mode: "single_workspace", isSuperAdmin: false },
+      () =>
+        leadService.createOrMergeLead({
+          tenantId: TENANT_A,
+          source: "Manual Entry",
+          payload: {
+            name: "Older Phone Call Lead",
+            phone: "+919876100881",
+            createdAt: daysAgo(5),
+            workspaceId: wsAlpha._id,
+          },
+          actor: adminUserA,
+        })
+    )
+    const olderCallLeadId = olderCallLeadRes.lead._id
+    await Lead.updateOne(
+      { _id: olderCallLeadId },
+      { $set: { createdAt: daysAgo(5), lastActivityAt: daysAgo(5) } }
+    ).setOptions({ skipTenantFilter: true })
+
+    await runWithTenantContext({ tenantId: TENANT_A, mode: "all_workspaces", isSuperAdmin: false }, () =>
+      callService.logCall({
+        tenantId: TENANT_A,
+        agentId: adminUserA._id,
+        leadId: olderCallLeadId.toString(),
+        number: "+919876100881",
+        direction: "outbound",
+        duration: 85,
+        status: "completed",
+        startedAt: daysAgo(2),
+        endedAt: new Date(daysAgo(2).getTime() + 85000),
+      })
+    )
+
+    // Create a brand-new incoming WordPress/Website lead right now (lastInteractionAt: null)
+    const wpIntegration = await Integration.create({
+      tenantId: TENANT_A,
+      workspaceId: wsAlpha._id,
+      name: "WordPress Lead Feed",
+      type: "wordpress",
+      status: "active",
+      settings: { duplicateHandling: "reject", leadSource: "WordPress" },
+    })
+
+    const wpCreatedRes = await runWithTenantContext(
+      { tenantId: TENANT_A, isSuperAdmin: false },
+      () =>
+        integrationService.processIntakePayload({
+          event: null,
+          integration: wpIntegration,
+          legacyConfig: null,
+          tenantId: TENANT_A,
+          body: {
+            name: "Fresh WordPress Lead",
+            email: `wp_fresh_${suffix}@example.com`,
+            phone: "+919876100882",
+            message: "Interested in demo",
+          },
+          headers: {},
+          query: {},
+          ip: "127.0.0.1",
+          rawApiKey: null,
+          idempotencyKey: null,
+        })
+    )
+    assert(wpCreatedRes.success && wpCreatedRes.data?.id, "WordPress webhook lead created successfully")
+
+    // Create an even newer Manual lead right after the WordPress lead
+    const manualCreatedRes = await runWithTenantContext(
+      { tenantId: TENANT_A, workspaceId: wsAlpha._id.toString(), mode: "single_workspace", isSuperAdmin: false },
+      () =>
+        leadService.createOrMergeLead({
+          tenantId: TENANT_A,
+          source: "Manual Entry",
+          payload: {
+            name: "Fresh Manual Lead",
+            email: `manual_fresh_${suffix}@example.com`,
+            phone: "+919876100883",
+            workspaceId: wsAlpha._id,
+          },
+          actor: adminUserA,
+        })
+    )
+    const manualLeadId = manualCreatedRes.lead._id.toString()
+    const wpLeadId = wpCreatedRes.data.id
+
+    // Ensure distinct timestamps even if created in the same millisecond
+    const freshBaseMs = Date.now() + 1000
+    await Lead.updateOne(
+      { _id: wpLeadId },
+      { $set: { createdAt: new Date(freshBaseMs), lastActivityAt: new Date(freshBaseMs) } }
+    ).setOptions({ skipTenantFilter: true })
+    await Lead.updateOne(
+      { _id: manualLeadId },
+      { $set: { createdAt: new Date(freshBaseMs + 1000), lastActivityAt: new Date(freshBaseMs + 1000) } }
+    ).setOptions({ skipTenantFilter: true })
+
+    // Default Latest Interaction sort (no sortBy param) must put Manual & WordPress leads ABOVE older call leads
+    const defaultManageLeadsRes = await queryLeadsApi(adminUserA, { query: { limit: 20 } })
+    const topTwoIds = defaultManageLeadsRes.leads.slice(0, 2).map((l) => l._id)
+    assert(
+      topTwoIds[0] === manualLeadId && topTwoIds[1] === wpLeadId,
+      `Default Latest Interaction sort places brand-new Manual & WordPress leads at rows 1-2 (got ${defaultManageLeadsRes.leads.slice(0, 4).map((l) => l.name).join(" > ")})`
+    )
+
+    const wpListItem = defaultManageLeadsRes.leads.find((l) => l._id === wpLeadId)
+    assert(
+      wpListItem && wpListItem.lastInteractionAt === null && wpListItem.lastInteractionChannel === "",
+      "Brand-new WordPress lead preserves lastInteractionAt=null and empty channel (no fake Phone Call)"
+    )
+
+    const olderCallIdx = defaultManageLeadsRes.leads.findIndex((l) => l._id === olderCallLeadId.toString())
+    const wpIdx = defaultManageLeadsRes.leads.findIndex((l) => l._id === wpLeadId)
+    assert(
+      wpIdx >= 0 && olderCallIdx > wpIdx,
+      `New WordPress lead (idx=${wpIdx}) sorts strictly above 2-day-old Phone Call lead (idx=${olderCallIdx})`
+    )
+
+    // Home Dashboard Recent Leads query (limit=5, sortBy=createdAt, sortOrder=desc) also puts new leads at #1-#2
+    const homeRecentRes = await queryLeadsApi(adminUserA, {
+      query: { limit: 5, sortBy: "createdAt", sortOrder: "desc" },
+    })
+    assert(
+      homeRecentRes.leads[0]?._id === manualLeadId && homeRecentRes.leads[1]?._id === wpLeadId,
+      `Home Dashboard Recent Leads places brand-new Manual & WordPress leads at top (got ${homeRecentRes.leads.slice(0, 3).map((l) => l.name).join(" > ")})`
+    )
+
+    // Subsequent newer voice call on Older Phone Call Lead moves it back above uncontacted WordPress lead
+    const newerCallEnd = new Date(freshBaseMs + 3000)
+    await runWithTenantContext({ tenantId: TENANT_A, mode: "all_workspaces", isSuperAdmin: false }, () =>
+      callService.logCall({
+        tenantId: TENANT_A,
+        agentId: adminUserA._id,
+        leadId: olderCallLeadId.toString(),
+        number: "+919876100881",
+        direction: "inbound",
+        duration: 40,
+        status: "completed",
+        startedAt: new Date(freshBaseMs + 2000),
+        endedAt: newerCallEnd,
+      })
+    )
+    const afterNewerCallRes = await queryLeadsApi(adminUserA, {
+      query: { sortBy: "lastInteractionAt", sortOrder: "desc", limit: 20 },
+    })
+    assert(
+      afterNewerCallRes.leads[0]?._id === olderCallLeadId.toString(),
+      `Subsequent newer voice call promotes Older Phone Call Lead to #1 above uncontacted leads (got ${afterNewerCallRes.leads[0]?.name})`
+    )
+
+    // -----------------------------------------------------------------------
+    // 14. Existing MongoDB leads missing lastActivityAt backfill seamlessly
+    // -----------------------------------------------------------------------
+    console.log("\n[14] Legacy leads without lastActivityAt backfill seamlessly on query")
+    const legacyCallAt = daysAgo(2)
+    const legacyCallLeadInsert = await Lead.collection.insertOne({
+      tenantId: TENANT_A,
+      workspaceId: wsAlpha._id,
+      name: "Legacy Dec 1 Call Lead",
+      email: `legacy_call_${suffix}@example.com`,
+      phone: "+919876100884",
+      phoneNormalized: "+919876100884",
+      status: "Engaged",
+      source: "Manual Entry",
+      assignedTo: "Unassigned",
+      assignedStaffId: "unassigned",
+      lastInteractionAt: legacyCallAt,
+      lastInteractionChannel: "phone",
+      lastInteractionDirection: "outbound",
+      deletedAt: null,
+      isTest: false,
+      createdAt: daysAgo(5),
+      updatedAt: legacyCallAt,
+    })
+
+    const legacyTestCreatedAt = new Date(freshBaseMs + 10000)
+    const legacyTestLeadInsert = await Lead.collection.insertOne({
+      tenantId: TENANT_A,
+      workspaceId: wsAlpha._id,
+      name: "test",
+      email: `test_legacy_${suffix}@example.com`,
+      phone: "+919876100885",
+      phoneNormalized: "+919876100885",
+      status: "New",
+      source: "WordPress",
+      assignedTo: "Unassigned",
+      assignedStaffId: "unassigned",
+      lastInteractionAt: null,
+      lastInteractionChannel: "",
+      lastInteractionDirection: "",
+      deletedAt: null,
+      isTest: false,
+      createdAt: legacyTestCreatedAt,
+      updatedAt: legacyTestCreatedAt,
+    })
+
+    const afterBackfillRes = await queryLeadsApi(adminUserA, { query: { limit: 20 } })
+    assert(
+      afterBackfillRes.leads[0]?._id === legacyTestLeadInsert.insertedId.toString() &&
+        afterBackfillRes.leads[0]?.name === "test",
+      `Un-migrated legacy lead "test" (Dec 3, lastInteractionAt: null) moves to row #1 immediately (got ${afterBackfillRes.leads[0]?.name})`
+    )
+
+    const backfilledTestDoc = await Lead.findById(legacyTestLeadInsert.insertedId)
+      .setOptions({ skipTenantFilter: true })
+      .lean()
+    const backfilledCallDoc = await Lead.findById(legacyCallLeadInsert.insertedId)
+      .setOptions({ skipTenantFilter: true })
+      .lean()
+    assert(
+      backfilledTestDoc?.lastActivityAt &&
+        new Date(backfilledTestDoc.lastActivityAt).getTime() === legacyTestCreatedAt.getTime(),
+      "Backfill initialized legacy 'test' lastActivityAt to createdAt"
+    )
+    assert(
+      backfilledCallDoc?.lastActivityAt &&
+        new Date(backfilledCallDoc.lastActivityAt).getTime() === legacyCallAt.getTime(),
+      "Backfill initialized legacy call lead lastActivityAt to max(lastInteractionAt, createdAt)"
+    )
+
+    const ascSortRes = await queryLeadsApi(adminUserA, {
+      query: { sortBy: "lastInteractionAt", sortOrder: "asc", limit: 30 },
+    })
+    assert(
+      ascSortRes.leads[ascSortRes.leads.length - 1]?._id === legacyTestLeadInsert.insertedId.toString(),
+      "Ascending Latest Interaction sort places newest 'test' lead at the end"
     )
   } finally {
     await cleanup()

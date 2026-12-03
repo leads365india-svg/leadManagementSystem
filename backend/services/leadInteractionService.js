@@ -604,14 +604,40 @@ async function recordSuccessfulCallInteraction({
     { $set: { lastContactedAt: interactionAt } }
   ).setOptions({ skipTenantFilter: true })
 
+  // Keep effective sorting timestamp lastActivityAt = max(lastInteractionAt, createdAt) monotonic
+  const leadCreatedAt = toValidDate(targetLead.createdAt)
+  const effectiveActivityAt =
+    leadCreatedAt && leadCreatedAt.getTime() > interactionAt.getTime()
+      ? leadCreatedAt
+      : interactionAt
+
+  await Lead.updateOne(
+    {
+      _id: targetLead._id,
+      tenantId: String(effectiveTenantId),
+      deletedAt: null,
+      $or: [
+        { lastActivityAt: null },
+        { lastActivityAt: { $exists: false } },
+        { lastActivityAt: { $lt: effectiveActivityAt } },
+      ],
+    },
+    { $set: { lastActivityAt: effectiveActivityAt } }
+  ).setOptions({ skipTenantFilter: true })
+
   const updated = Boolean(interactionUpdateRes?.modifiedCount > 0)
-  if (updated && typeof targetLead === "object") {
-    targetLead.lastInteractionAt = interactionAt
-    targetLead.lastInteractionChannel = channel
-    targetLead.lastInteractionDirection = direction
-    targetLead.lastInteractionCallId = callId
-    if (!targetLead.lastContactedAt || new Date(targetLead.lastContactedAt) < interactionAt) {
-      targetLead.lastContactedAt = interactionAt
+  if (typeof targetLead === "object") {
+    if (updated) {
+      targetLead.lastInteractionAt = interactionAt
+      targetLead.lastInteractionChannel = channel
+      targetLead.lastInteractionDirection = direction
+      targetLead.lastInteractionCallId = callId
+      if (!targetLead.lastContactedAt || new Date(targetLead.lastContactedAt) < interactionAt) {
+        targetLead.lastContactedAt = interactionAt
+      }
+    }
+    if (!targetLead.lastActivityAt || new Date(targetLead.lastActivityAt) < effectiveActivityAt) {
+      targetLead.lastActivityAt = effectiveActivityAt
     }
   }
 

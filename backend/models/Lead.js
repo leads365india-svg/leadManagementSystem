@@ -225,6 +225,12 @@ const leadSchema = new mongoose.Schema(
       ref: "Call",
       default: null,
     },
+    // Effective latest activity timestamp for sorting: max(lastInteractionAt, createdAt)
+    lastActivityAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
     deletedAt: {
       type: Date,
       default: null,
@@ -370,8 +376,35 @@ const leadSchema = new mongoose.Schema(
   },
 )
 
+// Compute effective latest activity timestamp: max(lastInteractionAt, createdAt)
+function computeEffectiveActivityAt(doc = {}) {
+  const created = doc.createdAt ? new Date(doc.createdAt) : null
+  const interaction = doc.lastInteractionAt ? new Date(doc.lastInteractionAt) : null
+  const validCreated = created && Number.isFinite(created.getTime()) ? created : null
+  const validInteraction = interaction && Number.isFinite(interaction.getTime()) ? interaction : null
+
+  if (validInteraction && validCreated) {
+    return validInteraction.getTime() >= validCreated.getTime() ? validInteraction : validCreated
+  }
+  return validInteraction || validCreated || new Date()
+}
+
 // Synchronize legacy and v2 fields prior to persistence
 leadSchema.pre("save", function (next) {
+  if (this.isNew && !this.createdAt) {
+    this.createdAt = new Date()
+  }
+
+  const effectiveActivityAt = computeEffectiveActivityAt(this)
+  const existingActivity = this.lastActivityAt ? new Date(this.lastActivityAt) : null
+  if (
+    !existingActivity ||
+    !Number.isFinite(existingActivity.getTime()) ||
+    existingActivity.getTime() < effectiveActivityAt.getTime()
+  ) {
+    this.lastActivityAt = effectiveActivityAt
+  }
+
   // Normalize phone to E.164 if phone is present and phoneNormalized is empty
   if (this.phone && !this.phoneNormalized) {
     this.phoneNormalized = normalizePhoneE164(this.phone)
@@ -411,6 +444,28 @@ leadSchema.pre("save", function (next) {
   next()
 })
 
+leadSchema.pre("insertMany", function (next, docs) {
+  if (Array.isArray(docs)) {
+    const now = new Date()
+    for (const doc of docs) {
+      if (!doc || typeof doc !== "object") continue
+      if (!doc.createdAt) {
+        doc.createdAt = now
+      }
+      const effectiveActivityAt = computeEffectiveActivityAt(doc)
+      const existingActivity = doc.lastActivityAt ? new Date(doc.lastActivityAt) : null
+      if (
+        !existingActivity ||
+        !Number.isFinite(existingActivity.getTime()) ||
+        existingActivity.getTime() < effectiveActivityAt.getTime()
+      ) {
+        doc.lastActivityAt = effectiveActivityAt
+      }
+    }
+  }
+  next()
+})
+
 // Query performance and tenant-scoped lookups
 leadSchema.index({ tenantId: 1, createdAt: -1 })
 leadSchema.index({ tenantId: 1, email: 1 })
@@ -427,7 +482,11 @@ leadSchema.index({ tenantId: 1, ownerId: 1, status: 1 })
 leadSchema.index({ tenantId: 1, sourceId: 1, createdAt: -1 })
 leadSchema.index({ tenantId: 1, lastInteractionAt: -1, createdAt: -1 })
 leadSchema.index({ tenantId: 1, workspaceId: 1, lastInteractionAt: -1, createdAt: -1 })
+leadSchema.index({ tenantId: 1, lastActivityAt: -1, createdAt: -1 })
+leadSchema.index({ tenantId: 1, workspaceId: 1, lastActivityAt: -1, createdAt: -1 })
 
 leadSchema.plugin(tenantIsolationPlugin)
+
+leadSchema.statics.computeEffectiveActivityAt = computeEffectiveActivityAt
 
 module.exports = mongoose.model("Lead", leadSchema)

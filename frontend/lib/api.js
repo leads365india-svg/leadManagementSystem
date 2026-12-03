@@ -1,8 +1,13 @@
 import { isWhiteLabelDomain, buildPortalLoginRedirectUrl } from "@/lib/domain"
 
+const DEFAULT_API_BASE_URL =
+  process.env.NODE_ENV === "production"
+    ? "https://leadmanagementsystem-ji6g.onrender.com/api"
+    : "http://localhost:5000/api"
+
 // Robust API base URL normalization: trims whitespace, strips trailing slashes, ensures /api suffix
 const normalizeApiBase = (url) => {
-  const clean = (url || "http://localhost:5000/api").trim().replace(/\/+$/, "")
+  const clean = (url || DEFAULT_API_BASE_URL).trim().replace(/\/+$/, "")
   return clean.endsWith("/api") ? clean : `${clean}/api`
 }
 

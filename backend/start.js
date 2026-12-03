@@ -450,6 +450,17 @@ const startServer = async () => {
       console.warn("⚠️ Failed to pre-warm custom domain cache:", cacheErr.message)
     }
 
+    // Idempotently backfill Lead.lastActivityAt for legacy documents on startup
+    try {
+      const { backfillLeadLastActivityAt } = require("./services/leadService")
+      const backfillRes = await backfillLeadLastActivityAt()
+      if (backfillRes?.modified > 0) {
+        console.log(`✅ Backfilled Lead.lastActivityAt on ${backfillRes.modified} existing lead(s).`)
+      }
+    } catch (backfillErr) {
+      console.warn("⚠️ Non-blocking Lead.lastActivityAt startup backfill notice:", backfillErr.message)
+    }
+
     // Auto-restore active WhatsApp QR sync sessions
     try {
       const { restoreConnectedSessions } = require("./services/whatsappQrService")

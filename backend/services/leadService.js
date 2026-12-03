@@ -503,6 +503,93 @@ async function createOrMergeLead({
   }
 }
 
+const inFlightLastActivityBackfills = new Map()
+
+/**
+ * Idempotently backfills Lead.lastActivityAt = max(lastInteractionAt, createdAt)
+ * for any leads where lastActivityAt is missing or null.
+ */
+async function backfillLeadLastActivityAt({ tenantId = null } = {}) {
+  const scopeKey = tenantId ? String(tenantId) : "__all__"
+  if (inFlightLastActivityBackfills.has(scopeKey)) {
+    return inFlightLastActivityBackfills.get(scopeKey)
+  }
+
+  const run = (async () => {
+    const missingFilter = {
+      ...(tenantId ? { tenantId: String(tenantId) } : {}),
+      $or: [
+        { lastActivityAt: null },
+        { lastActivityAt: { $exists: false } },
+      ],
+    }
+
+    const hasMissing = await Lead.exists(missingFilter).setOptions({ skipTenantFilter: true })
+    if (!hasMissing) {
+      return { matched: 0, modified: 0 }
+    }
+
+    try {
+      const res = await Lead.collection.updateMany(missingFilter, [
+        {
+          $set: {
+            lastActivityAt: {
+              $cond: [
+                {
+                  $and: [
+                    { $ne: ["$lastInteractionAt", null] },
+                    { $ne: [{ $type: "$lastInteractionAt" }, "missing"] },
+                    {
+                      $or: [
+                        { $eq: [{ $ifNull: ["$createdAt", null] }, null] },
+                        { $gt: ["$lastInteractionAt", "$createdAt"] },
+                      ],
+                    },
+                  ],
+                },
+                "$lastInteractionAt",
+                { $ifNull: ["$createdAt", "$$NOW"] },
+              ],
+            },
+          },
+        },
+      ])
+
+      return {
+        matched: res?.matchedCount ?? 0,
+        modified: res?.modifiedCount ?? 0,
+      }
+    } catch (_pipelineErr) {
+      // Fallback for older MongoDB servers without update aggregation pipeline support
+      const docs = await Lead.find(missingFilter)
+        .select("_id createdAt lastInteractionAt")
+        .setOptions({ skipTenantFilter: true })
+        .lean()
+
+      if (docs.length === 0) {
+        return { matched: 0, modified: 0 }
+      }
+
+      const ops = docs.map((doc) => ({
+        updateOne: {
+          filter: { _id: doc._id },
+          update: { $set: { lastActivityAt: Lead.computeEffectiveActivityAt(doc) } },
+        },
+      }))
+      const bulkRes = await Lead.collection.bulkWrite(ops, { ordered: false })
+      return {
+        matched: docs.length,
+        modified: bulkRes?.modifiedCount ?? 0,
+      }
+    }
+  })().finally(() => {
+    inFlightLastActivityBackfills.delete(scopeKey)
+  })
+
+  inFlightLastActivityBackfills.set(scopeKey, run)
+  return run
+}
+
 /**
  * Soft delete a lead by stamping deletedAt
  */
@@ -518,5 +605,6 @@ async function softDeleteLead(leadId, tenantId) {
 module.exports = {
   createOrMergeLead,
   extractAttributionPayload,
+  backfillLeadLastActivityAt,
   softDeleteLead,
 }

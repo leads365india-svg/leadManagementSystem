@@ -1,5 +1,10 @@
 import { isWhiteLabelDomain, normalizeHostname } from "@/lib/domain"
 
+const DEFAULT_SERVER_API_BASE_URL =
+  process.env.NODE_ENV === "production"
+    ? "https://leadmanagementsystem-ji6g.onrender.com/api"
+    : "http://localhost:5000/api"
+
 /**
  * Resolves the backend API base URL (guaranteed to include the /api suffix).
  */
@@ -7,7 +12,7 @@ export function getServerApiBaseUrl() {
   const raw = (
     process.env.INTERNAL_BACKEND_URL ||
     process.env.NEXT_PUBLIC_API_URL ||
-    "http://localhost:5000/api"
+    DEFAULT_SERVER_API_BASE_URL
   )
     .trim()
     .replace(/\/+$/, "")

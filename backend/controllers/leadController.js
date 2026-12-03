@@ -12,7 +12,7 @@ const escapeRegex = (str) => {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
-const ALLOWED_SORT_FIELDS = ["name", "email", "phone", "city", "source", "status", "assignedTo", "createdAt", "updatedAt", "lastInteractionAt", "lastContactedAt"]
+const ALLOWED_SORT_FIELDS = ["name", "email", "phone", "city", "source", "status", "assignedTo", "createdAt", "updatedAt", "lastInteractionAt", "lastActivityAt", "lastContactedAt"]
 const { getEffectiveTenant } = require("../middleware/tenantContext")
 const { scopeFilter, checkDirectObjectAccess } = require("../utils/rbacScope")
 const leadService = require("../services/leadService")
@@ -192,17 +192,22 @@ const getLeads = async (req, res) => {
     const sortField = ALLOWED_SORT_FIELDS.includes(sortBy) ? sortBy : "lastInteractionAt"
     const sortDir = sortOrder === "asc" ? 1 : -1
     const sortConfig = {}
-    if (sortField === "lastInteractionAt") {
-      sortConfig.lastInteractionAt = sortDir
-      sortConfig.createdAt = -1
+    if (sortField === "lastInteractionAt" || sortField === "lastActivityAt") {
+      // Ensure legacy leads missing lastActivityAt are seamlessly backfilled before sorting
+      await leadService.backfillLeadLastActivityAt({ tenantId: effectiveTenantId || null })
+      sortConfig.lastActivityAt = sortDir
+      sortConfig.createdAt = sortDir
+      sortConfig._id = sortDir
     } else if (sortField === "lastContactedAt") {
       sortConfig.lastContactedAt = sortDir
       sortConfig.createdAt = -1
+      sortConfig._id = -1
     } else {
       sortConfig[sortField] = sortDir
       if (sortField !== "createdAt") {
         sortConfig.createdAt = -1
       }
+      sortConfig._id = -1
     }
 
     // Execute queries
@@ -329,6 +334,7 @@ const getLeads = async (req, res) => {
         assignmentHistory: Array.isArray(lead.assignmentHistory) ? lead.assignmentHistory : [],
         lastContactedAt: lead.lastContactedAt || null,
         lastInteractionAt: lead.lastInteractionAt || null,
+        lastActivityAt: lead.lastActivityAt || lead.lastInteractionAt || lead.createdAt || null,
         lastInteractionChannel: lead.lastInteractionChannel || "",
         lastInteractionDirection: lead.lastInteractionDirection || "",
         lastInteractionCallId: lead.lastInteractionCallId || null,
