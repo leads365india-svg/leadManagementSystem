@@ -332,10 +332,41 @@ export function BrandingProvider({ children }) {
     return branding
   }, [branding, activeWorkspace, workspaces, pathname])
 
+  const effectiveBrandingRef = useRef(effectiveBranding)
+  effectiveBrandingRef.current = effectiveBranding
+
   // Apply resolved branding side-effects cleanly after commit and across route transitions
   useEffect(() => {
     applyBrandingToDOM(effectiveBranding)
   }, [effectiveBranding, pathname, applyBrandingToDOM])
+
+  // Keep asynchronously mounted Next.js metadata icon links synced in-place after navigation
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof MutationObserver === "undefined" || !document.head) return
+    const observer = new MutationObserver((mutations) => {
+      const hasAddedIconLink = mutations.some((m) =>
+        Array.from(m.addedNodes).some(
+          (node) =>
+            node?.nodeType === 1 &&
+            node.tagName === "LINK" &&
+            node.getAttribute("data-tenant-favicon") !== "true" &&
+            ["icon", "shortcut icon", "apple-touch-icon"].includes(
+              (node.getAttribute("rel") || "").toLowerCase().trim()
+            )
+        )
+      )
+      if (hasAddedIconLink) {
+        applyFaviconToDocument(
+          resolveTenantFaviconUrl(
+            effectiveBrandingRef.current,
+            pathnameRef.current || window.location.pathname || ""
+          )
+        )
+      }
+    })
+    observer.observe(document.head, { childList: true })
+    return () => observer.disconnect()
+  }, [])
 
   const value = {
     branding: effectiveBranding,

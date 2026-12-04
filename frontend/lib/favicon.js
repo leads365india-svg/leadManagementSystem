@@ -118,8 +118,9 @@ function createManagedIconLink(doc, { rel, href, srcTag, type = "" }) {
 }
 
 /**
- * Synchronizes browser tab favicon <link> elements in <head>.
- * Replaces any competing icon links so Chromium/Firefox/Safari switch icons reliably.
+ * Synchronizes browser tab favicon <link> elements in <head> without detaching
+ * React/Next.js metadata-managed <link> fibers (which causes React 19 commit
+ * crashes on App Router navigation).
  */
 export function applyFaviconToDocument(rawLogoUrl, doc = typeof document !== "undefined" ? document : null) {
   if (!doc || !doc.head) return ""
@@ -127,105 +128,119 @@ export function applyFaviconToDocument(rawLogoUrl, doc = typeof document !== "un
   const sanitizedUrl = sanitizeFaviconUrl(rawLogoUrl)
   const resolvedUrl = sanitizedUrl && !isDefaultFaviconUrl(sanitizedUrl) ? sanitizedUrl : ""
   const desiredPrimarySrc = resolvedUrl || DEFAULT_FAVICON_URL
+  const desiredPrimaryType = resolvedUrl
+    ? isSvgFaviconUrl(resolvedUrl)
+      ? "image/svg+xml"
+      : ""
+    : "image/png"
 
   const existingIcons = collectIconLinks(doc.head)
-  const managedPrimary = existingIcons.find(
-    (el) =>
-      el.getAttribute("data-tenant-favicon") === "true" &&
-      (el.getAttribute("rel") || "").toLowerCase().trim() === "icon"
+  const managedIcons = existingIcons.filter(
+    (el) => el.getAttribute("data-tenant-favicon") === "true"
   )
-  const hasStrayIcons = existingIcons.some(
+  const unmanagedIcons = existingIcons.filter(
     (el) => el.getAttribute("data-tenant-favicon") !== "true"
   )
 
-  if (
-    managedPrimary &&
-    managedPrimary.getAttribute("data-favicon-src") === desiredPrimarySrc &&
-    !hasStrayIcons
-  ) {
+  const targetSpecs = [
+    { rel: "icon", type: desiredPrimaryType },
+    { rel: "shortcut icon", type: desiredPrimaryType },
+    { rel: "apple-touch-icon", type: "" },
+  ]
+
+  const isAlreadySynced =
+    targetSpecs.every(({ rel }) =>
+      managedIcons.some(
+        (el) =>
+          (el.getAttribute("rel") || "").toLowerCase().trim() === rel &&
+          el.getAttribute("data-favicon-src") === desiredPrimarySrc &&
+          el.getAttribute("href") === desiredPrimarySrc
+      )
+    ) &&
+    managedIcons.length === targetSpecs.length &&
+    unmanagedIcons.every((el) => el.getAttribute("href") === desiredPrimarySrc)
+
+  if (isAlreadySynced) {
     return desiredPrimarySrc
   }
 
-  for (const el of existingIcons) {
-    if (el.parentNode) {
+  // Update React/SSR-managed icon links in-place so their DOM parentNode stays attached
+  // to <head> and React 19 HostHoistable reconciliation never throws during navigation.
+  for (const el of unmanagedIcons) {
+    const rel = (el.getAttribute("rel") || "").toLowerCase().trim()
+    if (el.getAttribute("href") !== desiredPrimarySrc) {
+      el.href = desiredPrimarySrc
+    }
+    if (rel === "icon" || rel === "shortcut icon") {
+      if (desiredPrimaryType) {
+        el.type = desiredPrimaryType
+      } else if (typeof el.removeAttribute === "function") {
+        el.removeAttribute("type")
+      } else {
+        el.type = ""
+      }
+    }
+  }
+
+  // Reconcile only our own data-tenant-favicon="true" elements
+  const reusedByRel = new Map()
+  for (const el of managedIcons) {
+    const rel = (el.getAttribute("rel") || "").toLowerCase().trim()
+    if (targetSpecs.some((spec) => spec.rel === rel) && !reusedByRel.has(rel)) {
+      reusedByRel.set(rel, el)
+    } else if (el.parentNode) {
       el.parentNode.removeChild(el)
     }
   }
 
-  if (resolvedUrl) {
-    const svgType = isSvgFaviconUrl(resolvedUrl) ? "image/svg+xml" : ""
-    doc.head.appendChild(
-      createManagedIconLink(doc, {
-        rel: "icon",
-        href: resolvedUrl,
-        srcTag: resolvedUrl,
-        type: svgType,
-      })
-    )
-    doc.head.appendChild(
-      createManagedIconLink(doc, {
-        rel: "shortcut icon",
-        href: resolvedUrl,
-        srcTag: resolvedUrl,
-        type: svgType,
-      })
-    )
-    doc.head.appendChild(
-      createManagedIconLink(doc, {
-        rel: "apple-touch-icon",
-        href: resolvedUrl,
-        srcTag: resolvedUrl,
-      })
-    )
-
-    // Gracefully fall back to default Leads365 favicon if custom logo URL fails to load
-    if (
-      typeof window !== "undefined" &&
-      typeof window.Image === "function" &&
-      !resolvedUrl.startsWith("data:")
-    ) {
-      try {
-        const probe = new window.Image()
-        probe.onerror = () => {
-          const active = collectIconLinks(doc.head).find(
-            (el) =>
-              el.getAttribute("data-tenant-favicon") === "true" &&
-              (el.getAttribute("rel") || "").toLowerCase().trim() === "icon"
-          )
-          if (active && active.getAttribute("data-favicon-src") === resolvedUrl) {
-            applyFaviconToDocument("", doc)
-          }
-        }
-        probe.src = resolvedUrl
-      } catch (_) {}
+  for (const spec of targetSpecs) {
+    const existing = reusedByRel.get(spec.rel)
+    if (existing) {
+      if (existing.getAttribute("href") !== desiredPrimarySrc) {
+        existing.href = desiredPrimarySrc
+      }
+      if (spec.type) {
+        existing.type = spec.type
+      } else if (typeof existing.removeAttribute === "function") {
+        existing.removeAttribute("type")
+      } else {
+        existing.type = ""
+      }
+      existing.setAttribute("data-favicon-src", desiredPrimarySrc)
+    } else {
+      doc.head.appendChild(
+        createManagedIconLink(doc, {
+          rel: spec.rel,
+          href: desiredPrimarySrc,
+          srcTag: desiredPrimarySrc,
+          type: spec.type,
+        })
+      )
     }
-
-    return resolvedUrl
   }
 
-  doc.head.appendChild(
-    createManagedIconLink(doc, {
-      rel: "icon",
-      href: DEFAULT_FAVICON_URL,
-      srcTag: DEFAULT_FAVICON_URL,
-      type: "image/png",
-    })
-  )
-  doc.head.appendChild(
-    createManagedIconLink(doc, {
-      rel: "shortcut icon",
-      href: DEFAULT_FAVICON_URL,
-      srcTag: DEFAULT_FAVICON_URL,
-      type: "image/png",
-    })
-  )
-  doc.head.appendChild(
-    createManagedIconLink(doc, {
-      rel: "apple-touch-icon",
-      href: DEFAULT_FAVICON_URL,
-      srcTag: DEFAULT_FAVICON_URL,
-    })
-  )
+  // Gracefully fall back to default Leads365 favicon if custom logo URL fails to load
+  if (
+    resolvedUrl &&
+    typeof window !== "undefined" &&
+    typeof window.Image === "function" &&
+    !resolvedUrl.startsWith("data:")
+  ) {
+    try {
+      const probe = new window.Image()
+      probe.onerror = () => {
+        const active = collectIconLinks(doc.head).find(
+          (el) =>
+            el.getAttribute("data-tenant-favicon") === "true" &&
+            (el.getAttribute("rel") || "").toLowerCase().trim() === "icon"
+        )
+        if (active && active.getAttribute("data-favicon-src") === resolvedUrl) {
+          applyFaviconToDocument("", doc)
+        }
+      }
+      probe.src = resolvedUrl
+    } catch (_) {}
+  }
 
-  return DEFAULT_FAVICON_URL
+  return desiredPrimarySrc
 }

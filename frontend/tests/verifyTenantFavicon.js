@@ -189,30 +189,34 @@ async function runTests() {
     assert.strictEqual(resolveTenantFaviconUrl(null, "/portal"), "")
   })
 
-  test("applyFaviconToDocument removes competing icons and applies tenant logo", () => {
+  test("applyFaviconToDocument syncs competing icons in-place without detaching React-managed nodes", () => {
     const mockDoc = createMockDocument([
       { rel: "shortcut icon", href: "/favicon.ico" },
       { rel: "icon", href: "/icon.png" },
     ])
+    const reactManagedShortcut = mockDoc.head.children[0]
+    const reactManagedIcon = mockDoc.head.children[1]
 
     const tenantLogo = "https://ik.imagekit.io/medical365/logo.png"
     const result = applyFaviconToDocument(tenantLogo, mockDoc)
 
     assert.strictEqual(result, tenantLogo)
     const links = mockDoc.head.children
-    assert.strictEqual(links.length, 3, "Should emit icon, shortcut icon, and apple-touch-icon")
     assert.strictEqual(
       links.some((l) => l.href.includes("/icon.png") || l.href.includes("/favicon.ico")),
       false,
-      "Must remove competing default favicon links"
+      "Must update competing default favicon links away from /icon.png and /favicon.ico"
     )
-    assert.strictEqual(links[0].rel, "icon")
-    assert.strictEqual(links[0].href, tenantLogo)
-    assert.strictEqual(links[0].getAttribute("data-tenant-favicon"), "true")
-    assert.strictEqual(links[1].rel, "shortcut icon")
-    assert.strictEqual(links[1].href, tenantLogo)
-    assert.strictEqual(links[2].rel, "apple-touch-icon")
-    assert.strictEqual(links[2].href, tenantLogo)
+    assert.strictEqual(reactManagedShortcut.parentNode, mockDoc.head, "Must preserve React-managed shortcut link in <head>")
+    assert.strictEqual(reactManagedIcon.parentNode, mockDoc.head, "Must preserve React-managed icon link in <head>")
+    const managedLinks = links.filter((l) => l.getAttribute("data-tenant-favicon") === "true")
+    assert.strictEqual(managedLinks.length, 3, "Should emit managed icon, shortcut icon, and apple-touch-icon")
+    assert.strictEqual(managedLinks.find((l) => l.rel === "icon")?.href, tenantLogo)
+    assert.strictEqual(managedLinks.find((l) => l.rel === "shortcut icon")?.href, tenantLogo)
+    assert.strictEqual(managedLinks.find((l) => l.rel === "apple-touch-icon")?.href, tenantLogo)
+    // Simulate React 19 HostHoistable unmount removing its own links during navigation
+    mockDoc.head.removeChild(reactManagedShortcut)
+    mockDoc.head.removeChild(reactManagedIcon)
   })
 
   test("applyFaviconToDocument sets image/svg+xml type for SVG tenant logos", () => {
