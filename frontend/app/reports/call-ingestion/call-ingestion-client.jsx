@@ -5,6 +5,7 @@ import Link from "next/link"
 import { apiClient } from "@/lib/api"
 import { toast } from "react-hot-toast"
 import Breadcrumb from "@/components/breadcrumb"
+import { ScrollableTabs } from "@/components/ui/scrollable-tabs"
 import dynamic from "next/dynamic"
 
 const InBrowserAudioPlayer = dynamic(() => import("@/components/in-browser-audio-player"), {
@@ -378,10 +379,15 @@ export default function CallIngestionClient() {
         </div>
 
         {/* Tab Navigation */}
-        <div className="flex border-b border-slate-200 mb-6 bg-white rounded-t-xl px-3 sm:px-4 pt-2 overflow-x-auto no-scrollbar whitespace-nowrap">
+        <ScrollableTabs
+          className="border-b border-slate-200 mb-6 bg-white rounded-t-xl pt-2"
+          scrollClassName="px-3 sm:px-4 whitespace-nowrap"
+          ariaLabel="Call ingestion tabs"
+        >
           <button
+            type="button"
             onClick={() => setActiveTab("audio")}
-            className={`py-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 transition whitespace-nowrap shrink-0 ${
+            className={`py-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 transition whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === "audio"
                 ? "border-indigo-600 text-indigo-600"
                 : "border-transparent text-slate-600 hover:text-slate-900"
@@ -391,8 +397,9 @@ export default function CallIngestionClient() {
             Audio Recording Upload
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab("csv")}
-            className={`py-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 transition whitespace-nowrap shrink-0 ${
+            className={`py-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 transition whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === "csv"
                 ? "border-indigo-600 text-indigo-600"
                 : "border-transparent text-slate-600 hover:text-slate-900"
@@ -402,8 +409,9 @@ export default function CallIngestionClient() {
             CSV Call Records Batch
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab("review")}
-            className={`py-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 transition whitespace-nowrap shrink-0 ${
+            className={`py-3 px-4 font-semibold text-sm flex items-center gap-2 border-b-2 transition whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === "review"
                 ? "border-indigo-600 text-indigo-600"
                 : "border-transparent text-slate-600 hover:text-slate-900"
@@ -417,7 +425,7 @@ export default function CallIngestionClient() {
               </span>
             )}
           </button>
-        </div>
+        </ScrollableTabs>
 
         {/* TAB 1: AUDIO UPLOAD */}
         {activeTab === "audio" && (

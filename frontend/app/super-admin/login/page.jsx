@@ -6,6 +6,7 @@ import Link from "next/link"
 import { apiClient } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
 import { isWhiteLabelDomain, buildPortalLoginRedirectUrl } from "@/lib/domain"
+import { DEFAULT_PLATFORM_LOGO_URL } from "@/lib/favicon"
 import {
   ShieldCheck,
   Lock,
@@ -27,6 +28,7 @@ export default function SuperAdminLoginPage() {
   const [isRedirecting, setIsRedirecting] = useState(false)
   const [error, setError] = useState(null)
   const [checkingExistingSession, setCheckingExistingSession] = useState(authStatus === "loading")
+  const [logoError, setLogoError] = useState(false)
 
   const passwordInputRef = useRef(null)
   const isSubmittingRef = useRef(false)
@@ -163,13 +165,23 @@ export default function SuperAdminLoginPage() {
   return (
     <div className="min-h-screen flex flex-col justify-center py-12 sm:px-6 lg:px-8 bg-gradient-to-b from-slate-50 to-slate-100/80">
       <div className="sm:mx-auto sm:w-full sm:max-w-md">
-        {/* Brand Icon & Heading */}
+        {/* Brand Logo / Icon & Heading */}
         <div className="flex justify-center">
-          <div className="w-14 h-14 rounded-2xl bg-indigo-600 flex items-center justify-center shadow-lg shadow-indigo-100 text-white transition-transform hover:scale-105 duration-200">
-            <ShieldCheck className="w-8 h-8" />
-          </div>
+          {!logoError ? (
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <img
+              src={DEFAULT_PLATFORM_LOGO_URL}
+              alt="Leads365"
+              onError={() => setLogoError(true)}
+              className="h-11 sm:h-12 w-auto max-w-[220px] object-contain mx-auto drop-shadow-xs transition-transform hover:scale-105 duration-200"
+            />
+          ) : (
+            <div className="w-14 h-14 rounded-2xl bg-indigo-600 flex items-center justify-center shadow-lg shadow-indigo-100 text-white transition-transform hover:scale-105 duration-200">
+              <ShieldCheck className="w-8 h-8" />
+            </div>
+          )}
         </div>
-        <h2 className="mt-6 text-center text-2xl font-bold tracking-tight text-slate-900">
+        <h2 className="mt-5 text-center text-2xl font-bold tracking-tight text-slate-900">
           Super Admin Portal
         </h2>
         <p className="mt-1 text-center text-sm text-slate-500">

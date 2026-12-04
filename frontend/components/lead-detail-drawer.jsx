@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/auth-context"
 import { apiClient, API_BASE_URL } from "@/lib/api"
 import { resolveCallRecordingUIState } from "@/lib/recording-status"
 import InBrowserAudioPlayer from "@/components/in-browser-audio-player"
+import { ScrollableTabs } from "@/components/ui/scrollable-tabs"
 import { toast } from "react-hot-toast"
 import {
   X,
@@ -1436,19 +1437,23 @@ export default function LeadDetailDrawer({
           {/* =========================================================================
               TABS NAVIGATION
           ========================================================================= */}
-          <div className="flex items-center px-3 sm:px-6 bg-white border-b border-slate-200 shrink-0 overflow-x-auto no-scrollbar text-xs font-semibold">
+          <ScrollableTabs
+            className="bg-white border-b border-slate-200 shrink-0"
+            scrollClassName="px-2.5 sm:px-4 text-xs font-semibold"
+            ariaLabel="Lead profile sections"
+          >
             <button
               type="button"
               onClick={() => setActiveTab("timeline")}
-              className={`py-3 px-3.5 border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`py-2.5 px-2.5 sm:px-3 border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === "timeline"
                   ? "border-indigo-600 text-indigo-600"
                   : "border-transparent text-slate-500 hover:text-slate-800"
               }`}
             >
-              <History className="w-3.5 h-3.5" />
+              <History className="w-3.5 h-3.5 shrink-0" />
               <span>Timeline</span>
-              <span className="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-slate-100 text-slate-600 font-bold leading-none">
+              <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] bg-slate-100 text-slate-600 font-bold leading-none">
                 {activityTimeline.length}
               </span>
             </button>
@@ -1456,28 +1461,28 @@ export default function LeadDetailDrawer({
             <button
               type="button"
               onClick={() => setActiveTab("notes")}
-              className={`py-3 px-3.5 border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`py-2.5 px-2.5 sm:px-3 border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === "notes"
                   ? "border-indigo-600 text-indigo-600"
                   : "border-transparent text-slate-500 hover:text-slate-800"
               }`}
             >
-              <MessageSquare className="w-3.5 h-3.5" />
+              <MessageSquare className="w-3.5 h-3.5 shrink-0" />
               <span>Notes</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab("followups")}
-              className={`py-3 px-3.5 border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`py-2.5 px-2.5 sm:px-3 border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === "followups"
                   ? "border-indigo-600 text-indigo-600"
                   : "border-transparent text-slate-500 hover:text-slate-800"
               }`}
             >
-              <CalendarClock className="w-3.5 h-3.5" />
+              <CalendarClock className="w-3.5 h-3.5 shrink-0" />
               <span>Follow-ups</span>
-              <span className="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-slate-100 text-slate-600 font-bold leading-none">
+              <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] bg-slate-100 text-slate-600 font-bold leading-none">
                 {followUps.length}
               </span>
             </button>
@@ -1485,15 +1490,15 @@ export default function LeadDetailDrawer({
             <button
               type="button"
               onClick={() => setActiveTab("calls")}
-              className={`py-3 px-3.5 border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`py-2.5 px-2.5 sm:px-3 border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === "calls"
                   ? "border-indigo-600 text-indigo-600"
                   : "border-transparent text-slate-500 hover:text-slate-800"
               }`}
             >
-              <PhoneCall className="w-3.5 h-3.5" />
+              <PhoneCall className="w-3.5 h-3.5 shrink-0" />
               <span>Calls & Recordings</span>
-              <span className="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-slate-100 text-slate-600 font-bold leading-none">
+              <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] bg-slate-100 text-slate-600 font-bold leading-none">
                 {calls.length}
               </span>
             </button>
@@ -1501,16 +1506,16 @@ export default function LeadDetailDrawer({
             <button
               type="button"
               onClick={() => setActiveTab("whatsapp")}
-              className={`py-3 px-3.5 border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`py-2.5 px-2.5 sm:px-3 border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === "whatsapp"
                   ? "border-emerald-600 text-emerald-600 font-bold"
                   : "border-transparent text-slate-500 hover:text-slate-800"
               }`}
             >
-              <MessageCircle className="w-3.5 h-3.5" />
+              <MessageCircle className="w-3.5 h-3.5 shrink-0" />
               <span>WhatsApp</span>
               {whatsappMessages.length > 0 && (
-                <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-100 text-emerald-700 font-bold">
+                <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-100 text-emerald-700 font-bold">
                   {whatsappMessages.length}
                 </span>
               )}
@@ -1519,19 +1524,19 @@ export default function LeadDetailDrawer({
             <button
               type="button"
               onClick={() => setActiveTab("documents")}
-              className={`py-3 px-3.5 border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`py-2.5 px-2.5 sm:px-3 border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === "documents"
                   ? "border-indigo-600 text-indigo-600 font-bold"
                   : "border-transparent text-slate-500 hover:text-slate-800"
               }`}
             >
-              <Receipt className="w-3.5 h-3.5" />
+              <Receipt className="w-3.5 h-3.5 shrink-0" />
               <span>Documents & Quotes</span>
               {lead?.quotationRequested && (
                 <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse ml-0.5" title="Quotation Requested" />
               )}
               {activeQuotations.length > 0 && (
-                <span className="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-slate-100 text-slate-600 font-bold leading-none">
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] bg-slate-100 text-slate-600 font-bold leading-none">
                   {activeQuotations.length}
                 </span>
               )}
@@ -1540,16 +1545,16 @@ export default function LeadDetailDrawer({
             <button
               type="button"
               onClick={() => setActiveTab("details")}
-              className={`py-3 px-3.5 border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`py-2.5 px-2.5 sm:px-3 border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === "details"
                   ? "border-indigo-600 text-indigo-600"
                   : "border-transparent text-slate-500 hover:text-slate-800"
               }`}
             >
-              <FileText className="w-3.5 h-3.5" />
+              <FileText className="w-3.5 h-3.5 shrink-0" />
               <span>Details & Attribution</span>
             </button>
-          </div>
+          </ScrollableTabs>
 
           {/* =========================================================================
               TAB CONTENT BODY

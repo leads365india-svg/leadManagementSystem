@@ -6,6 +6,7 @@ import { useSearchParams } from "next/navigation"
 import { toast } from "react-hot-toast"
 import { apiClient, API_BASE_URL } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
+import { ScrollableTabs } from "@/components/ui/scrollable-tabs"
 import {
   Sparkles,
   PhoneCall,
@@ -671,7 +672,7 @@ export default function AICallIntelligenceClient() {
         </div>
       </div>
 
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 mt-4 sm:mt-6 space-y-6">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-6 mt-4 sm:mt-6 space-y-6">
         {/* 2. Top Metric KPI Cards */}
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
           {/* Card 1: Eligible Recorded Calls */}
@@ -956,31 +957,31 @@ export default function AICallIntelligenceClient() {
           </div>
 
           {/* Table */}
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+          <div className="overflow-x-auto lg:overflow-x-visible w-full">
+            <table className="w-full text-left text-xs min-w-[820px] lg:min-w-0 lg:table-fixed">
               <thead className="bg-slate-50/80 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[10px]">
                 <tr>
-                  <th className="px-5 py-3.5">Call Date</th>
-                  <th className="px-5 py-3.5">Customer & Lead</th>
-                  <th className="px-5 py-3.5">Agent</th>
-                  <th className="px-5 py-3.5">Duration</th>
-                  <th className="px-5 py-3.5">AI Status</th>
-                  <th className="px-5 py-3.5">Matched Topics</th>
-                  <th className="px-5 py-3.5">Outcome & Tone</th>
-                  <th className="px-5 py-3.5 text-right">Intelligence Report</th>
+                  <th className="px-2.5 xl:px-3 py-3 lg:w-[11.5%]">Call Date</th>
+                  <th className="px-2.5 xl:px-3 py-3 lg:w-[16%]">Customer &amp; Lead</th>
+                  <th className="px-2.5 xl:px-3 py-3 lg:w-[10%]">Agent</th>
+                  <th className="px-2 xl:px-2.5 py-3 lg:w-[7%]">Duration</th>
+                  <th className="px-2.5 xl:px-3 py-3 lg:w-[12.5%]">AI Status</th>
+                  <th className="px-2.5 xl:px-3 py-3 lg:w-[14%]">Matched Topics</th>
+                  <th className="px-2.5 xl:px-3 py-3 lg:w-[12.5%]">Outcome &amp; Tone</th>
+                  <th className="px-2.5 xl:px-3 py-3 lg:w-[16.5%] text-right">AI Report</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {loadingCalls ? (
                   <tr>
-                    <td colSpan={8} className="px-5 py-12 text-center text-slate-400">
+                    <td colSpan={8} className="px-4 py-12 text-center text-slate-400">
                       <RefreshCw className="w-6 h-6 animate-spin mx-auto text-indigo-600 mb-2" />
                       Loading call interactions & AI intelligence...
                     </td>
                   </tr>
                 ) : calls.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-5 py-12 text-center text-slate-500 space-y-2">
+                    <td colSpan={8} className="px-4 py-12 text-center text-slate-500 space-y-2">
                       <PhoneCall className="w-8 h-8 text-slate-300 mx-auto" />
                       <p className="font-semibold text-slate-700">No recorded calls found</p>
                       <p className="text-xs text-slate-400">
@@ -998,21 +999,21 @@ export default function AICallIntelligenceClient() {
                     return (
                       <tr key={call._id} className="hover:bg-slate-50/60 transition-colors">
                         {/* Call Date */}
-                        <td className="px-5 py-4 whitespace-nowrap">
-                          <div className="flex items-center gap-2">
+                        <td className="px-2.5 xl:px-3 py-3.5 whitespace-nowrap">
+                          <div className="flex items-center gap-1.5 min-w-0">
                             <span
-                              className={`p-1.5 rounded-lg ${
+                              className={`p-1 rounded-md shrink-0 ${
                                 isOutbound ? "bg-blue-50 text-blue-600" : "bg-emerald-50 text-emerald-600"
                               }`}
                               title={isOutbound ? "Outbound Call" : "Inbound Call"}
                             >
-                              {isOutbound ? <PhoneOutgoing className="w-3.5 h-3.5" /> : <PhoneIncoming className="w-3.5 h-3.5" />}
+                              {isOutbound ? <PhoneOutgoing className="w-3 h-3" /> : <PhoneIncoming className="w-3 h-3" />}
                             </span>
-                            <div>
-                              <p className="font-semibold text-slate-800">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-800 text-[11px] truncate">
                                 {call.startedAt ? new Date(call.startedAt).toLocaleDateString() : "—"}
                               </p>
-                              <p className="text-[10px] text-slate-400">
+                              <p className="text-[10px] text-slate-400 truncate">
                                 {call.startedAt ? new Date(call.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""}
                               </p>
                             </div>
@@ -1020,15 +1021,18 @@ export default function AICallIntelligenceClient() {
                         </td>
 
                         {/* Customer & Lead */}
-                        <td className="px-5 py-4 whitespace-nowrap">
-                          <p className="font-semibold text-slate-900">{call.customerNumber || "Unknown"}</p>
+                        <td className="px-2.5 xl:px-3 py-3.5">
+                          <p className="font-semibold text-slate-900 text-[11px] truncate" title={call.customerNumber || "Unknown"}>
+                            {call.customerNumber || "Unknown"}
+                          </p>
                           {call.leadId ? (
                             <Link
                               href={`/leads?id=${call.leadId._id || call.leadId}`}
-                              className="text-[11px] text-indigo-600 hover:underline flex items-center gap-1"
+                              title={call.leadId.name || "View Lead"}
+                              className="text-[11px] text-indigo-600 hover:underline flex items-center gap-1 min-w-0"
                             >
-                              <span>{call.leadId.name || "View Lead"}</span>
-                              <ExternalLink className="w-2.5 h-2.5" />
+                              <span className="truncate">{call.leadId.name || "View Lead"}</span>
+                              <ExternalLink className="w-2.5 h-2.5 shrink-0" />
                             </Link>
                           ) : (
                             <span className="text-[10px] text-slate-400">Direct Contact</span>
@@ -1036,25 +1040,27 @@ export default function AICallIntelligenceClient() {
                         </td>
 
                         {/* Agent */}
-                        <td className="px-5 py-4 whitespace-nowrap">
-                          <div className="flex items-center gap-1.5 text-slate-700">
-                            <User className="w-3 h-3 text-slate-400" />
-                            <span className="font-medium">{call.agentId?.name || "Agent"}</span>
+                        <td className="px-2.5 xl:px-3 py-3.5">
+                          <div className="flex items-center gap-1 text-slate-700 min-w-0">
+                            <User className="w-3 h-3 text-slate-400 shrink-0" />
+                            <span className="font-medium text-[11px] truncate" title={call.agentId?.name || "Agent"}>
+                              {call.agentId?.name || "Agent"}
+                            </span>
                           </div>
                         </td>
 
                         {/* Duration */}
-                        <td className="px-5 py-4 whitespace-nowrap text-slate-600 font-medium">
+                        <td className="px-2 xl:px-2.5 py-3.5 whitespace-nowrap text-slate-600 font-medium text-[11px]">
                           {formatDuration(call.recording?.duration || call.duration || 0)}
                         </td>
 
                         {/* AI Status */}
-                        <td className="px-5 py-4 whitespace-nowrap">
-                          <div className="space-y-1">
+                        <td className="px-2.5 xl:px-3 py-3.5">
+                          <div className="space-y-1 min-w-0">
                             {getStatusBadge(call.intelligenceStatus || (hasAnalysis ? "COMPLETED" : "PENDING"))}
                             {call.intelligenceStatus === "FAILED" && call.aiErrorMessage && (
                               <p
-                                className="text-[10px] text-rose-600 max-w-[180px] truncate"
+                                className="text-[10px] text-rose-600 truncate"
                                 title={call.aiErrorMessage}
                               >
                                 {call.aiErrorMessage}
@@ -1064,13 +1070,14 @@ export default function AICallIntelligenceClient() {
                         </td>
 
                         {/* Matched Topics */}
-                        <td className="px-5 py-4">
+                        <td className="px-2.5 xl:px-3 py-3.5">
                           {analysis?.topicMatches && analysis.topicMatches.length > 0 ? (
-                            <div className="flex flex-wrap gap-1 max-w-xs">
+                            <div className="flex flex-wrap gap-1">
                               {analysis.topicMatches.slice(0, 2).map((tm, idx) => (
                                 <span
                                   key={idx}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-violet-50 text-violet-700 border border-violet-200"
+                                  title={tm.topicName}
+                                  className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-violet-50 text-violet-700 border border-violet-200 max-w-[115px] truncate"
                                 >
                                   {tm.topicName}
                                 </span>
@@ -1087,11 +1094,11 @@ export default function AICallIntelligenceClient() {
                         </td>
 
                         {/* Outcome & Tone */}
-                        <td className="px-5 py-4 whitespace-nowrap">
+                        <td className="px-2.5 xl:px-3 py-3.5">
                           {analysis ? (
-                            <div className="space-y-1">
-                              <div>{getOutcomeBadge(analysis.callOutcome)}</div>
-                              <div className="text-[10px] text-slate-500">
+                            <div className="space-y-1 min-w-0">
+                              <div className="truncate">{getOutcomeBadge(analysis.callOutcome)}</div>
+                              <div className="text-[10px] text-slate-500 truncate">
                                 {analysis.sentiment} tone
                               </div>
                             </div>
@@ -1101,39 +1108,39 @@ export default function AICallIntelligenceClient() {
                         </td>
 
                         {/* Action Buttons */}
-                        <td className="px-5 py-4 whitespace-nowrap text-right">
-                          <div className="flex items-center justify-end gap-1.5">
+                        <td className="px-2.5 xl:px-3 py-3.5 whitespace-nowrap text-right">
+                          <div className="flex items-center justify-end gap-1">
                             {hasAnalysis && call.intelligenceStatus !== "PROCESSING" ? (
                               <button
                                 type="button"
                                 onClick={() => handleOpenReport(call._id)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 shadow-2xs transition"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-indigo-600 text-white hover:bg-indigo-700 shadow-2xs transition cursor-pointer"
                               >
-                                <Sparkles className="w-3.5 h-3.5" />
+                                <Sparkles className="w-3 h-3 shrink-0" />
                                 <span>Report</span>
                               </button>
                             ) : call.hasRecording ? (
-                              <div className="flex items-center gap-1">
+                              <div className="flex items-center gap-0.5">
                                 <button
                                   type="button"
                                   disabled={call.intelligenceStatus === "PROCESSING"}
                                   onClick={() => handleTriggerAnalysis(call._id)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 transition disabled:opacity-60"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 transition disabled:opacity-60 cursor-pointer"
                                   title={call.intelligenceStatus === "FAILED" ? "Retry Failed AI Analysis" : "Trigger AI Analysis Now"}
                                 >
-                                  <Zap className="w-3.5 h-3.5 text-indigo-600" />
+                                  <Zap className="w-3 h-3 text-indigo-600 shrink-0" />
                                   <span>
                                     {call.intelligenceStatus === "PROCESSING"
-                                      ? "Processing..."
+                                      ? "Working..."
                                       : call.intelligenceStatus === "FAILED"
-                                      ? "Retry Analysis"
-                                      : "Analyze Now"}
+                                      ? "Retry"
+                                      : "Analyze"}
                                   </span>
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleOpenReport(call._id)}
-                                  className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition"
+                                  className="p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-md transition cursor-pointer"
                                   title="View Audio & Details"
                                 >
                                   <Eye className="w-3.5 h-3.5" />
@@ -1147,7 +1154,7 @@ export default function AICallIntelligenceClient() {
                               <button
                                 type="button"
                                 onClick={() => handleReprocess(call._id)}
-                                className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded-lg transition"
+                                className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded-md transition cursor-pointer"
                                 title="Reprocess call intelligence"
                               >
                                 <RotateCw className="w-3.5 h-3.5" />
@@ -1158,7 +1165,7 @@ export default function AICallIntelligenceClient() {
                               <button
                                 type="button"
                                 onClick={() => handleOpenDeleteModal(call)}
-                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
+                                className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition cursor-pointer"
                                 title="Delete AI Report"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -1318,11 +1325,15 @@ export default function AICallIntelligenceClient() {
             )}
 
             {/* Drawer Tabs */}
-            <div className="flex border-b border-slate-200 bg-white px-3 sm:px-6 overflow-x-auto no-scrollbar whitespace-nowrap">
+            <ScrollableTabs
+              className="border-b border-slate-200 bg-white shrink-0"
+              scrollClassName="px-3 sm:px-5 whitespace-nowrap"
+              ariaLabel="Call intelligence report tabs"
+            >
               <button
                 type="button"
                 onClick={() => setDrawerTab("summary")}
-                className={`py-3 px-4 text-xs font-semibold border-b-2 transition whitespace-nowrap shrink-0 ${
+                className={`py-3 px-3.5 text-xs font-semibold border-b-2 transition whitespace-nowrap shrink-0 cursor-pointer ${
                   drawerTab === "summary"
                     ? "border-indigo-600 text-indigo-600"
                     : "border-transparent text-slate-500 hover:text-slate-700"
@@ -1333,7 +1344,7 @@ export default function AICallIntelligenceClient() {
               <button
                 type="button"
                 onClick={() => setDrawerTab("transcript")}
-                className={`py-3 px-4 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                className={`py-3 px-3.5 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                   drawerTab === "transcript"
                     ? "border-indigo-600 text-indigo-600"
                     : "border-transparent text-slate-500 hover:text-slate-700"
@@ -1349,7 +1360,7 @@ export default function AICallIntelligenceClient() {
               <button
                 type="button"
                 onClick={() => setDrawerTab("topics")}
-                className={`py-3 px-4 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                className={`py-3 px-3.5 text-xs font-semibold border-b-2 transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                   drawerTab === "topics"
                     ? "border-indigo-600 text-indigo-600"
                     : "border-transparent text-slate-500 hover:text-slate-700"
@@ -1365,7 +1376,7 @@ export default function AICallIntelligenceClient() {
               <button
                 type="button"
                 onClick={() => setDrawerTab("usage")}
-                className={`py-3 px-4 text-xs font-semibold border-b-2 transition whitespace-nowrap shrink-0 ${
+                className={`py-3 px-3.5 text-xs font-semibold border-b-2 transition whitespace-nowrap shrink-0 cursor-pointer ${
                   drawerTab === "usage"
                     ? "border-indigo-600 text-indigo-600"
                     : "border-transparent text-slate-500 hover:text-slate-700"
@@ -1373,7 +1384,7 @@ export default function AICallIntelligenceClient() {
               >
                 Audit & Metadata
               </button>
-            </div>
+            </ScrollableTabs>
 
             {/* Drawer Body Content */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 sm:space-y-6">

@@ -108,7 +108,12 @@ class ApiClient {
         headers["x-auth-portal"] = "super_admin"
       }
 
-      const { skipWorkspaceHeader: _skipWs, headers: _optionHeaders, ...fetchOptions } = options
+      const {
+        skipWorkspaceHeader: _skipWs,
+        headers: _optionHeaders,
+        suppressExpected404 = false,
+        ...fetchOptions
+      } = options
       const config = {
         method,
         credentials: "include",
@@ -121,6 +126,16 @@ class ApiClient {
         const data = await response.json().catch(() => ({}))
 
         if (!response.ok) {
+          if (suppressExpected404 && response.status === 404) {
+            return {
+              success: false,
+              status: 404,
+              notFound: true,
+              data: null,
+              error: data?.error || "Not found",
+            }
+          }
+
           if (response.status === 429) {
             console.warn(`[RateLimit 429] Request to ${endpoint} throttled:`, data?.error)
             return {
@@ -179,12 +194,14 @@ class ApiClient {
       }
     }
 
-    const requestPromise = execRequest()
+    const requestPromise = isGet
+      ? execRequest().finally(() => {
+          this.inFlightRequests.delete(reqKey)
+        })
+      : execRequest()
+
     if (isGet) {
       this.inFlightRequests.set(reqKey, requestPromise)
-      requestPromise.finally(() => {
-        this.inFlightRequests.delete(reqKey)
-      })
     }
 
     return requestPromise
@@ -408,16 +425,20 @@ class ApiClient {
     return this.request("/auth/me")
   }
 
-  async getTenantInfo(identifier, workspace = "") {
+  async getTenantInfo(identifier, workspace = "", options = {}) {
     if (!identifier) return { success: false, error: "Identifier required" }
     const clean = identifier.toString().trim()
     const wsParam = workspace ? `&workspace=${encodeURIComponent(workspace.toString().trim())}` : ""
-    return this.request(`/auth/tenant-info?tenantId=${encodeURIComponent(clean)}${wsParam}`)
+    const suppressExpected404 = options?.suppressExpected404 !== false
+    return this.request(`/auth/tenant-info?tenantId=${encodeURIComponent(clean)}${wsParam}`, {
+      suppressExpected404,
+    })
   }
 
-  async getBranding(domain) {
+  async getBranding(domain, options = {}) {
     const query = domain ? `?domain=${encodeURIComponent(domain)}` : ""
-    return this.request(`/auth/branding${query}`)
+    const suppressExpected404 = options?.suppressExpected404 !== false
+    return this.request(`/auth/branding${query}`, { suppressExpected404 })
   }
 
   // --- Super Admin Endpoints ---

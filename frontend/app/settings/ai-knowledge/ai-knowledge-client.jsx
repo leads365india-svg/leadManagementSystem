@@ -5,6 +5,7 @@ import Link from "next/link"
 import { toast } from "react-hot-toast"
 import { apiClient } from "@/lib/api"
 import AIKeywordsTab from "./ai-keywords-tab"
+import { ScrollableTabs } from "@/components/ui/scrollable-tabs"
 import {
   Sparkles,
   Building2,
@@ -726,7 +727,11 @@ export default function AIKnowledgeClient() {
             </div>
 
             {/* Tab Navigation Pill Switcher */}
-            <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200 shadow-2xs text-xs sm:text-sm font-medium overflow-x-auto no-scrollbar w-full max-w-full md:w-auto self-start md:self-auto">
+            <ScrollableTabs
+              className="w-full md:w-auto self-start md:self-auto"
+              scrollClassName="gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200 shadow-2xs text-xs sm:text-sm font-medium"
+              ariaLabel="AI knowledge base sections"
+            >
               <button
                 type="button"
                 onClick={() => setActiveTab("profile")}
@@ -784,7 +789,7 @@ export default function AIKnowledgeClient() {
                 <Tag className="w-3.5 h-3.5 shrink-0" />
                 <span>AI Keywords & Topics</span>
               </button>
-            </div>
+            </ScrollableTabs>
           </div>
         </div>
       </div>

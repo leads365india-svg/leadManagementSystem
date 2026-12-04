@@ -1,13 +1,13 @@
 /**
- * Verification Suite: Tenant Favicon Synchronization & White-Label Routing
+ * Verification Suite: Tenant Favicon Synchronization, White-Label Routing & Super Admin Isolation
  *
  * Tests:
  * 1. sanitizeFaviconUrl validation & security filtering
- * 2. isSvgFaviconUrl detection
- * 3. applyFaviconToDocument DOM replacement (eliminates competing /favicon.svg & /favicon.ico)
- * 4. Idempotency & fallback reset to default Leads365 icons
- * 5. White-label domain routing check for /favicon.ico rewrite
- * 6. Regression guard on app/layout.jsx metadata (no static conflicting icons)
+ * 2. isSvgFaviconUrl, isDefaultFaviconUrl & isSuperAdminPathname helpers
+ * 3. resolveTenantFaviconUrl (Super Admin isolation + no-logo fallback + custom logo preservation)
+ * 4. applyFaviconToDocument DOM replacement (switches to custom logo and resets immediately to /default-favicon.png?v=2)
+ * 5. buildMetadataIcons SSR fallback & white-label metadata checks
+ * 6. Asset presence & layout/branding-context integration checks
  */
 
 const assert = require("assert")
@@ -99,12 +99,18 @@ function createMockDocument(initialLinks = []) {
 
 async function runTests() {
   const {
-    DEFAULT_FAVICON_SVG,
-    DEFAULT_FAVICON_ICO,
+    DEFAULT_FAVICON_PATH,
+    DEFAULT_FAVICON_URL,
+    DEFAULT_APPLE_ICON_URL,
+    DEFAULT_PLATFORM_LOGO_URL,
+    isSuperAdminPathname,
+    isDefaultFaviconUrl,
     sanitizeFaviconUrl,
     isSvgFaviconUrl,
+    resolveTenantFaviconUrl,
     applyFaviconToDocument,
   } = await import("../lib/favicon.js")
+  const { buildMetadataIcons } = await import("../lib/server-branding.js")
   const { isWhiteLabelDomain, normalizeHostname } = await import("../lib/domain.js")
 
   let passed = 0
@@ -157,10 +163,36 @@ async function runTests() {
     assert.strictEqual(isSvgFaviconUrl("https://cdn.example.com/logo.png"), false)
   })
 
-  test("applyFaviconToDocument removes competing /favicon.svg and applies tenant logo", () => {
+  test("isSuperAdminPathname and isDefaultFaviconUrl match expected paths", () => {
+    assert.strictEqual(isSuperAdminPathname("/super-admin"), true)
+    assert.strictEqual(isSuperAdminPathname("/super-admin/login"), true)
+    assert.strictEqual(isSuperAdminPathname("/super-admin/roles-permissions"), true)
+    assert.strictEqual(isSuperAdminPathname("/portal"), false)
+    assert.strictEqual(isSuperAdminPathname("/leads"), false)
+
+    assert.strictEqual(isDefaultFaviconUrl("/default-favicon.png"), true)
+    assert.strictEqual(isDefaultFaviconUrl("/default-favicon.png?v=2"), true)
+    assert.strictEqual(isDefaultFaviconUrl("https://cdn.example.com/logo.png"), false)
+  })
+
+  test("resolveTenantFaviconUrl isolates Super Admin and falls back for no-logo tenants", () => {
+    const customBrand = { accountId: "ACC-1", logoUrl: "https://cdn.example.com/tenant.png" }
+    assert.strictEqual(
+      resolveTenantFaviconUrl(customBrand, "/portal"),
+      "https://cdn.example.com/tenant.png"
+    )
+    assert.strictEqual(resolveTenantFaviconUrl(customBrand, "/super-admin"), "")
+    assert.strictEqual(resolveTenantFaviconUrl(customBrand, "/super-admin/login"), "")
+    assert.strictEqual(resolveTenantFaviconUrl(customBrand, "/super-admin/roles-permissions"), "")
+    assert.strictEqual(resolveTenantFaviconUrl({ accountId: "ACC-2", logoUrl: "" }, "/portal"), "")
+    assert.strictEqual(resolveTenantFaviconUrl({ accountId: "ACC-2", logoUrl: null }, "/portal"), "")
+    assert.strictEqual(resolveTenantFaviconUrl(null, "/portal"), "")
+  })
+
+  test("applyFaviconToDocument removes competing icons and applies tenant logo", () => {
     const mockDoc = createMockDocument([
       { rel: "shortcut icon", href: "/favicon.ico" },
-      { rel: "icon", href: "/favicon.svg" },
+      { rel: "icon", href: "/icon.png" },
     ])
 
     const tenantLogo = "https://ik.imagekit.io/medical365/logo.png"
@@ -170,9 +202,9 @@ async function runTests() {
     const links = mockDoc.head.children
     assert.strictEqual(links.length, 3, "Should emit icon, shortcut icon, and apple-touch-icon")
     assert.strictEqual(
-      links.some((l) => l.href.includes("/favicon.svg") || l.href.includes("/favicon.ico")),
+      links.some((l) => l.href.includes("/icon.png") || l.href.includes("/favicon.ico")),
       false,
-      "Must remove competing Leads365 default favicon links"
+      "Must remove competing default favicon links"
     )
     assert.strictEqual(links[0].rel, "icon")
     assert.strictEqual(links[0].href, tenantLogo)
@@ -202,7 +234,7 @@ async function runTests() {
     assert.strictEqual(mockDoc.head.children[0], firstNodeRef, "Should reuse existing node when unchanged")
   })
 
-  test("applyFaviconToDocument switches tenants and restores default Leads365 icons on clear", () => {
+  test("applyFaviconToDocument switches tenants and restores /default-favicon.png on clear or Super Admin", () => {
     const mockDoc = createMockDocument([])
     applyFaviconToDocument("https://cdn.example.com/tenant-a.png", mockDoc)
     assert.strictEqual(mockDoc.head.children[0].href, "https://cdn.example.com/tenant-a.png")
@@ -210,11 +242,42 @@ async function runTests() {
     applyFaviconToDocument("https://cdn.example.com/tenant-b.png", mockDoc)
     assert.strictEqual(mockDoc.head.children[0].href, "https://cdn.example.com/tenant-b.png")
 
-    const fallbackResult = applyFaviconToDocument("", mockDoc)
-    assert.strictEqual(fallbackResult, DEFAULT_FAVICON_SVG)
-    assert.strictEqual(mockDoc.head.children.length, 2)
-    assert.strictEqual(mockDoc.head.children[0].href, DEFAULT_FAVICON_SVG)
-    assert.strictEqual(mockDoc.head.children[1].href, DEFAULT_FAVICON_ICO)
+    const fallbackResult = applyFaviconToDocument(
+      resolveTenantFaviconUrl({ accountId: "ACC-A", logoUrl: "https://cdn.example.com/tenant-a.png" }, "/super-admin"),
+      mockDoc
+    )
+    assert.strictEqual(fallbackResult, DEFAULT_FAVICON_URL)
+    assert.strictEqual(mockDoc.head.children.length, 3)
+    for (const link of mockDoc.head.children) {
+      assert.strictEqual(link.getAttribute("data-tenant-favicon"), "true")
+      assert.strictEqual(link.href, DEFAULT_FAVICON_URL)
+      assert.strictEqual(link.href.startsWith(DEFAULT_FAVICON_PATH), true)
+    }
+  })
+
+  test("buildMetadataIcons resolves custom white-label logo or /default-favicon.png fallback", () => {
+    const defaultIcons = buildMetadataIcons(null)
+    assert.strictEqual(defaultIcons.icon[0].url, DEFAULT_FAVICON_URL)
+    assert.strictEqual(defaultIcons.shortcut[0].url, DEFAULT_FAVICON_URL)
+    assert.strictEqual(defaultIcons.apple[0].url, DEFAULT_APPLE_ICON_URL)
+
+    const noLogoTenantIcons = buildMetadataIcons({ isWhiteLabel: true, logoUrl: "" })
+    assert.strictEqual(noLogoTenantIcons.icon[0].url, DEFAULT_FAVICON_URL)
+    assert.strictEqual(noLogoTenantIcons.apple[0].url, DEFAULT_APPLE_ICON_URL)
+
+    const customLogoIcons = buildMetadataIcons({
+      isWhiteLabel: true,
+      logoUrl: "https://cdn.example.com/custom-logo.png",
+    })
+    assert.strictEqual(customLogoIcons.icon[0].url, "https://cdn.example.com/custom-logo.png")
+    assert.strictEqual(customLogoIcons.shortcut[0].url, "https://cdn.example.com/custom-logo.png")
+    assert.strictEqual(customLogoIcons.apple[0].url, "https://cdn.example.com/custom-logo.png")
+
+    const svgIcons = buildMetadataIcons({
+      isWhiteLabel: true,
+      logoUrl: "https://cdn.example.com/custom-logo.svg",
+    })
+    assert.strictEqual(svgIcons.icon[0].type, "image/svg+xml")
   })
 
   test("White-label domain classification supports tenant favicon rewrite", () => {
@@ -223,15 +286,105 @@ async function runTests() {
     assert.strictEqual(isWhiteLabelDomain("localhost"), false)
   })
 
-  test("Root layout metadata does not emit conflicting static icons", () => {
-    const layoutSource = fs.readFileSync(
-      path.join(__dirname, "..", "app", "layout.jsx"),
-      "utf8"
+  test("Generated favicon assets exist and stale favicon.svg / app/favicon.ico are absent", () => {
+    const frontendRoot = path.join(__dirname, "..")
+    for (const relPath of [
+      "public/default-favicon.png",
+      "public/favicon.ico",
+      "app/icon.png",
+      "app/apple-icon.png",
+    ]) {
+      const fullPath = path.join(frontendRoot, relPath)
+      assert.strictEqual(fs.existsSync(fullPath), true, `${relPath} must exist`)
+      assert.ok(fs.statSync(fullPath).size > 0, `${relPath} must be non-empty`)
+    }
+    assert.strictEqual(
+      fs.existsSync(path.join(frontendRoot, "public/favicon.svg")),
+      false,
+      "Stale public/favicon.svg must be removed"
     )
     assert.strictEqual(
-      /icons\s*:\s*\{[\s\S]*favicon\.svg/.test(layoutSource),
+      fs.existsSync(path.join(frontendRoot, "app/favicon.ico")),
       false,
-      "app/layout.jsx must not hardcode static icons in metadata"
+      "Stale app/favicon.ico must not exist"
+    )
+  })
+
+  test("Root layout, branding context, and Super Admin layout implement required SSR & isolation hooks", () => {
+    const frontendRoot = path.join(__dirname, "..")
+    const layoutSource = fs.readFileSync(path.join(frontendRoot, "app", "layout.jsx"), "utf8")
+    const brandingSource = fs.readFileSync(path.join(frontendRoot, "lib", "branding-context.jsx"), "utf8")
+    const superAdminLayoutSource = fs.readFileSync(
+      path.join(frontendRoot, "app", "super-admin", "layout.jsx"),
+      "utf8"
+    )
+
+    assert.strictEqual(
+      /favicon\.svg/.test(layoutSource),
+      false,
+      "app/layout.jsx must not reference stale favicon.svg"
+    )
+    assert.ok(
+      /generateMetadata/.test(layoutSource) && /buildMetadataIcons/.test(layoutSource),
+      "app/layout.jsx must resolve dynamic SSR favicon metadata via buildMetadataIcons"
+    )
+    assert.ok(
+      /isSuperAdminPathname/.test(brandingSource) && /resolveTenantFaviconUrl/.test(brandingSource),
+      "branding-context.jsx must enforce Super Admin isolation and tenant fallback resolution"
+    )
+    assert.ok(
+      /applyFaviconToDocument\(""\)/.test(superAdminLayoutSource),
+      "super-admin/layout.jsx must enforce default Leads365 favicon"
+    )
+  })
+
+  test("Default Leads365 platform logo, image config, and safe 404 lookup safeguards are configured", () => {
+    const frontendRoot = path.join(__dirname, "..")
+    assert.strictEqual(
+      DEFAULT_PLATFORM_LOGO_URL,
+      "https://www.leads365.in/assets/images/LEADS365_Logo.png"
+    )
+
+    const superAdminLoginSource = fs.readFileSync(
+      path.join(frontendRoot, "app", "super-admin", "login", "page.jsx"),
+      "utf8"
+    )
+    const superAdminLayoutSource = fs.readFileSync(
+      path.join(frontendRoot, "app", "super-admin", "layout.jsx"),
+      "utf8"
+    )
+    const portalLoginSource = fs.readFileSync(
+      path.join(frontendRoot, "app", "portal", "login", "portal-login-client.jsx"),
+      "utf8"
+    )
+    const nextConfigSource = fs.readFileSync(
+      path.join(frontendRoot, "next.config.mjs"),
+      "utf8"
+    )
+    const apiSource = fs.readFileSync(path.join(frontendRoot, "lib", "api.js"), "utf8")
+
+    assert.ok(
+      /DEFAULT_PLATFORM_LOGO_URL/.test(superAdminLoginSource) && /onError/.test(superAdminLoginSource),
+      "super-admin/login/page.jsx must render DEFAULT_PLATFORM_LOGO_URL with onError fallback"
+    )
+    assert.ok(
+      /DEFAULT_PLATFORM_LOGO_URL/.test(superAdminLayoutSource) && /onError/.test(superAdminLayoutSource),
+      "super-admin/layout.jsx must render DEFAULT_PLATFORM_LOGO_URL with onError fallback"
+    )
+    assert.ok(
+      /tenantInfo\?\.logoUrl/.test(portalLoginSource) &&
+        /DEFAULT_PLATFORM_LOGO_URL/.test(portalLoginSource) &&
+        /if\s*\(\s*domainIsCandidate\s*\)/.test(portalLoginSource),
+      "portal-login-client.jsx must keep custom logoUrl priority, render DEFAULT_PLATFORM_LOGO_URL fallback, and guard getBranding by domainIsCandidate"
+    )
+    assert.ok(
+      /www\.leads365\.in/.test(nextConfigSource),
+      "next.config.mjs must allow www.leads365.in in images.remotePatterns"
+    )
+    assert.ok(
+      /suppressExpected404/.test(apiSource) &&
+        /execRequest\(\)\.finally\(/.test(apiSource),
+      "lib/api.js must handle expected 404s cleanly and avoid dangling .finally() rejections"
     )
   })
 

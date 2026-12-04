@@ -412,7 +412,7 @@ export default function RolesClient() {
 
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-medium text-slate-500">Filter:</span>
-          <div className="flex items-center p-1 bg-slate-100 dark:bg-slate-900 rounded-xl text-xs font-medium overflow-x-auto no-scrollbar max-w-full">
+          <div className="flex items-center p-1 bg-slate-100 dark:bg-slate-900 rounded-xl text-xs font-medium overflow-x-auto thin-scrollbar max-w-full">
             <button
               onClick={() => setTypeFilter("all")}
               className={`px-3 py-1.5 rounded-lg transition-all whitespace-nowrap shrink-0 ${

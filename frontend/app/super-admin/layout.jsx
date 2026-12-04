@@ -5,6 +5,7 @@ import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
 import { isWhiteLabelDomain } from "@/lib/domain"
+import { applyFaviconToDocument, DEFAULT_PLATFORM_LOGO_URL } from "@/lib/favicon"
 import { toast } from "react-hot-toast"
 import {
   LogOut,
@@ -19,6 +20,7 @@ export default function SuperAdminLayout({ children }) {
   const [profileDropdownOpen, setProfileDropdownOpen] = useState(false)
   const [loggingOut, setLoggingOut] = useState(false)
   const [mounted, setMounted] = useState(false)
+  const [logoError, setLogoError] = useState(false)
   const profileMenuRef = useRef(null)
 
   const isLoginPage = pathname === "/super-admin/login"
@@ -27,6 +29,11 @@ export default function SuperAdminLayout({ children }) {
   useEffect(() => {
     setMounted(true)
   }, [])
+
+  // Always enforce the default Leads365 favicon across all /super-admin/* routes
+  useEffect(() => {
+    applyFaviconToDocument("")
+  }, [pathname])
 
   // Safety fallback timer to prevent infinite spinner on session loading hang
   const [sessionTimedOut, setSessionTimedOut] = useState(false)
@@ -105,20 +112,38 @@ export default function SuperAdminLayout({ children }) {
       <header className="sticky top-0 z-40 bg-white border-b border-slate-200 shadow-xs">
         <div className="w-full px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16 gap-4">
-            {/* Left: Compact LeadFlow Brand Identity */}
+            {/* Left: Compact Leads365 Brand Identity */}
             <div className="flex items-center flex-shrink-0">
-              <Link href="/super-admin" className="flex items-center space-x-3 group">
-                <div className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center text-white shadow-xs group-hover:bg-indigo-700 transition-colors">
-                  <Building2 className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="flex items-center space-x-1.5">
-                    <span className="font-bold text-slate-900 text-base tracking-tight">
-                      LeadFlow
+              <Link href="/super-admin" className="flex items-center space-x-2.5 group">
+                {!logoError ? (
+                  <>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={DEFAULT_PLATFORM_LOGO_URL}
+                      alt="Leads365"
+                      onError={() => setLogoError(true)}
+                      className="h-8 w-auto max-w-[140px] object-contain shrink-0 transition-transform group-hover:scale-105 duration-200"
+                    />
+                    <span className="hidden sm:inline-block h-5 w-px bg-slate-200" aria-hidden="true" />
+                    <span className="text-[11px] text-slate-500 font-semibold tracking-tight">
+                      Super Admin Console
                     </span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 font-medium">Super Admin Console</p>
-                </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center text-white shadow-xs group-hover:bg-indigo-700 transition-colors">
+                      <Building2 className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="flex items-center space-x-1.5">
+                        <span className="font-bold text-slate-900 text-base tracking-tight">
+                          LeadFlow
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 font-medium">Super Admin Console</p>
+                    </div>
+                  </>
+                )}
               </Link>
             </div>
 

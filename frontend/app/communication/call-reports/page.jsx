@@ -7,6 +7,7 @@ import { apiClient } from "@/lib/api"
 import { resolveCallRecordingUIState, isCallRecordingPlayable } from "@/lib/recording-status"
 import { toast } from "react-hot-toast"
 import Breadcrumb from "@/components/breadcrumb"
+import { ScrollableTabs } from "@/components/ui/scrollable-tabs"
 
 const LeadDetailDrawer = dynamic(() => import("@/components/lead-detail-drawer"), {
   ssr: false,
@@ -462,7 +463,11 @@ function CallReportsClient() {
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex border-b border-slate-200 gap-4 sm:gap-8 overflow-x-auto no-scrollbar whitespace-nowrap text-sm font-semibold">
+      <ScrollableTabs
+        className="border-b border-slate-200"
+        scrollClassName="gap-4 sm:gap-8 whitespace-nowrap text-sm font-semibold"
+        ariaLabel="Call reports tabs"
+      >
         <button
           type="button"
           onClick={() => setActiveTab("logs")}
@@ -494,7 +499,7 @@ function CallReportsClient() {
             {devices.length}
           </span>
         </button>
-      </div>
+      </ScrollableTabs>
 
       {/* TAB 1: CALL LOGS & METRICS */}
       {activeTab === "logs" && (

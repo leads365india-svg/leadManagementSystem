@@ -1,4 +1,11 @@
-import { isWhiteLabelDomain, normalizeHostname } from "@/lib/domain"
+import { isWhiteLabelDomain, normalizeHostname } from "./domain.js"
+import {
+  DEFAULT_APPLE_ICON_URL,
+  DEFAULT_FAVICON_URL,
+  isDefaultFaviconUrl,
+  isSvgFaviconUrl,
+  sanitizeFaviconUrl,
+} from "./favicon.js"
 
 const DEFAULT_SERVER_API_BASE_URL =
   process.env.NODE_ENV === "production"
@@ -17,6 +24,34 @@ export function getServerApiBaseUrl() {
     .trim()
     .replace(/\/+$/, "")
   return raw.endsWith("/api") ? raw : `${raw}/api`
+}
+
+/**
+ * Builds Next.js metadata `icons` configuration from resolved server branding.
+ * Uses the tenant's custom logoUrl when non-empty on white-label domains,
+ * and falls back cleanly to /default-favicon.png otherwise.
+ */
+export function buildMetadataIcons(branding) {
+  const sanitized = sanitizeFaviconUrl(branding?.isWhiteLabel ? branding?.logoUrl : "")
+  const customLogoUrl = sanitized && !isDefaultFaviconUrl(sanitized) ? sanitized : ""
+
+  if (customLogoUrl) {
+    const iconEntry = isSvgFaviconUrl(customLogoUrl)
+      ? { url: customLogoUrl, type: "image/svg+xml" }
+      : { url: customLogoUrl }
+
+    return {
+      icon: [iconEntry],
+      shortcut: [iconEntry],
+      apple: [{ url: customLogoUrl }],
+    }
+  }
+
+  return {
+    icon: [{ url: DEFAULT_FAVICON_URL, type: "image/png" }],
+    shortcut: [{ url: DEFAULT_FAVICON_URL, type: "image/png" }],
+    apple: [{ url: DEFAULT_APPLE_ICON_URL, sizes: "180x180", type: "image/png" }],
+  }
 }
 
 /**

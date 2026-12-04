@@ -6,6 +6,7 @@ import { useSearchParams } from "next/navigation"
 import { toast } from "react-hot-toast"
 import { apiClient } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
+import { ScrollableTabs } from "@/components/ui/scrollable-tabs"
 import {
   Sparkles,
   TrendingUp,
@@ -582,11 +583,15 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
           </div>
 
           {/* Navigation Tabs */}
-          <div className="flex items-center gap-2 mt-4 border-t border-slate-100 pt-3 overflow-x-auto no-scrollbar">
+          <ScrollableTabs
+            className="mt-4 border-t border-slate-100 pt-3"
+            scrollClassName="gap-2"
+            ariaLabel="AI sales intelligence tabs"
+          >
             <button
               type="button"
               onClick={() => setActiveTab("overview")}
-              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
                 activeTab === "overview"
                   ? "bg-indigo-600 text-white shadow-2xs"
                   : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
@@ -599,7 +604,7 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
             <button
               type="button"
               onClick={() => setActiveTab("scorecards")}
-              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
                 activeTab === "scorecards"
                   ? "bg-indigo-600 text-white shadow-2xs"
                   : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
@@ -612,7 +617,7 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
             <button
               type="button"
               onClick={() => setActiveTab("lead-priorities")}
-              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
                 activeTab === "lead-priorities"
                   ? "bg-indigo-600 text-white shadow-2xs"
                   : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
@@ -625,7 +630,7 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
             <button
               type="button"
               onClick={() => setActiveTab("recommendations")}
-              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
                 activeTab === "recommendations"
                   ? "bg-indigo-600 text-white shadow-2xs"
                   : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
@@ -643,7 +648,7 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
             <button
               type="button"
               onClick={() => setActiveTab("coaching-reviews")}
-              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
                 activeTab === "coaching-reviews"
                   ? "bg-indigo-600 text-white shadow-2xs"
                   : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
@@ -652,7 +657,7 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
               <FileCheck className="w-3.5 h-3.5" />
               1-on-1 Coaching Reviews
             </button>
-          </div>
+          </ScrollableTabs>
         </div>
       </div>
 

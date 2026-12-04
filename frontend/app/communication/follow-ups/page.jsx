@@ -7,6 +7,7 @@ import { apiClient } from "@/lib/api"
 import { toast } from "react-hot-toast"
 import Breadcrumb from "@/components/breadcrumb"
 import LeadDetailDrawer from "@/components/lead-detail-drawer"
+import { ScrollableTabs } from "@/components/ui/scrollable-tabs"
 import {
   PhoneCall,
   Calendar,
@@ -746,7 +747,11 @@ function FollowUpsContent() {
             
             {/* Top row: Status Tabs */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-              <div className="flex items-center space-x-1.5 overflow-x-auto no-scrollbar max-w-full">
+              <ScrollableTabs
+                className="flex-1 min-w-0"
+                scrollClassName="space-x-1.5"
+                ariaLabel="Follow-up status tabs"
+              >
                 {[
                   { key: "all", label: "All Follow-ups", count: stats.total },
                   { key: "today", label: "Due Today", count: stats.today },
@@ -781,7 +786,7 @@ function FollowUpsContent() {
                     </span>
                   </button>
                 ))}
-              </div>
+              </ScrollableTabs>
 
               {(currentSearch || currentTypeFilter !== "all" || currentPriorityFilter !== "all" || currentStatusTab !== "all") && (
                 <button

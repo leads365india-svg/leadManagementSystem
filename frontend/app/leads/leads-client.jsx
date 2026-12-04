@@ -9,6 +9,7 @@ import { apiClient } from "@/lib/api"
 import { toast } from "react-hot-toast"
 import Breadcrumb from "@/components/breadcrumb"
 import InBrowserAudioPlayer from "@/components/in-browser-audio-player"
+import { ScrollableTabs } from "@/components/ui/scrollable-tabs"
 
 const LeadDetailDrawer = dynamic(() => import("@/components/lead-detail-drawer"), {
   ssr: false,
@@ -756,7 +757,7 @@ export default function LeadsClient() {
 
   return (
     <>
-      <div className="w-full max-w-full min-w-0 overflow-x-hidden px-4 sm:px-6 lg:px-8 py-5 space-y-5 animate-in fade-in duration-200">
+      <div className="w-full max-w-full min-w-0 overflow-x-hidden px-4 sm:px-6 lg:px-6 py-5 space-y-5 animate-in fade-in duration-200">
       {/* =========================================================================
           PAGE HEADER & PRIMARY ACTIONS
       ========================================================================= */}
@@ -807,7 +808,11 @@ export default function LeadsClient() {
       {/* =========================================================================
           STATUS QUICK NAVIGATION TAB BAR (Clean White & Light-Blue Palette)
       ========================================================================= */}
-      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-1 border-b border-slate-200">
+      <ScrollableTabs
+        className="border-b border-slate-200"
+        scrollClassName="gap-1 pb-1"
+        ariaLabel="Lead pipeline status tabs"
+      >
         {statusTabs.map((tab) => {
           const isActive = currentStatus === tab.key || (tab.key === "all" && currentStatus === "all")
           return (
@@ -830,7 +835,7 @@ export default function LeadsClient() {
             </button>
           )
         })}
-      </div>
+      </ScrollableTabs>
 
       {/* =========================================================================
           SEARCH & FILTER CONTROLS BAR
@@ -1057,7 +1062,7 @@ export default function LeadsClient() {
             All Leads: <span className="font-bold text-slate-900">{totalLeads}</span>
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full">
+          <div className="flex items-center gap-1.5 overflow-x-auto thin-scrollbar max-w-full">
             <span className="text-slate-400 whitespace-nowrap shrink-0">Sort by:</span>
             <button
               type="button"
@@ -1319,33 +1324,33 @@ export default function LeadsClient() {
         </div>
 
         {/* Table Content (>= md) */}
-        <div className="hidden md:block overflow-x-auto w-full">
-          <table className="w-full text-left border-collapse text-xs min-w-[860px]">
+        <div className="hidden md:block overflow-x-auto lg:overflow-x-visible w-full">
+          <table className="w-full text-left border-collapse text-xs min-w-[780px] lg:min-w-0 lg:table-fixed">
             <thead>
-              <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[11px]">
-                <th className="py-3 px-4 cursor-pointer hover:text-slate-900" onClick={() => handleSort("name")}>
+              <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[10px] xl:text-[11px]">
+                <th className="py-3 px-2.5 xl:px-3 lg:w-[17.5%] cursor-pointer hover:text-slate-900" onClick={() => handleSort("name")}>
                   <div className="flex items-center space-x-1">
                     <span>Name</span>
-                    <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                    <ArrowUpDown className="w-3 h-3 text-slate-400 shrink-0" />
                   </div>
                 </th>
-                <th className="py-3 px-4">Contact Details</th>
-                <th className="py-3 px-4">Source</th>
-                <th className="py-3 px-4">Pipeline Status</th>
-                <th className="py-3 px-4">Assigned To</th>
-                <th className="py-3 px-4 cursor-pointer hover:text-slate-900" onClick={() => handleSort("lastInteractionAt")}>
+                <th className="py-3 px-2.5 xl:px-3 lg:w-[18%]">Contact Details</th>
+                <th className="py-3 px-2 xl:px-2.5 lg:w-[10%]">Source</th>
+                <th className="py-3 px-2 xl:px-2.5 lg:w-[13%]">Pipeline Status</th>
+                <th className="py-3 px-2 xl:px-2.5 lg:w-[10%]">Assigned To</th>
+                <th className="py-3 px-2 xl:px-2.5 lg:w-[10.5%] cursor-pointer hover:text-slate-900" onClick={() => handleSort("lastInteractionAt")}>
                   <div className="flex items-center space-x-1">
-                    <span>Last Interaction</span>
-                    <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                    <span className="truncate">Last Interaction</span>
+                    <ArrowUpDown className="w-3 h-3 text-slate-400 shrink-0" />
                   </div>
                 </th>
-                <th className="py-3 px-4 cursor-pointer hover:text-slate-900" onClick={() => handleSort("createdAt")}>
+                <th className="py-3 px-2 xl:px-2.5 lg:w-[9.5%] cursor-pointer hover:text-slate-900" onClick={() => handleSort("createdAt")}>
                   <div className="flex items-center space-x-1">
-                    <span>Created Date</span>
-                    <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                    <span className="truncate">Created Date</span>
+                    <ArrowUpDown className="w-3 h-3 text-slate-400 shrink-0" />
                   </div>
                 </th>
-                <th className="py-3 px-4 text-right">Actions</th>
+                <th className="py-3 px-2 xl:px-2.5 lg:w-[11.5%] text-right">Actions</th>
               </tr>
             </thead>
 
@@ -1439,23 +1444,23 @@ export default function LeadsClient() {
 
 
                       {/* 3. Name & Company */}
-                      <td className="py-3 px-4 font-semibold text-slate-900 whitespace-nowrap">
-                        <div className="flex items-center space-x-2.5">
-                          <div className="w-7 h-7 rounded-full bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold text-xs uppercase shrink-0">
+                      <td className="py-3 px-2.5 xl:px-3 font-semibold text-slate-900">
+                        <div className="flex items-center space-x-2 min-w-0">
+                          <div className="w-6 h-6 rounded-full bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold text-[11px] uppercase shrink-0">
                             {lead.name ? lead.name.charAt(0) : "L"}
                           </div>
-                          <div>
-                            <div className="flex items-center gap-1.5 flex-wrap">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1 min-w-0">
                               <p
                                 onClick={() => setActiveLeadDetails(lead)}
-                                className="font-bold text-slate-900 truncate max-w-[180px] hover:text-indigo-600 transition-colors cursor-pointer"
-                                title="Click to open Lead Drawer"
+                                className="font-bold text-slate-900 truncate hover:text-indigo-600 transition-colors cursor-pointer"
+                                title={lead.name}
                               >
                                 {lead.name}
                               </p>
                               {(lead.metadata?.captureSource === "ANDROID_AUTO_CALL_CAPTURE" || lead.metadata?.autoCaptured === true) && (
                                 <span
-                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200"
+                                  className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[9px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 shrink-0"
                                   title="Auto-captured from incoming call"
                                 >
                                   <PhoneIncoming className="w-2.5 h-2.5 text-amber-600" />
@@ -1464,19 +1469,19 @@ export default function LeadsClient() {
                               )}
                             </div>
                             {lead.company ? (
-                              <p className="text-[11px] text-indigo-600 font-medium truncate max-w-[180px] flex items-center gap-1">
+                              <p className="text-[11px] text-indigo-600 font-medium truncate flex items-center gap-1" title={lead.company}>
                                 <Building2 className="w-3 h-3 text-indigo-500 shrink-0" />
-                                <span>{lead.company}</span>
+                                <span className="truncate">{lead.company}</span>
                               </p>
                             ) : lead.message ? (
-                              <p className="text-[11px] text-slate-400 font-normal truncate max-w-[180px]">
+                              <p className="text-[11px] text-slate-400 font-normal truncate" title={lead.message}>
                                 {lead.message}
                               </p>
                             ) : null}
                             {lead.city ? (
-                              <p className="text-[11px] text-slate-500 font-medium truncate max-w-[180px] flex items-center gap-1">
+                              <p className="text-[11px] text-slate-500 font-medium truncate flex items-center gap-1" title={lead.city}>
                                 <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
-                                <span>{lead.city}</span>
+                                <span className="truncate">{lead.city}</span>
                               </p>
                             ) : null}
                           </div>
@@ -1484,23 +1489,24 @@ export default function LeadsClient() {
                       </td>
 
                       {/* 4. Contact Details (Email & Phone) */}
-                      <td className="py-3 px-4 whitespace-nowrap font-mono text-slate-600">
-                        <div className="space-y-0.5">
+                      <td className="py-3 px-2.5 xl:px-3 font-mono text-slate-600">
+                        <div className="space-y-0.5 min-w-0">
                           {lead.email ? (
-                            <div className="flex items-center space-x-1.5">
+                            <div className="flex items-center space-x-1 min-w-0">
                               <Mail className="w-3 h-3 text-slate-400 shrink-0" />
                               <a
                                 href={`mailto:${lead.email}`}
-                                className="truncate max-w-[190px] text-slate-700 hover:text-indigo-600"
+                                title={lead.email}
+                                className="truncate block text-[11px] text-slate-700 hover:text-indigo-600"
                               >
                                 {lead.email}
                               </a>
                             </div>
                           ) : null}
                           {lead.phone ? (
-                            <div className="flex items-center space-x-1.5 text-slate-500">
+                            <div className="flex items-center space-x-1 text-slate-500 min-w-0">
                               <Phone className="w-3 h-3 text-slate-400 shrink-0" />
-                              <a href={`tel:${lead.phone}`} className="hover:text-indigo-600">
+                              <a href={`tel:${lead.phone}`} className="truncate block text-[11px] hover:text-indigo-600">
                                 {lead.phone}
                               </a>
                             </div>
@@ -1510,22 +1516,25 @@ export default function LeadsClient() {
                       </td>
 
                       {/* 5. Lead Source */}
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
-                          <Tag className="w-2.5 h-2.5 text-slate-400" />
-                          <span>{lead.source || "Website Form"}</span>
+                      <td className="py-3 px-2 xl:px-2.5">
+                        <span
+                          className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200 max-w-full"
+                          title={lead.source || "Website Form"}
+                        >
+                          <Tag className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                          <span className="truncate">{lead.source || "Website Form"}</span>
                         </span>
                       </td>
 
                       {/* Pipeline Status (Compact Enterprise Pill) */}
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="relative inline-flex items-center w-[124px]">
+                      <td className="py-3 px-2 xl:px-2.5 whitespace-nowrap">
+                        <div className="relative inline-flex items-center w-full max-w-[116px]">
                           <select
                             value={lead.status || "New"}
                             onChange={(e) => handleQuickStatusChange(leadIdStr, e.target.value, lead.status)}
                             disabled={updatingStatusId === leadIdStr}
                             aria-label={`Update pipeline status for ${lead.name}`}
-                            className={`w-full text-[11px] font-semibold rounded-md pl-5 pr-5 py-1 border transition-colors cursor-pointer appearance-none focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-50 truncate shadow-2xs ${statusInfo.badgeClasses}`}
+                            className={`w-full text-[11px] font-semibold rounded-md pl-4 pr-4 py-1 border transition-colors cursor-pointer appearance-none focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-50 truncate shadow-2xs ${statusInfo.badgeClasses}`}
                             title="Click to change pipeline status"
                           >
                             {ALL_STATUSES.map((s) => (
@@ -1534,15 +1543,18 @@ export default function LeadsClient() {
                               </option>
                             ))}
                           </select>
-                          <span className={`w-1.5 h-1.5 rounded-full absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none ${statusInfo.dotColor}`} />
-                          <ChevronDown className="w-3 h-3 text-slate-400 absolute right-1.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <span className={`w-1.5 h-1.5 rounded-full absolute left-1.5 top-1/2 -translate-y-1/2 pointer-events-none ${statusInfo.dotColor}`} />
+                          <ChevronDown className="w-3 h-3 text-slate-400 absolute right-1 top-1/2 -translate-y-1/2 pointer-events-none" />
                         </div>
                       </td>
 
                       {/* 7. Assigned To */}
-                      <td className="py-3 px-4 whitespace-nowrap text-slate-600">
+                      <td className="py-3 px-2 xl:px-2.5 text-slate-600">
                         {lead.ownerId?.name || (lead.assignedTo && lead.assignedTo !== "Unassigned") ? (
-                          <span className="font-medium text-slate-800">
+                          <span
+                            className="block truncate font-medium text-slate-800"
+                            title={lead.ownerId?.name || lead.assignedTo}
+                          >
                             {lead.ownerId?.name || lead.assignedTo}
                           </span>
                         ) : (
@@ -1551,11 +1563,11 @@ export default function LeadsClient() {
                       </td>
 
                       {/* 8. Last Voice Interaction */}
-                      <td className="py-3 px-4 whitespace-nowrap text-slate-600 text-[11px]">
+                      <td className="py-3 px-2 xl:px-2.5 text-slate-600 text-[11px]">
                         {lead.lastInteractionAt ? (
-                          <div className="flex flex-col gap-0.5">
+                          <div className="flex flex-col gap-0.5 min-w-0">
                             <span
-                              className="font-mono font-medium text-slate-700"
+                              className="font-mono font-medium text-slate-700 truncate"
                               title={new Date(lead.lastInteractionAt).toLocaleString()}
                             >
                               {new Date(lead.lastInteractionAt).toLocaleString("en-US", {
@@ -1566,16 +1578,16 @@ export default function LeadsClient() {
                               })}
                             </span>
                             {(lead.lastInteractionChannel || lead.lastInteractionDirection) && (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-500">
-                                <span>
+                              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-500 truncate">
+                                <span className="truncate">
                                   {lead.lastInteractionChannel === "whatsapp_voice"
-                                    ? "WhatsApp Call"
+                                    ? "WhatsApp"
                                     : lead.lastInteractionChannel === "ai_phone"
                                       ? "AI Phone"
-                                      : "Phone Call"}
+                                      : "Phone"}
                                 </span>
                                 {lead.lastInteractionDirection ? (
-                                  <span className="text-slate-400">
+                                  <span className="text-slate-400 shrink-0">
                                     • {lead.lastInteractionDirection === "inbound" ? "In" : "Out"}
                                   </span>
                                 ) : null}
@@ -1588,7 +1600,7 @@ export default function LeadsClient() {
                       </td>
 
                       {/* 9. Created Date */}
-                      <td className="py-3 px-4 whitespace-nowrap text-slate-600 font-mono text-[11px]">
+                      <td className="py-3 px-2 xl:px-2.5 whitespace-nowrap text-slate-600 font-mono text-[11px]">
                         {lead.createdAt ? (
                           new Date(lead.createdAt).toLocaleDateString("en-US", {
                             month: "short",
@@ -1601,12 +1613,12 @@ export default function LeadsClient() {
                       </td>
 
                       {/* 9. Actions */}
-                      <td className="py-3 px-4 whitespace-nowrap text-right">
-                        <div className="flex items-center justify-end space-x-1.5">
+                      <td className="py-3 px-2 xl:px-2.5 whitespace-nowrap text-right">
+                        <div className="flex items-center justify-end gap-0.5">
                           <button
                             type="button"
                             onClick={() => setActiveLeadDetails(lead)}
-                            className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors cursor-pointer"
+                            className="p-1 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors cursor-pointer"
                             title="Quick View Lead Details"
                           >
                             <Eye className="w-3.5 h-3.5" />
@@ -1623,7 +1635,7 @@ export default function LeadsClient() {
                                 type="button"
                                 onClick={() => handlePlayRecording(lead)}
                                 disabled={loadingRecordingId === leadIdStr}
-                                className={`p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-50 ${
+                                className={`p-1 rounded-md transition-colors cursor-pointer disabled:opacity-50 ${
                                   isPlayingThisLead
                                     ? "text-emerald-700 bg-emerald-100/90 hover:bg-emerald-200 ring-1 ring-emerald-400"
                                     : "text-slate-500 hover:text-emerald-600 hover:bg-emerald-50"
@@ -1644,7 +1656,7 @@ export default function LeadsClient() {
                             <button
                               type="button"
                               onClick={() => handleOpenEditModal(lead)}
-                              className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors cursor-pointer"
+                              className="p-1 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors cursor-pointer"
                               title="Edit Lead"
                             >
                               <Edit2 className="w-3.5 h-3.5" />
@@ -1655,7 +1667,7 @@ export default function LeadsClient() {
                             <button
                               type="button"
                               onClick={() => setLeadToDelete(lead)}
-                              className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                              className="p-1 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
                               title="Delete Lead"
                             >
                               <Trash2 className="w-3.5 h-3.5" />

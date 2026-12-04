@@ -15,6 +15,13 @@ const nextConfig = {
   },
   images: {
     unoptimized: true,
+    remotePatterns: [
+      {
+        protocol: "https",
+        hostname: "www.leads365.in",
+        pathname: "/assets/images/**",
+      },
+    ],
   },
   experimental: {
     optimizePackageImports: ["lucide-react", "date-fns", "recharts"],

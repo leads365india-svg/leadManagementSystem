@@ -1,7 +1,7 @@
 import { headers } from "next/headers"
 import { Suspense, cache } from "react"
 import { normalizeHostname, isWhiteLabelDomain } from "@/lib/domain"
-import { fetchDomainBrandingServer } from "@/lib/server-branding"
+import { buildMetadataIcons, fetchDomainBrandingServer } from "@/lib/server-branding"
 import PortalLoginClient from "./portal-login-client"
 
 /**
@@ -26,6 +26,7 @@ export async function generateMetadata({ searchParams }) {
   const queryHost = testDomain ? normalizeHostname(testDomain) : host
 
   const { branding } = await fetchServerBrandingResult(queryHost)
+  const icons = buildMetadataIcons(branding)
 
   if (branding?.isWhiteLabel) {
     const brandTitle =
@@ -36,12 +37,14 @@ export async function generateMetadata({ searchParams }) {
     return {
       title: `${brandTitle} - Sign In`,
       description: `Sign in to access ${brandTitle}'s CRM workspace`,
+      icons,
     }
   }
 
   return {
     title: "Client CRM Portal Login - Leads365",
     description: "Sign in with your Leads Account Administrator credentials",
+    icons,
   }
 }
 

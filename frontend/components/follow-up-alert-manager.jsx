@@ -100,7 +100,7 @@ export default function FollowUpAlertManager() {
         const body = `${action} • ${task.customerPhone || task.lead?.phone || "Phone not listed"}`
         const notification = new Notification(title, {
           body,
-          icon: branding?.logoUrl || "/favicon.svg",
+          icon: branding?.logoUrl || "/default-favicon.png",
           tag: `followup_${task.id || task._id}_${alertType}`,
         })
 

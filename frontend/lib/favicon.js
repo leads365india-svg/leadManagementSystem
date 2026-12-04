@@ -1,10 +1,20 @@
-export const DEFAULT_FAVICON_SVG = "/favicon.svg"
-export const DEFAULT_FAVICON_ICO = "/favicon.ico"
+export const DEFAULT_FAVICON_PATH = "/default-favicon.png"
+export const DEFAULT_FAVICON_URL = "/default-favicon.png?v=2"
+export const DEFAULT_APPLE_ICON_URL = "/apple-icon.png"
+export const DEFAULT_PLATFORM_LOGO_URL = "https://www.leads365.in/assets/images/LEADS365_Logo.png"
 
 const ICON_RELS = new Set(["icon", "shortcut icon", "apple-touch-icon"])
 
 const SAFE_DATA_IMAGE_RE =
   /^data:image\/(?:png|jpe?g|webp|gif|svg\+xml|x-icon|vnd\.microsoft\.icon)[;,]/i
+
+/**
+ * Checks whether a pathname belongs to the Super Admin portal.
+ */
+export function isSuperAdminPathname(pathname) {
+  if (!pathname || typeof pathname !== "string") return false
+  return pathname === "/super-admin" || pathname.startsWith("/super-admin/")
+}
 
 /**
  * Validates and normalizes a tenant logo URL for use as a browser favicon.
@@ -54,6 +64,34 @@ export function isSvgFaviconUrl(url) {
   return pathWithoutQuery.endsWith(".svg")
 }
 
+/**
+ * Determines whether a sanitized URL points to the built-in default favicon asset.
+ */
+export function isDefaultFaviconUrl(url) {
+  if (!url || typeof url !== "string") return false
+  const pathWithoutQuery = url.toLowerCase().split("?")[0].split("#")[0]
+  return (
+    pathWithoutQuery === DEFAULT_FAVICON_PATH ||
+    pathWithoutQuery === "/apple-icon.png" ||
+    pathWithoutQuery === "/icon.png"
+  )
+}
+
+/**
+ * Resolves the effective custom tenant favicon URL for the active route and branding data.
+ * Super Admin routes always return "" so the default Leads365 favicon is used.
+ */
+export function resolveTenantFaviconUrl(brandData, pathname = "") {
+  if (isSuperAdminPathname(pathname)) {
+    return ""
+  }
+  const sanitized = sanitizeFaviconUrl(brandData?.logoUrl || "")
+  if (!sanitized || isDefaultFaviconUrl(sanitized)) {
+    return ""
+  }
+  return sanitized
+}
+
 function collectIconLinks(head) {
   const links = head.querySelectorAll("link")
   const matched = []
@@ -86,8 +124,9 @@ function createManagedIconLink(doc, { rel, href, srcTag, type = "" }) {
 export function applyFaviconToDocument(rawLogoUrl, doc = typeof document !== "undefined" ? document : null) {
   if (!doc || !doc.head) return ""
 
-  const resolvedUrl = sanitizeFaviconUrl(rawLogoUrl)
-  const desiredPrimarySrc = resolvedUrl || DEFAULT_FAVICON_SVG
+  const sanitizedUrl = sanitizeFaviconUrl(rawLogoUrl)
+  const resolvedUrl = sanitizedUrl && !isDefaultFaviconUrl(sanitizedUrl) ? sanitizedUrl : ""
+  const desiredPrimarySrc = resolvedUrl || DEFAULT_FAVICON_URL
 
   const existingIcons = collectIconLinks(doc.head)
   const managedPrimary = existingIcons.find(
@@ -167,18 +206,26 @@ export function applyFaviconToDocument(rawLogoUrl, doc = typeof document !== "un
   doc.head.appendChild(
     createManagedIconLink(doc, {
       rel: "icon",
-      href: DEFAULT_FAVICON_SVG,
-      srcTag: DEFAULT_FAVICON_SVG,
-      type: "image/svg+xml",
+      href: DEFAULT_FAVICON_URL,
+      srcTag: DEFAULT_FAVICON_URL,
+      type: "image/png",
     })
   )
   doc.head.appendChild(
     createManagedIconLink(doc, {
       rel: "shortcut icon",
-      href: DEFAULT_FAVICON_ICO,
-      srcTag: DEFAULT_FAVICON_ICO,
+      href: DEFAULT_FAVICON_URL,
+      srcTag: DEFAULT_FAVICON_URL,
+      type: "image/png",
+    })
+  )
+  doc.head.appendChild(
+    createManagedIconLink(doc, {
+      rel: "apple-touch-icon",
+      href: DEFAULT_FAVICON_URL,
+      srcTag: DEFAULT_FAVICON_URL,
     })
   )
 
-  return DEFAULT_FAVICON_SVG
+  return DEFAULT_FAVICON_URL
 }

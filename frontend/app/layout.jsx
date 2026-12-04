@@ -1,3 +1,5 @@
+import { cache } from "react"
+import { headers } from "next/headers"
 import { Inter } from "next/font/google"
 import Script from "next/script"
 import "./globals.css"
@@ -7,12 +9,35 @@ import { Toaster } from "react-hot-toast"
 import { AuthProvider } from "@/lib/auth-context"
 import { BrandingProvider } from "@/lib/branding-context"
 import AuthGuard from "@/components/auth-guard"
+import { buildMetadataIcons, fetchDomainBrandingServer } from "@/lib/server-branding"
 
 const inter = Inter({ subsets: ["latin"] })
 
-export const metadata = {
-  title: "LeadFlow - Lead Management System",
-  description: "Streamline your sales process with comprehensive lead tracking and management",
+const getCachedLayoutBranding = cache(async (rawHost) => {
+  return fetchDomainBrandingServer(rawHost, 2000)
+})
+
+export async function generateMetadata() {
+  const headerList = await headers()
+  const rawHost =
+    headerList.get("x-forwarded-host") ||
+    headerList.get("host") ||
+    ""
+
+  const { branding } = await getCachedLayoutBranding(rawHost)
+  const isWhiteLabel = Boolean(branding?.isWhiteLabel)
+  const brandTitle = isWhiteLabel
+    ? branding.browserPageTitle || branding.displayName || branding.companyName || ""
+    : ""
+
+  return {
+    title: brandTitle || "LeadFlow - Lead Management System",
+    description:
+      isWhiteLabel && brandTitle
+        ? `${brandTitle} CRM Workspace`
+        : "Streamline your sales process with comprehensive lead tracking and management",
+    icons: buildMetadataIcons(branding),
+  }
 }
 
 export default function RootLayout({ children }) {

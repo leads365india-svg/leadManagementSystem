@@ -6,7 +6,7 @@ import Link from "next/link"
 import { apiClient } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
 import { isWhiteLabelDomain, normalizeHostname } from "@/lib/domain"
-import { applyFaviconToDocument } from "@/lib/favicon"
+import { applyFaviconToDocument, DEFAULT_PLATFORM_LOGO_URL } from "@/lib/favicon"
 import { toast } from "react-hot-toast"
 import {
   Building2,
@@ -146,6 +146,7 @@ export default function PortalLoginClient({
   })
 
   const [logoError, setLogoError] = useState(false)
+  const [defaultLogoError, setDefaultLogoError] = useState(false)
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [showPassword, setShowPassword] = useState(false)
@@ -169,9 +170,7 @@ export default function PortalLoginClient({
     if (color) {
       document.documentElement.style.setProperty("--brand-primary", color)
     }
-    if (brand.logoUrl) {
-      applyFaviconToDocument(brand.logoUrl)
-    }
+    applyFaviconToDocument(brand.logoUrl || "")
   }, [])
 
   // On mount: Apply initial branding visuals immediately if present from SSR
@@ -206,33 +205,35 @@ export default function PortalLoginClient({
       try {
         setLogoError(false)
 
-        // 1. Fetch public branding by queryHost
-        const res = await apiClient.getBranding(queryHost)
-        if (isMounted && res?.success && res?.data?.isWhiteLabel) {
-          const brand = res.data
-          setIsWhiteLabel(true)
-          setDomainUnresolved(false)
-          const resolvedInfo = {
-            accountId: brand.accountId || brand.tenantId,
-            tenantId: brand.tenantId || brand.accountId,
-            companyName: brand.companyName,
-            displayName: brand.displayName || brand.companyName,
-            browserPageTitle: brand.browserPageTitle || brand.displayName || brand.companyName,
-            logoUrl: brand.logoUrl || "",
-            primaryColor: brand.brandPrimaryColor || "#4f46e5",
-            brandPrimaryColor: brand.brandPrimaryColor || "#4f46e5",
-            status: brand.status || "active",
+        // 1. Fetch public branding only for white-label candidate domains (skip localhost/main platform hosts)
+        if (domainIsCandidate) {
+          const res = await apiClient.getBranding(queryHost)
+          if (isMounted && res?.success && res?.data?.isWhiteLabel) {
+            const brand = res.data
+            setIsWhiteLabel(true)
+            setDomainUnresolved(false)
+            const resolvedInfo = {
+              accountId: brand.accountId || brand.tenantId,
+              tenantId: brand.tenantId || brand.accountId,
+              companyName: brand.companyName,
+              displayName: brand.displayName || brand.companyName,
+              browserPageTitle: brand.browserPageTitle || brand.displayName || brand.companyName,
+              logoUrl: brand.logoUrl || "",
+              primaryColor: brand.brandPrimaryColor || "#4f46e5",
+              brandPrimaryColor: brand.brandPrimaryColor || "#4f46e5",
+              status: brand.status || "active",
+            }
+            setTenantInfo(resolvedInfo)
+            applyBrandingVisuals(resolvedInfo)
+            if (resolvedInfo.tenantId) {
+              setTenantId(resolvedInfo.tenantId)
+            }
+            setLoadingTenantInfo(false)
+            return
           }
-          setTenantInfo(resolvedInfo)
-          applyBrandingVisuals(resolvedInfo)
-          if (resolvedInfo.tenantId) {
-            setTenantId(resolvedInfo.tenantId)
-          }
-          setLoadingTenantInfo(false)
-          return
         }
 
-        // 2. If domain is not white-labeled according to DB, transition cleanly
+        // 2. If domain is not white-labeled according to DB (or non-candidate host), transition cleanly
         // Note: crm.leads365.in falls back to standard non-white-label portal when unconfigured
         if (isMounted) {
           setIsWhiteLabel(false)
@@ -247,10 +248,10 @@ export default function PortalLoginClient({
           }
         }
 
-        // 3. Fallback: check ?organization= or ?tenant= parameter if specified on non-white-label domain
-        const effectiveTenant = organizationParam || tenantParam || tenantId
-        if (effectiveTenant && effectiveTenant.trim()) {
-          const tenantRes = await apiClient.getTenantInfo(effectiveTenant.trim(), workspaceParam)
+        // 3. Fallback: check ?organization= or ?tenant= URL parameter if specified on non-white-label domain
+        const explicitTenantParam = organizationParam || tenantParam
+        if (explicitTenantParam && explicitTenantParam.trim()) {
+          const tenantRes = await apiClient.getTenantInfo(explicitTenantParam.trim(), workspaceParam)
           if (isMounted && tenantRes?.success && tenantRes?.data) {
             setTenantInfo(tenantRes.data)
             if (tenantRes.data.accountId) {
@@ -263,10 +264,12 @@ export default function PortalLoginClient({
             if (brandTitle) {
               document.title = `${brandTitle} - Sign In`
             }
-            if (tenantRes.data.logoUrl) {
-              applyFaviconToDocument(tenantRes.data.logoUrl)
-            }
+            applyFaviconToDocument(tenantRes.data.logoUrl || "")
+          } else if (isMounted) {
+            applyFaviconToDocument("")
           }
+        } else if (isMounted) {
+          applyFaviconToDocument("")
         }
       } catch (_err) {
         if (isMounted) {
@@ -297,8 +300,9 @@ export default function PortalLoginClient({
     initialBranding,
     initialHost,
     tenantParam,
+    organizationParam,
+    workspaceParam,
     searchParams,
-    tenantId,
     applyBrandingVisuals,
   ])
 
@@ -517,7 +521,7 @@ export default function PortalLoginClient({
   return (
     <div className="min-h-screen flex flex-col justify-center py-12 sm:px-6 lg:px-8 bg-gradient-to-b from-slate-50 via-indigo-50/20 to-slate-100">
       <div className="sm:mx-auto sm:w-full sm:max-w-md">
-        {/* Brand Icon & Heading */}
+        {/* Brand Logo / Icon & Heading */}
         <div className="flex justify-center">
           {tenantInfo?.logoUrl && !logoError ? (
             /* eslint-disable-next-line @next/next/no-img-element */
@@ -526,6 +530,14 @@ export default function PortalLoginClient({
               alt={tenantInfo.displayName || tenantInfo.companyName || "Logo"}
               onError={() => setLogoError(true)}
               className="h-14 max-w-[240px] object-contain drop-shadow-sm transition-transform hover:scale-105 duration-200"
+            />
+          ) : !tenantInfo?.logoUrl && !defaultLogoError ? (
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <img
+              src={DEFAULT_PLATFORM_LOGO_URL}
+              alt="Leads365"
+              onError={() => setDefaultLogoError(true)}
+              className="h-11 sm:h-12 w-auto max-w-[220px] object-contain mx-auto drop-shadow-sm transition-transform hover:scale-105 duration-200"
             />
           ) : (
             <div

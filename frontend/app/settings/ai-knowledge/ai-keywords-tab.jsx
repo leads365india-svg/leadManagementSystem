@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from "react"
 import { toast } from "react-hot-toast"
 import { apiClient } from "@/lib/api"
+import { ScrollableTabs } from "@/components/ui/scrollable-tabs"
 import {
   Sparkles,
   CheckCircle2,
@@ -422,7 +423,11 @@ export default function AIKeywordsTab({ products = [], sources = [], profile = n
 
       {/* Sub-Tabs: Topic Lifecycle Status */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar w-full sm:w-auto pb-0.5 sm:pb-0">
+        <ScrollableTabs
+          className="w-full sm:w-auto flex-1 min-w-0"
+          scrollClassName="gap-1.5 pb-0.5 sm:pb-0"
+          ariaLabel="Topic status filters"
+        >
           <button
             type="button"
             onClick={() => {
@@ -535,7 +540,7 @@ export default function AIKeywordsTab({ products = [], sources = [], profile = n
               {stats.total}
             </span>
           </button>
-        </div>
+        </ScrollableTabs>
 
         {/* Refresh & Bulk Actions */}
         <div className="flex items-center gap-2">

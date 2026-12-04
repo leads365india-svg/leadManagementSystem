@@ -4,7 +4,11 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { usePathname } from "next/navigation"
 import { apiClient } from "@/lib/api"
 import { isWhiteLabelDomain, normalizeHostname } from "@/lib/domain"
-import { applyFaviconToDocument } from "@/lib/favicon"
+import {
+  applyFaviconToDocument,
+  isSuperAdminPathname,
+  resolveTenantFaviconUrl,
+} from "@/lib/favicon"
 import { useAuth } from "@/lib/auth-context"
 
 const DEFAULT_BRANDING = {
@@ -76,6 +80,8 @@ export function BrandingProvider({ children }) {
   const [loading, setLoading] = useState(false)
 
   const appliedTenantTitleRef = useRef(false)
+  const pathnameRef = useRef(pathname)
+  pathnameRef.current = pathname
   const userAccountRef = useRef(user?.account || null)
   useEffect(() => {
     userAccountRef.current = user?.account || null
@@ -85,6 +91,17 @@ export function BrandingProvider({ children }) {
   const applyBrandingToDOM = useCallback((brandData) => {
     if (typeof window === "undefined" || !brandData) return
 
+    const activePath = pathnameRef.current || window.location.pathname || ""
+    if (isSuperAdminPathname(activePath)) {
+      if (appliedTenantTitleRef.current) {
+        document.title = DEFAULT_BRANDING.pageTitle
+        appliedTenantTitleRef.current = false
+      }
+      document.documentElement.style.setProperty("--brand-primary", DEFAULT_BRANDING.primaryColor)
+      applyFaviconToDocument("")
+      return
+    }
+
     const hasTenantBranding = Boolean(
       brandData.accountId || brandData.isWhiteLabel || brandData.logoUrl
     )
@@ -92,7 +109,7 @@ export function BrandingProvider({ children }) {
     // 1. Update document title when tenant/white-label branding is active,
     //    or reset if transitioning back to unbranded platform view.
     if (hasTenantBranding) {
-      const isLoginPage = window.location.pathname.startsWith("/portal/login")
+      const isLoginPage = activePath.startsWith("/portal/login")
       const brandName = brandData.displayName || brandData.companyName
       let title = brandData.pageTitle || (brandName ? `${brandName} CRM` : null)
       if (isLoginPage && brandName) {
@@ -113,12 +130,20 @@ export function BrandingProvider({ children }) {
     }
 
     // 3. Always sync browser tab favicon with tenant logo (or default Leads365 favicon)
-    applyFaviconToDocument(brandData.logoUrl || "")
+    applyFaviconToDocument(resolveTenantFaviconUrl(brandData, activePath))
   }, [])
 
   // Resolve branding on initial mount based on current hostname or query params
   const resolveDomainBranding = useCallback(async () => {
     if (typeof window === "undefined") return
+
+    const activePath = pathnameRef.current || window.location.pathname || ""
+    if (isSuperAdminPathname(activePath)) {
+      setIsWhiteLabel(false)
+      setBranding(DEFAULT_BRANDING)
+      applyBrandingToDOM(DEFAULT_BRANDING)
+      return
+    }
 
     const host = normalizeHostname(window.location.hostname)
     const urlParams = new URLSearchParams(window.location.search)
@@ -137,6 +162,10 @@ export function BrandingProvider({ children }) {
     const lookupIdentifier = testDomain || (domainIsWhiteLabel ? effectiveHost : queryTenant)
     if (!lookupIdentifier) {
       setIsWhiteLabel(false)
+      if (!userAccountRef.current) {
+        setBranding(DEFAULT_BRANDING)
+        applyBrandingToDOM(DEFAULT_BRANDING)
+      }
       return
     }
 
@@ -155,7 +184,8 @@ export function BrandingProvider({ children }) {
         applyBrandingToDOM(resolved)
       }
 
-      let res = await apiClient.getBranding(lookupIdentifier)
+      const shouldQueryDomainBranding = Boolean(domainIsWhiteLabel || testDomain)
+      let res = shouldQueryDomainBranding ? await apiClient.getBranding(lookupIdentifier) : null
       if (res && res.success && res.data && res.data.isWhiteLabel) {
         const data = res.data
         const resolved = {
@@ -228,7 +258,14 @@ export function BrandingProvider({ children }) {
 
   // Synchronize branding with authenticated user account metadata
   // Strictly prohibits cross-tenant contamination: user session from Tenant A cannot override Tenant B domain branding
+  // Also strictly isolates Super Admin routes (/super-admin/*) to default Leads365 branding
   useEffect(() => {
+    if (isSuperAdminPathname(pathname)) {
+      setIsWhiteLabel(false)
+      setBranding(DEFAULT_BRANDING)
+      return
+    }
+
     if (user && user.account) {
       if (isWhiteLabel && branding?.accountId) {
         if (user.tenantId && user.tenantId !== branding.accountId) {
@@ -246,20 +283,21 @@ export function BrandingProvider({ children }) {
         if (isWhiteLabel && prev.accountId && acc.accountId && acc.accountId !== prev.accountId) {
           return prev
         }
-        const base =
-          !isWhiteLabel && prev.accountId && acc.accountId && prev.accountId !== acc.accountId
-            ? DEFAULT_BRANDING
-            : prev
+        const isDifferentAccount = Boolean(acc.accountId && prev.accountId !== acc.accountId)
+        const base = !isWhiteLabel && isDifferentAccount ? DEFAULT_BRANDING : prev
+        const resolvedLogoUrl = base.isWorkspaceDomain
+          ? base.logoUrl || acc.logoUrl || ""
+          : acc.logoUrl !== undefined
+          ? acc.logoUrl || ""
+          : isDifferentAccount
+          ? ""
+          : base.logoUrl
         return {
           ...base,
           displayName: acc.displayName || acc.companyName || base.displayName,
           companyName: acc.companyName || acc.displayName || base.companyName,
           pageTitle: acc.pageTitle || acc.displayName || acc.companyName || base.pageTitle,
-          logoUrl: base.isWorkspaceDomain
-            ? base.logoUrl || acc.logoUrl || ""
-            : acc.logoUrl !== undefined
-            ? acc.logoUrl
-            : base.logoUrl,
+          logoUrl: resolvedLogoUrl,
           primaryColor: acc.primaryColor || base.primaryColor,
           customDomain: acc.customDomain || base.customDomain,
           accountId: acc.accountId || base.accountId,
@@ -270,15 +308,21 @@ export function BrandingProvider({ children }) {
     } else if (!isWhiteLabel && !hasExplicitBrandingQueryParam()) {
       setBranding(DEFAULT_BRANDING)
     }
-  }, [user, isWhiteLabel, branding?.accountId])
+  }, [user, isWhiteLabel, branding?.accountId, pathname])
 
   // Apply active workspace logo override when workspace has its own custom logoUrl
   const effectiveBranding = useMemo(() => {
+    if (isSuperAdminPathname(pathname)) {
+      return DEFAULT_BRANDING
+    }
     if (activeWorkspace && activeWorkspace !== "all" && Array.isArray(workspaces)) {
       const activeWsObj = workspaces.find(
         (w) => (w._id || w.id)?.toString() === activeWorkspace
       )
-      if (activeWsObj?.branding?.logoUrl) {
+      if (
+        activeWsObj?.branding?.logoUrl &&
+        (!branding.accountId || !activeWsObj.tenantId || String(activeWsObj.tenantId) === String(branding.accountId))
+      ) {
         return {
           ...branding,
           logoUrl: activeWsObj.branding.logoUrl,
@@ -286,7 +330,7 @@ export function BrandingProvider({ children }) {
       }
     }
     return branding
-  }, [branding, activeWorkspace, workspaces])
+  }, [branding, activeWorkspace, workspaces, pathname])
 
   // Apply resolved branding side-effects cleanly after commit and across route transitions
   useEffect(() => {

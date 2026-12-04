@@ -2,16 +2,13 @@ import { NextResponse } from "next/server"
 import fs from "fs/promises"
 import path from "path"
 import { isWhiteLabelDomain, normalizeHostname } from "@/lib/domain"
-import { sanitizeFaviconUrl } from "@/lib/favicon"
+import { isDefaultFaviconUrl, sanitizeFaviconUrl } from "@/lib/favicon"
 import { fetchDomainBrandingServer, getServerApiBaseUrl } from "@/lib/server-branding"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
 const MAX_FAVICON_BYTES = 5 * 1024 * 1024
-
-const FALLBACK_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48"><path fill="#11945a" d="M16.599,41.42L1.58,26.401c-0.774-0.774-0.774-2.028,0-2.802l4.019-4.019c0.774-0.774,2.028-0.774,2.802,0L23.42,34.599c0.774,0.774,0.774,2.028,0,2.802l-4.019,4.019C18.627,42.193,17.373,42.193,16.599,41.42z"/><path fill="#2ac782" d="M12.58,34.599L39.599,7.58c0.774-0.774,2.028-0.774,2.802,0l4.019,4.019c0.774,0.774,0.774,2.028,0,2.802L19.401,41.42c-0.774,0.774-2.028,0.774-2.802,0l-4.019-4.019C11.807,36.627,11.807,35.373,12.58,34.599z"/></svg>'
 
 function buildImageResponse(body, contentType, cacheControl) {
   const headers = {
@@ -27,16 +24,16 @@ function buildImageResponse(body, contentType, cacheControl) {
 
 async function serveDefaultFavicon() {
   try {
-    const icoPath = path.join(process.cwd(), "public", "favicon.ico")
-    const buffer = await fs.readFile(icoPath)
-    return buildImageResponse(buffer, "image/x-icon", "public, max-age=60")
+    const pngPath = path.join(process.cwd(), "public", "default-favicon.png")
+    const buffer = await fs.readFile(pngPath)
+    return buildImageResponse(buffer, "image/png", "public, max-age=300")
   } catch (_) {
     try {
-      const svgPath = path.join(process.cwd(), "public", "favicon.svg")
-      const buffer = await fs.readFile(svgPath)
-      return buildImageResponse(buffer, "image/svg+xml", "public, max-age=60")
+      const icoPath = path.join(process.cwd(), "public", "favicon.ico")
+      const buffer = await fs.readFile(icoPath)
+      return buildImageResponse(buffer, "image/x-icon", "public, max-age=300")
     } catch (_err) {
-      return buildImageResponse(FALLBACK_SVG, "image/svg+xml", "public, max-age=60")
+      return new NextResponse(null, { status: 404 })
     }
   }
 }
@@ -67,7 +64,11 @@ function resolveFetchableLogoUrl(sanitizedUrl, requestUrl) {
   }
   if (sanitizedUrl.startsWith("/")) {
     const lowerPath = sanitizedUrl.split("?")[0].toLowerCase()
-    if (lowerPath === "/favicon.ico" || lowerPath === "/api/tenant-favicon") {
+    if (
+      lowerPath === "/favicon.ico" ||
+      lowerPath === "/api/tenant-favicon" ||
+      isDefaultFaviconUrl(lowerPath)
+    ) {
       return null
     }
     if (lowerPath.startsWith("/api/") || lowerPath.startsWith("/uploads/")) {
