@@ -116,10 +116,13 @@ export default function AICallIntelligenceClient() {
 
   // Filters
   const [search, setSearch] = useState("")
+  const [debouncedSearch, setDebouncedSearch] = useState("")
   const [statusFilter, setStatusFilter] = useState("all")
   const [outcomeFilter, setOutcomeFilter] = useState("all")
   const [topicFilter, setTopicFilter] = useState("all")
   const [dateRange, setDateRange] = useState("all")
+  const callsAbortRef = useRef(null)
+  const callsReqIdRef = useRef(0)
 
   // Selected Call Intelligence Drawer State
   const [selectedCallId, setSelectedCallId] = useState(urlCallId || null)
@@ -149,6 +152,14 @@ export default function AICallIntelligenceClient() {
 
   // Transcript Search
   const [transcriptSearch, setTranscriptSearch] = useState("")
+
+  // Debounce call list search
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search.trim())
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [search])
 
   // 1. Fetch KPI Dashboard Metrics
   const fetchDashboardMetrics = useCallback(async () => {
@@ -181,18 +192,26 @@ export default function AICallIntelligenceClient() {
 
   // 2. Fetch Call List
   const fetchCallsList = useCallback(async () => {
+    if (callsAbortRef.current) {
+      callsAbortRef.current.abort()
+    }
+    const controller = new AbortController()
+    callsAbortRef.current = controller
+    const reqId = ++callsReqIdRef.current
+
     try {
       setLoadingCalls(true)
       const query = {
         page,
         limit,
-        search: search.trim() || undefined,
+        search: debouncedSearch || undefined,
         status: statusFilter !== "all" ? statusFilter : undefined,
         callOutcome: outcomeFilter !== "all" ? outcomeFilter : undefined,
         topic: topicFilter !== "all" ? topicFilter : undefined,
         dateRange: dateRange !== "all" ? dateRange : undefined,
       }
-      const res = await apiClient.listAICalls(query)
+      const res = await apiClient.listAICalls(query, { signal: controller.signal })
+      if (reqId !== callsReqIdRef.current) return
       if (res && res.success) {
         const callList = res.data?.calls || res.calls || (Array.isArray(res.data) ? res.data : [])
         const pag = res.data?.pagination || res.pagination
@@ -201,11 +220,14 @@ export default function AICallIntelligenceClient() {
         setTotalRecords(pag?.total || callList.length)
       }
     } catch (err) {
+      if (err?.name === "AbortError" || reqId !== callsReqIdRef.current) return
       toast.error(err.message || "Failed to load analyzed calls")
     } finally {
-      setLoadingCalls(false)
+      if (reqId === callsReqIdRef.current) {
+        setLoadingCalls(false)
+      }
     }
-  }, [page, limit, search, statusFilter, outcomeFilter, topicFilter, dateRange])
+  }, [page, limit, debouncedSearch, statusFilter, outcomeFilter, topicFilter, dateRange])
 
   // 3. Fetch Detail for a specific Call
   const fetchCallDetail = useCallback(async (callId) => {
@@ -248,6 +270,11 @@ export default function AICallIntelligenceClient() {
 
   useEffect(() => {
     fetchCallsList()
+    return () => {
+      if (callsAbortRef.current) {
+        callsAbortRef.current.abort()
+      }
+    }
   }, [fetchCallsList])
 
   // Handle URL callId parameter

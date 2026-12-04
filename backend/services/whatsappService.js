@@ -243,8 +243,30 @@ async function processWebhookPayload(body = {}) {
         results.tenantsAffected.push(tenantId)
       }
 
+      // Resolve default workspaceId when multi-workspace mode is enabled so auto-created leads stay visible
+      let defaultWorkspaceId = null
+      try {
+        const acc = await Account.findOne({ accountId: tenantId }).select("workspaceModeEnabled").lean()
+        if (acc?.workspaceModeEnabled) {
+          const Workspace = require("../models/Workspace")
+          const defWs = await Workspace.findOne({ tenantId, status: "active" })
+            .sort({ isDefault: -1, createdAt: 1 })
+            .setOptions({ skipTenantFilter: true })
+            .select("_id")
+            .lean()
+          defaultWorkspaceId = defWs?._id || null
+        }
+      } catch (_) {}
+
       // Execute within target tenant isolation boundary
-      await runWithTenantContext({ tenantId, isSuperAdmin: false }, async () => {
+      await runWithTenantContext(
+        {
+          tenantId,
+          workspaceId: defaultWorkspaceId,
+          mode: defaultWorkspaceId ? "single_workspace" : "standalone",
+          isSuperAdmin: false,
+        },
+        async () => {
         // 1. Process Incoming Messages
         const incomingMessages = Array.isArray(val.messages) ? val.messages : []
         const contacts = Array.isArray(val.contacts) ? val.contacts : []
@@ -265,12 +287,16 @@ async function processWebhookPayload(body = {}) {
 
           const rawSender = String(msg.from || "").trim()
           const normalizedSender = normalizePhoneE164(rawSender)
+          const msgTimestamp = msg.timestamp
+            ? new Date(Number(msg.timestamp) * 1000)
+            : new Date()
 
-          // Find or create Lead for this tenant
+          // Find or create active Lead for this tenant
           let lead = null
           if (normalizedSender) {
             lead = await Lead.findOne({
               tenantId,
+              deletedAt: null,
               $or: [
                 { phoneNormalized: normalizedSender },
                 { phone: normalizedSender },
@@ -280,23 +306,66 @@ async function processWebhookPayload(body = {}) {
           }
 
           if (!lead) {
-            // Locate contact profile name if provided by Meta
+            // Locate contact profile name if provided by Meta (enforce Lead minlength >= 2)
             const contactObj = contacts.find(
               (c) => c.wa_id === rawSender || c.wa_id === normalizedSender?.replace(/^\+/, "")
             )
-            const profileName = contactObj?.profile?.name?.trim() || "WhatsApp Lead"
+            const rawProfileName = contactObj?.profile?.name?.trim() || ""
+            const profileName = rawProfileName.length >= 2 ? rawProfileName.slice(0, 100) : "WhatsApp Lead"
+
+            let routing = null
+            try {
+              const assignmentService = require("./assignmentService")
+              routing = await assignmentService.resolveLeadAssignment({ source: "WhatsApp Cloud API" }, tenantId)
+            } catch (assignErr) {
+              console.warn(`[WhatsAppCloud] Assignment lookup notice for tenant ${tenantId}:`, assignErr.message)
+            }
 
             lead = new Lead({
               name: profileName,
               phone: normalizedSender || rawSender,
               phoneNormalized: normalizedSender || "",
               tenantId,
+              ...(defaultWorkspaceId ? { workspaceId: defaultWorkspaceId } : {}),
+              ...(routing?.ownerId
+                ? {
+                    ownerId: routing.ownerId,
+                    assignedStaffId: routing.assignedStaffId,
+                    assignedTo: routing.assignedTo,
+                    teamId: routing.teamId || null,
+                    assignmentHistory: [
+                      {
+                        fromOwnerId: null,
+                        fromOwnerName: "Unassigned Pool",
+                        toOwnerId: routing.ownerId,
+                        toOwnerName: routing.assignedTo,
+                        teamId: routing.teamId || null,
+                        assignedBy: null,
+                        assignedByName: "System",
+                        assignedAt: msgTimestamp,
+                        reason: routing.reason || "WhatsApp Cloud API auto-assignment",
+                      },
+                    ],
+                  }
+                : {}),
               source: "WhatsApp Cloud API",
               status: "New",
+              lastContactedAt: msgTimestamp,
+              lastInteractionAt: msgTimestamp,
+              lastActivityAt: msgTimestamp,
             })
             await lead.save({ skipTenantFilter: true })
           } else {
-            lead.lastContactedAt = new Date()
+            lead.lastContactedAt = msgTimestamp
+            if (!lead.lastInteractionAt || lead.lastInteractionAt < msgTimestamp) {
+              lead.lastInteractionAt = msgTimestamp
+            }
+            if (!lead.lastActivityAt || lead.lastActivityAt < msgTimestamp) {
+              lead.lastActivityAt = msgTimestamp
+            }
+            if (defaultWorkspaceId && !lead.workspaceId) {
+              lead.workspaceId = defaultWorkspaceId
+            }
             await lead.save({ skipTenantFilter: true })
           }
 
@@ -333,13 +402,10 @@ async function processWebhookPayload(body = {}) {
             messageBody = `[${msg.type || "Message"}]`
           }
 
-          const msgTimestamp = msg.timestamp
-            ? new Date(Number(msg.timestamp) * 1000)
-            : new Date()
-
           // Save WhatsAppMessage
           const savedMsg = new WhatsAppMessage({
             tenantId,
+            ...(defaultWorkspaceId || lead.workspaceId ? { workspaceId: defaultWorkspaceId || lead.workspaceId } : {}),
             leadId: lead._id,
             phoneNumberId,
             wabaId: integration.wabaId || "",
@@ -358,6 +424,7 @@ async function processWebhookPayload(body = {}) {
           // Append to Lead Activity Timeline
           const timelineActivity = new Activity({
             tenantId,
+            ...(defaultWorkspaceId || lead.workspaceId ? { workspaceId: defaultWorkspaceId || lead.workspaceId } : {}),
             leadId: lead._id,
             type: "whatsapp.message_received",
             actor: {

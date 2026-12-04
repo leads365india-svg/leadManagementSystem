@@ -99,7 +99,37 @@ function resolveAudioMimeType(filename = "", contentType = "") {
 }
 
 const DEFAULT_RETENTION_DAYS = parseInt(process.env.RECORDING_RETENTION_DAYS, 10) || 30
-const MAX_UPLOAD_BYTES = 52428800 // 50 MB
+const MAX_RECORDING_UPLOAD_MB = Math.max(1, parseInt(process.env.MAX_RECORDING_UPLOAD_MB, 10) || 200)
+const MAX_UPLOAD_BYTES = MAX_RECORDING_UPLOAD_MB * 1024 * 1024 // Default 200 MB
+const activePostProcessingTasks = new Map()
+
+function waitForPostProcessing(callId) {
+  if (!callId) return Promise.resolve(null)
+  return activePostProcessingTasks.get(String(callId)) || Promise.resolve(null)
+}
+
+async function persistCallRecordingUpdate(call) {
+  if (!mongoose.connection || mongoose.connection.readyState !== 1) return
+  try {
+    await call.save()
+  } catch (saveErr) {
+    if (saveErr?.name === "VersionError" && call?._id) {
+      await Call.updateOne(
+        { _id: call._id },
+        {
+          $set: {
+            hasRecording: call.hasRecording,
+            duration: call.duration,
+            recording: call.recording,
+            metadata: call.metadata,
+          },
+        }
+      ).setOptions({ skipTenantFilter: true })
+    } else {
+      throw saveErr
+    }
+  }
+}
 
 let bucketInstance = null
 
@@ -277,7 +307,7 @@ async function processAndConvertGridFSRecording({
 
       call.markModified("metadata")
       call.markModified("recording")
-      await call.save()
+      await persistCallRecordingUpdate(call)
       return { conversionStatus: "failed", duration: 0 }
     }
 
@@ -350,57 +380,91 @@ async function processAndConvertGridFSRecording({
     }
 
 
-    // 3b. Upload to ImageKit if configured
+    // 3b. Upload to ImageKit if configured (GridFS remains primary/fallback if ImageKit rejects large files)
+    let imagekitOrigSuccess = false
+    let imagekitMp3Success = false
     if (mediaStorage.isImageKitConfigured()) {
+      const ikMaxFileMb = parseInt(process.env.IMAGEKIT_MAX_FILE_MB, 10) || 0
+
       try {
-        const origExt = probe.format || "bin"
-        const origResult = await mediaStorage.uploadFile({
-          file: fs.createReadStream(tempInputPath),
-          fileName: `call_${call._id}_orig.${origExt}`,
-          tenantId,
-          category: "recordings",
-          mimeType: cleanMime,
-          tags: ["recording", "original", String(call._id)],
-          customMetadata: {
-            callId: String(call._id),
-            tenantId,
-            duration: String(duration),
-            codec: probe.codec || "unknown",
-          },
-        })
-
-        call.recording.imagekitFileId = origResult.fileId
-        call.recording.imagekitUrl = origResult.url
-        call.recording.imagekitPath = origResult.filePath
-
-        if (probe.isMp3) {
-          call.recording.imagekitMp3FileId = origResult.fileId
-          call.recording.imagekitMp3Url = origResult.url
-          call.recording.provider = "imagekit"
-        } else if (tempOutputPath && fs.existsSync(tempOutputPath)) {
-          const mp3Result = await mediaStorage.uploadFile({
-            file: fs.createReadStream(tempOutputPath),
-            fileName: `call_${call._id}.mp3`,
+        if (ikMaxFileMb > 0 && bytesWritten > ikMaxFileMb * 1024 * 1024) {
+          console.warn(
+            `[RecordingStorage] Skipping ImageKit original upload for call ${call._id}: ${bytesWritten} bytes exceeds IMAGEKIT_MAX_FILE_MB=${ikMaxFileMb}. GridFS remains intact.`
+          )
+        } else {
+          const origExt = probe.format || "bin"
+          const origResult = await mediaStorage.uploadFile({
+            file: fs.createReadStream(tempInputPath),
+            fileName: `call_${call._id}_orig.${origExt}`,
             tenantId,
             category: "recordings",
-            mimeType: "audio/mpeg",
-            tags: ["recording", "mp3", String(call._id)],
+            mimeType: cleanMime,
+            sizeBytes: bytesWritten,
+            tags: ["recording", "original", String(call._id)],
             customMetadata: {
               callId: String(call._id),
               tenantId,
-              duration: String(call.recording.duration),
-              isConverted: "true",
+              duration: String(duration),
+              codec: probe.codec || "unknown",
             },
           })
 
-          call.recording.imagekitMp3FileId = mp3Result.fileId
-          call.recording.imagekitMp3Url = mp3Result.url
-          call.recording.provider = "imagekit"
+          call.recording.imagekitFileId = origResult.fileId
+          call.recording.imagekitUrl = origResult.url
+          call.recording.imagekitPath = origResult.filePath
+          imagekitOrigSuccess = true
+
+          if (probe.isMp3) {
+            call.recording.imagekitMp3FileId = origResult.fileId
+            call.recording.imagekitMp3Url = origResult.url
+            imagekitMp3Success = true
+          }
         }
-      } catch (ikErr) {
-        console.warn(`[RecordingStorage] ImageKit cloud upload notice for call ${call._id}:`, ikErr.message)
+      } catch (ikOrigErr) {
+        console.warn(
+          `[RecordingStorage] ImageKit original upload notice for call ${call._id} (GridFS intact):`,
+          ikOrigErr.message
+        )
+      }
+
+      if (!probe.isMp3 && tempOutputPath && fs.existsSync(tempOutputPath)) {
+        try {
+          const mp3Size = call.recording.mp3SizeBytes || fs.statSync(tempOutputPath).size
+          if (ikMaxFileMb > 0 && mp3Size > ikMaxFileMb * 1024 * 1024) {
+            console.warn(
+              `[RecordingStorage] Skipping ImageKit MP3 upload for call ${call._id}: ${mp3Size} bytes exceeds IMAGEKIT_MAX_FILE_MB=${ikMaxFileMb}. GridFS remains intact.`
+            )
+          } else {
+            const mp3Result = await mediaStorage.uploadFile({
+              file: fs.createReadStream(tempOutputPath),
+              fileName: `call_${call._id}.mp3`,
+              tenantId,
+              category: "recordings",
+              mimeType: "audio/mpeg",
+              sizeBytes: mp3Size,
+              tags: ["recording", "mp3", String(call._id)],
+              customMetadata: {
+                callId: String(call._id),
+                tenantId,
+                duration: String(call.recording.duration),
+                isConverted: "true",
+              },
+            })
+
+            call.recording.imagekitMp3FileId = mp3Result.fileId
+            call.recording.imagekitMp3Url = mp3Result.url
+            imagekitMp3Success = true
+          }
+        } catch (ikMp3Err) {
+          console.warn(
+            `[RecordingStorage] ImageKit MP3 upload notice for call ${call._id} (GridFS intact):`,
+            ikMp3Err.message
+          )
+        }
       }
     }
+
+    call.recording.provider = (imagekitOrigSuccess || imagekitMp3Success) ? "imagekit" : "gridfs"
 
     // 4. Update compatible metadata for frontend
     call.metadata = call.metadata || {}
@@ -415,7 +479,7 @@ async function processAndConvertGridFSRecording({
 
     call.markModified("metadata")
     call.markModified("recording")
-    await call.save()
+    await persistCallRecordingUpdate(call)
 
     return {
       conversionStatus: call.recording.conversionStatus,
@@ -457,6 +521,7 @@ async function streamUpload({
   allowOverwrite = false,
   workspaceId = null,
   uploadTaskId = null,
+  asyncPostProcess = true,
 }) {
   // Validate eligibility before reading any audio stream
   const readStream = inputReadStream || inputStream
@@ -626,71 +691,114 @@ async function streamUpload({
 
         const previousFileId = call.recording?.fileId
         const previousMp3FileId = call.recording?.mp3FileId
+        const isOverwrite = Boolean(previousFileId && previousFileId.toString() !== uploadStream.id.toString())
+        const uploadedAt = new Date()
 
-        // Mark recording as processing while transcoding/metadata extraction runs
-        await Call.updateOne(
-          { _id: call._id, tenantId, "recording.status": { $nin: ["stored", "ready", "skipped_dnr", "expired"] } },
-          {
-            $set: {
-              "recording.status": "processing",
-              "recording.conversionStatus": "processing",
-              "recording.uploadState": "completed",
-              "recording.uploadUpdatedAt": new Date(),
-            },
-          },
-        )
-          .setOptions({ skipTenantFilter: true })
-          .catch(() => {})
+        // Immediately mark recording as stored & playable in GridFS so HTTP uploads return promptly
+        call.hasRecording = true
+        call.recording = {
+          ...(call.recording?.toObject ? call.recording.toObject() : call.recording || {}),
+          fileId: uploadStream.id,
+          sizeBytes: bytesWritten,
+          sha256: computedSha256,
+          status: "stored",
+          provider: "gridfs",
+          uploadTaskId: activeTaskId,
+          uploadState: "completed",
+          sourceAvailable: true,
+          failureReason: null,
+          isPermanentFailure: false,
+          uploadUpdatedAt: uploadedAt,
+          expiresAt,
+          conversionStatus: "processing",
+          ...(isOverwrite
+            ? {
+                mp3FileId: null,
+                mp3SizeBytes: 0,
+                mp3Sha256: null,
+                imagekitFileId: null,
+                imagekitUrl: null,
+                imagekitPath: null,
+                imagekitMp3FileId: null,
+                imagekitMp3Url: null,
+              }
+            : {}),
+        }
+        call.metadata = call.metadata || {}
+        call.metadata.recordingUrl = `/api/calls/${call._id}/recording`
+        call.metadata.recordingMp3Url = `/api/calls/${call._id}/recording?format=mp3`
+        call.metadata.recordingMimeType = cleanMime
+        call.metadata.recordingSha256 = computedSha256
+        call.metadata.recordingSizeBytes = bytesWritten
+        call.metadata.recordingUploadedAt = uploadedAt.getTime()
+        call.markModified("metadata")
+        call.markModified("recording")
+        await persistCallRecordingUpdate(call)
 
-        // Run MP3 conversion and duration extraction
-        let conversionResult = null
-        try {
-          conversionResult = await processAndConvertGridFSRecording({
-            call,
-            bucket,
-            originalFileId: uploadStream.id,
-            tenantId,
-            cleanMime,
-            bytesWritten,
-            computedSha256,
-            expiresAt,
-          })
-
-          // Safely clean up previous storage chunks if overwriting
-          if (previousFileId && previousFileId.toString() !== uploadStream.id.toString()) {
-            await bucket.delete(previousFileId).catch(() => {})
-          }
-          if (previousMp3FileId && previousMp3FileId.toString() !== uploadStream.id.toString() && (!conversionResult || previousMp3FileId.toString() !== conversionResult.mp3FileId?.toString())) {
+        // Safely clean up previous storage chunks if overwriting
+        if (isOverwrite) {
+          await bucket.delete(previousFileId).catch(() => {})
+          if (previousMp3FileId && previousMp3FileId.toString() !== uploadStream.id.toString() && previousMp3FileId.toString() !== previousFileId.toString()) {
             await bucket.delete(previousMp3FileId).catch(() => {})
           }
-        } catch (convErr) {
-          console.warn("[RecordingStorage] Post-upload conversion warning:", convErr.message)
-          // Fallback: Ensure basic stored status and metadata are set even if conversion failed
-          call.hasRecording = true
-          call.recording = {
-            ...(call.recording?.toObject ? call.recording.toObject() : call.recording || {}),
-            fileId: uploadStream.id,
-            sizeBytes: bytesWritten,
-            sha256: computedSha256,
-            status: "stored",
-            uploadTaskId: activeTaskId,
-            uploadState: "completed",
-            sourceAvailable: true,
-            failureReason: null,
-            isPermanentFailure: false,
-            uploadUpdatedAt: new Date(),
-            expiresAt,
-            conversionStatus: "failed",
+        }
+
+        const runPostProcessing = async () => {
+          let conversionResult = null
+          try {
+            if (!mongoose.connection || mongoose.connection.readyState !== 1) return null
+            conversionResult = await audioConverter.runDeduplicatedConversion(`convert_${call._id}`, async () => {
+              if (!mongoose.connection || mongoose.connection.readyState !== 1) return null
+              const targetCall = asyncPostProcess
+                ? await Call.findById(call._id).setOptions({ skipTenantFilter: true })
+                : call
+              if (!targetCall) return null
+              return await processAndConvertGridFSRecording({
+                call: targetCall,
+                bucket,
+                originalFileId: uploadStream.id,
+                tenantId,
+                cleanMime,
+                bytesWritten,
+                computedSha256,
+                expiresAt,
+              })
+            })
+          } catch (convErr) {
+            if (mongoose.connection && mongoose.connection.readyState === 1) {
+              console.warn("[RecordingStorage] Post-upload conversion warning:", convErr.message)
+              await Call.updateOne(
+                { _id: call._id, tenantId },
+                {
+                  $set: {
+                    hasRecording: true,
+                    "recording.fileId": uploadStream.id,
+                    "recording.sizeBytes": bytesWritten,
+                    "recording.sha256": computedSha256,
+                    "recording.status": "stored",
+                    "recording.provider": "gridfs",
+                    "recording.conversionStatus": "failed",
+                    "recording.uploadUpdatedAt": new Date(),
+                  },
+                }
+              )
+                .setOptions({ skipTenantFilter: true })
+                .catch(() => {})
+              call.recording.conversionStatus = "failed"
+            }
           }
-          call.metadata = call.metadata || {}
-          call.metadata.recordingUrl = `/api/calls/${call._id}/recording`
-          call.metadata.recordingSha256 = computedSha256
-          call.metadata.recordingSizeBytes = bytesWritten
-          call.metadata.recordingMimeType = cleanMime
-          call.metadata.recordingUploadedAt = Date.now()
-          call.markModified("metadata")
-          call.markModified("recording")
-          await call.save().catch(() => {})
+
+          // Phase 3: Safely enqueue AI Call Intelligence job after conversion/metadata update
+          if (mongoose.connection && mongoose.connection.readyState === 1) {
+            try {
+              const { enqueueCallIntelligenceJob } = require("./aiCallProcessingPipeline")
+              await enqueueCallIntelligenceJob({ callId: call._id, tenantId }).catch((e) => {
+                console.warn("[RecordingStorage] AI intelligence enqueue notice:", e.message)
+              })
+            } catch (_) {}
+          }
+
+          return conversionResult
         }
 
         // Audit log recording upload
@@ -701,12 +809,11 @@ async function streamUpload({
             category: "recordings",
             entity: "Call",
             entityId: call._id,
-            summary: `Uploaded call recording (${bytesWritten} bytes, duration: ${call.recording?.duration || 0}s)`,
+            summary: `Uploaded call recording (${bytesWritten} bytes)`,
             actor: user || { _id: call.agentId, name: "Mobile Agent", role: "agent" },
             target: { type: "Call", id: call._id },
             details: {
               fileId: uploadStream.id,
-              mp3FileId: call.recording?.mp3FileId,
               bytes: bytesWritten,
               sha256: computedSha256,
               duration: call.recording?.duration || 0,
@@ -717,27 +824,64 @@ async function streamUpload({
           }).catch(() => {})
         }
 
-        // Phase 3: Safely enqueue AI Call Intelligence job (fire-and-forget, never fails recording upload)
-        try {
-          const { enqueueCallIntelligenceJob } = require("./aiCallProcessingPipeline")
-          enqueueCallIntelligenceJob({ callId: call._id, tenantId }).catch((e) => {
-            console.warn("[RecordingStorage] AI intelligence enqueue notice:", e.message)
-          })
-        } catch (_) {}
+        const callKey = String(call._id)
+        if (!asyncPostProcess) {
+          const conversionResult = await runPostProcessing()
+          const result = {
+            success: true,
+            message: "Recording uploaded and stored successfully",
+            fileId: uploadStream.id,
+            mp3FileId: call.recording?.mp3FileId || uploadStream.id,
+            sizeBytes: call.recording?.mp3SizeBytes || bytesWritten,
+            sha256: call.recording?.mp3Sha256 || computedSha256,
+            duration: call.recording?.duration || 0,
+            status: "stored",
+            conversionStatus: conversionResult?.conversionStatus || call.recording?.conversionStatus || "completed",
+            expiresAt,
+            isDuplicate: false,
+          }
+          resolve(result)
+          return
+        }
 
-        resolve({
+        const postPromise = new Promise((resolveBg) => {
+          setImmediate(async () => {
+            try {
+              const res = await runPostProcessing()
+              resolveBg(res)
+            } catch (bgErr) {
+              if (mongoose.connection && mongoose.connection.readyState === 1) {
+                console.warn(`[RecordingStorage] Background post-processing notice for call ${callKey}:`, bgErr?.message || bgErr)
+              }
+              resolveBg(null)
+            } finally {
+              if (activePostProcessingTasks.get(callKey) === postPromise) {
+                activePostProcessingTasks.delete(callKey)
+              }
+            }
+          })
+        })
+        activePostProcessingTasks.set(callKey, postPromise)
+
+        const result = {
           success: true,
           message: "Recording uploaded and stored successfully",
           fileId: uploadStream.id,
-          mp3FileId: call.recording?.mp3FileId || uploadStream.id,
-          sizeBytes: call.recording?.mp3SizeBytes || bytesWritten,
-          sha256: call.recording?.mp3Sha256 || computedSha256,
+          mp3FileId: uploadStream.id,
+          sizeBytes: bytesWritten,
+          sha256: computedSha256,
           duration: call.recording?.duration || 0,
           status: "stored",
-          conversionStatus: call.recording?.conversionStatus || "completed",
+          conversionStatus: call.recording?.conversionStatus || "processing",
           expiresAt,
           isDuplicate: false,
+        }
+        Object.defineProperty(result, "postProcessingPromise", {
+          value: postPromise,
+          enumerable: false,
+          configurable: true,
         })
+        resolve(result)
       } catch (err) {
         cleanupAndReject(err)
       }
@@ -1458,7 +1602,9 @@ module.exports = {
   purgeExpiredRecordings,
   checkLegacyRecordingAvailability,
   migrateLegacyFileToGridFS,
+  waitForPostProcessing,
   ALLOWED_MIME_TYPES,
   DEFAULT_RETENTION_DAYS,
+  MAX_RECORDING_UPLOAD_MB,
   MAX_UPLOAD_BYTES,
 }

@@ -122,8 +122,8 @@ class UploadRecordingsWorker(
                     if (!ticket.ticket.isNullOrBlank()) {
                         setRequestProperty("X-Recording-Ticket", ticket.ticket)
                     }
-                    connectTimeout = 30_000
-                    readTimeout = 60_000
+                    connectTimeout = 60_000
+                    readTimeout = 300_000
                 }
 
                 val outputStream: OutputStream = conn.outputStream

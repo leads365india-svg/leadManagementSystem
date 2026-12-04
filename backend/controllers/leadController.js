@@ -146,10 +146,16 @@ const getLeads = async (req, res) => {
       query.source = source
     }
 
-    // AssignedTo filter (supports unassigned pool)
+    // AssignedTo filter (supports unassigned pool without clobbering search/RBAC $or)
     if (assignedTo && assignedTo !== "all") {
       if (assignedTo.toLowerCase() === "unassigned") {
-        query.$or = [{ ownerId: null }, { assignedStaffId: "unassigned" }, { assignedTo: "Unassigned" }]
+        const unassignedOr = [{ ownerId: null }, { assignedStaffId: "unassigned" }, { assignedTo: "Unassigned" }]
+        if (query.$or) {
+          query.$and = [...(query.$and || []), { $or: query.$or }, { $or: unassignedOr }]
+          delete query.$or
+        } else {
+          query.$and = [...(query.$and || []), { $or: unassignedOr }]
+        }
       } else {
         query.assignedTo = assignedTo
       }

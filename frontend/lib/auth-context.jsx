@@ -379,16 +379,22 @@ export function AuthProvider({ children }) {
   }, [])
 
   const isCheckingAuthRef = useRef(false)
+  const checkAuthPromiseRef = useRef(null)
   const lastCheckAuthTsRef = useRef(0)
 
   const checkAuth = useCallback(async () => {
     // Deduplicate in-flight and rapid duplicate calls
-    if (isCheckingAuthRef.current) return null
-    if (Date.now() - lastCheckAuthTsRef.current < 1000) return null
+    if (isCheckingAuthRef.current && checkAuthPromiseRef.current) {
+      return checkAuthPromiseRef.current
+    }
+    if (Date.now() - lastCheckAuthTsRef.current < 1000) {
+      return userRef.current
+    }
     isCheckingAuthRef.current = true
     lastCheckAuthTsRef.current = Date.now()
 
-    try {
+    const runCheck = (async () => {
+      try {
       // If unauthenticated visitor is on a login page and has no valid token,
       // skip calling /auth/me to avoid unnecessary 401 console errors.
       if (typeof window !== "undefined") {
@@ -520,9 +526,14 @@ export function AuthProvider({ children }) {
       setUser(null)
       setStatus("unauthenticated")
       return null
-    } finally {
-      isCheckingAuthRef.current = false
-    }
+      } finally {
+        isCheckingAuthRef.current = false
+        checkAuthPromiseRef.current = null
+      }
+    })()
+
+    checkAuthPromiseRef.current = runCheck
+    return runCheck
   }, [])
 
   useEffect(() => {
@@ -592,7 +603,7 @@ export function AuthProvider({ children }) {
           authUser.role !== "super_admin" &&
           credentials?.portal !== "super_admin"
         ) {
-          await reloadWorkspaces(authUser, true)
+          await reloadWorkspaces(authUser, true).catch(() => [])
         }
         return response
       } else {

@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useState, useEffect, useCallback, useMemo, Suspense } from "react"
+import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import Link from "next/link"
 import { apiClient } from "@/lib/api"
@@ -135,6 +135,11 @@ function FollowUpsContent() {
 
   // Local search input state (debounced sync to URL)
   const [searchInput, setSearchInput] = useState(currentSearch)
+  const searchInputRef = useRef(null)
+  const hasUserEditedSearchRef = useRef(false)
+  const lastSyncedSearchRef = useRef(currentSearch)
+  const followUpsAbortRef = useRef(null)
+  const followUpsReqIdRef = useRef(0)
 
   // Modals state
   const [activeDrawerLeadId, setActiveDrawerLeadId] = useState(null)
@@ -195,20 +200,32 @@ function FollowUpsContent() {
 
   // Fetch paginated follow-ups
   const fetchFollowUps = useCallback(async () => {
+    if (followUpsAbortRef.current) {
+      followUpsAbortRef.current.abort()
+    }
+    const controller = new AbortController()
+    followUpsAbortRef.current = controller
+    const reqId = ++followUpsReqIdRef.current
+
     try {
       setRefreshing(true)
       setError(null)
 
-      const response = await apiClient.getFollowUps({
-        page: currentPage,
-        limit: currentLimit,
-        status: currentStatusTab !== "all" ? currentStatusTab : undefined,
-        type: currentTypeFilter !== "all" ? currentTypeFilter : undefined,
-        priority: currentPriorityFilter !== "all" ? currentPriorityFilter : undefined,
-        search: currentSearch || undefined,
-        sortBy: currentSortBy,
-        sortOrder: currentSortOrder,
-      })
+      const response = await apiClient.getFollowUps(
+        {
+          page: currentPage,
+          limit: currentLimit,
+          status: currentStatusTab !== "all" ? currentStatusTab : undefined,
+          type: currentTypeFilter !== "all" ? currentTypeFilter : undefined,
+          priority: currentPriorityFilter !== "all" ? currentPriorityFilter : undefined,
+          search: currentSearch || undefined,
+          sortBy: currentSortBy,
+          sortOrder: currentSortOrder,
+        },
+        { signal: controller.signal }
+      )
+
+      if (reqId !== followUpsReqIdRef.current) return
 
       if (response.success && response.data) {
         setFollowUpsData(response.data)
@@ -216,11 +233,14 @@ function FollowUpsContent() {
         setError(response.error || "Failed to load follow-ups records")
       }
     } catch (err) {
+      if (err?.name === "AbortError" || reqId !== followUpsReqIdRef.current) return
       console.error("Error fetching follow-ups:", err)
       setError("Unable to connect to follow-ups service. Please verify your connection.")
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (reqId === followUpsReqIdRef.current) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
   }, [
     currentPage,
@@ -235,6 +255,11 @@ function FollowUpsContent() {
 
   useEffect(() => {
     fetchFollowUps()
+    return () => {
+      if (followUpsAbortRef.current) {
+        followUpsAbortRef.current.abort()
+      }
+    }
   }, [fetchFollowUps])
 
   useEffect(() => {
@@ -242,9 +267,41 @@ function FollowUpsContent() {
     fetchLeadsForSelection()
   }, [fetchStats, fetchLeadsForSelection])
 
-  // Sync search input with URL params
+  // Debounced live search when user actively types in search box
   useEffect(() => {
-    setSearchInput(currentSearch)
+    if (!hasUserEditedSearchRef.current) return
+    const trimmed = searchInput.trim()
+    if (trimmed === currentSearch.trim()) {
+      hasUserEditedSearchRef.current = false
+      return
+    }
+    const timer = setTimeout(() => {
+      const params = new URLSearchParams(searchParams.toString())
+      if (trimmed) {
+        params.set("search", trimmed)
+      } else {
+        params.delete("search")
+      }
+      params.set("page", "1")
+      lastSyncedSearchRef.current = trimmed
+      hasUserEditedSearchRef.current = false
+      router.replace(`/communication/follow-ups?${params.toString()}`)
+    }, 350)
+    return () => clearTimeout(timer)
+  }, [searchInput, currentSearch, searchParams, router])
+
+  // Sync search input with URL params only when changed externally (never clobber active typing/cursor)
+  useEffect(() => {
+    const isInputFocused =
+      typeof document !== "undefined" &&
+      searchInputRef.current &&
+      document.activeElement === searchInputRef.current
+    const changedExternally = currentSearch !== lastSyncedSearchRef.current
+    lastSyncedSearchRef.current = currentSearch
+    if (!isInputFocused && changedExternally) {
+      hasUserEditedSearchRef.current = false
+      setSearchInput(currentSearch)
+    }
   }, [currentSearch])
 
   // Helper to push query updates
@@ -273,11 +330,15 @@ function FollowUpsContent() {
   // Handle Filter Form Submit
   const handleSearchSubmit = (e) => {
     if (e && e.preventDefault) e.preventDefault()
+    hasUserEditedSearchRef.current = false
+    lastSyncedSearchRef.current = searchInput.trim()
     updateUrlParams({ search: searchInput.trim() })
   }
 
   // Handle Clear Filters
   const handleClearFilters = () => {
+    hasUserEditedSearchRef.current = false
+    lastSyncedSearchRef.current = ""
     setSearchInput("")
     router.push("/communication/follow-ups")
   }
@@ -806,9 +867,13 @@ function FollowUpsContent() {
               <form onSubmit={handleSearchSubmit} className="relative w-full sm:max-w-sm">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
+                  ref={searchInputRef}
                   type="text"
                   value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
+                  onChange={(e) => {
+                    hasUserEditedSearchRef.current = true
+                    setSearchInput(e.target.value)
+                  }}
                   placeholder="Search lead name, company, email, notes..."
                   className="w-full text-xs pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:bg-white transition-all text-slate-800 placeholder-slate-400"
                 />
@@ -816,6 +881,8 @@ function FollowUpsContent() {
                   <button
                     type="button"
                     onClick={() => {
+                      hasUserEditedSearchRef.current = false
+                      lastSyncedSearchRef.current = ""
                       setSearchInput("")
                       updateUrlParams({ search: "" })
                     }}

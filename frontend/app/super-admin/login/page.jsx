@@ -20,7 +20,7 @@ import {
 
 export default function SuperAdminLoginPage() {
   const router = useRouter()
-  const { login, user: authUser, status: authStatus } = useAuth()
+  const { login, setSession, user: authUser, status: authStatus } = useAuth()
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [showPassword, setShowPassword] = useState(false)
@@ -32,6 +32,7 @@ export default function SuperAdminLoginPage() {
 
   const passwordInputRef = useRef(null)
   const isSubmittingRef = useRef(false)
+  const redirectTimerRef = useRef(null)
 
   // Safety fallback: prevent getting stuck on 'Checking active session...' if auth resolution takes long
   useEffect(() => {
@@ -39,6 +40,16 @@ export default function SuperAdminLoginPage() {
       setCheckingExistingSession(false)
     }, 1500)
     return () => clearTimeout(safetyTimer)
+  }, [])
+
+  // Clean up any pending redirect fallback timer on unmount
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current)
+        redirectTimerRef.current = null
+      }
+    }
   }, [])
 
   // Prefetch dashboard destinations in production where prefetching is lightweight
@@ -100,17 +111,24 @@ export default function SuperAdminLoginPage() {
       })
 
       if (response && response.success && response.data?.user) {
-        setIsRedirecting(true)
         if (response.data.user.role !== "super_admin") {
           setIsRedirecting(false)
           setError("Access denied: Only Super Admin accounts are permitted.")
-          await apiClient.logout()
+          setSession(null)
+          await apiClient.logout().catch(() => {})
           isSubmittingRef.current = false
           setLoading(false)
           return
         }
+        setIsRedirecting(true)
         // Immediate clean navigation to Super Admin Dashboard
         router.replace("/super-admin")
+        if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current)
+        redirectTimerRef.current = setTimeout(() => {
+          if (typeof window !== "undefined" && window.location.pathname.includes("/login")) {
+            window.location.assign("/super-admin")
+          }
+        }, 2500)
       } else {
         setError(response?.error || "Invalid email or password")
         setPassword("")

@@ -38,11 +38,13 @@ export default function SuperAdminLayout({ children }) {
   // Safety fallback timer to prevent infinite spinner on session loading hang
   const [sessionTimedOut, setSessionTimedOut] = useState(false)
   useEffect(() => {
+    setSessionTimedOut(false)
+    if (isLoginPage) return
     const timer = setTimeout(() => {
       setSessionTimedOut(true)
     }, 3500)
     return () => clearTimeout(timer)
-  }, [])
+  }, [isLoginPage, pathname])
 
   // Handle outside click to close profile dropdown
   useEffect(() => {
@@ -66,7 +68,7 @@ export default function SuperAdminLayout({ children }) {
 
     if (isLoginPage) return
 
-    if (status === "unauthenticated" || (sessionTimedOut && !user)) {
+    if (status === "unauthenticated" || (sessionTimedOut && status !== "loading" && !user)) {
       router.replace("/super-admin/login")
       return
     }

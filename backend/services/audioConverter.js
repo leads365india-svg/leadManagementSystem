@@ -14,11 +14,22 @@ try {
 
 // In-progress conversion promises map to prevent duplicate conversions for the same call
 const inProgressConversions = new Map()
+const DEFAULT_FFMPEG_CONVERT_TIMEOUT_MS = Math.max(60000, parseInt(process.env.FFMPEG_CONVERT_TIMEOUT_MS, 10) || 600000)
+
+function computeFileSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash("sha256")
+    const stream = fs.createReadStream(filePath)
+    stream.on("data", (chunk) => hash.update(chunk))
+    stream.on("end", () => resolve(hash.digest("hex")))
+    stream.on("error", reject)
+  })
+}
 
 /**
  * Execute FFmpeg command with promise and timeout
  */
-function runFFmpeg(args, timeoutMs = 60000) {
+function runFFmpeg(args, timeoutMs = DEFAULT_FFMPEG_CONVERT_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     if (!ffmpegPath) {
       return reject(new Error("FFmpeg executable not found"))
@@ -224,10 +235,7 @@ async function convertToMp3(inputPath, outputPath = null) {
     if (path.resolve(inputPath) !== path.resolve(finalOutput)) {
       fs.copyFileSync(inputPath, finalOutput)
     }
-    const hash = crypto.createHash("sha256")
-    const fileBuf = fs.readFileSync(finalOutput)
-    hash.update(fileBuf)
-    const sha256 = hash.digest("hex")
+    const sha256 = await computeFileSha256(finalOutput)
 
     return {
       outputPath: finalOutput,
@@ -259,7 +267,7 @@ async function convertToMp3(inputPath, outputPath = null) {
   ]
 
   try {
-    await runFFmpeg(ffmpegArgs, 60000)
+    await runFFmpeg(ffmpegArgs, DEFAULT_FFMPEG_CONVERT_TIMEOUT_MS)
 
     if (!fs.existsSync(finalOutput)) {
       throw new Error("FFmpeg completed but output MP3 file was not created")
@@ -271,12 +279,9 @@ async function convertToMp3(inputPath, outputPath = null) {
       throw new Error("FFmpeg generated an empty (0 bytes) MP3 file")
     }
 
-    // Measure duration and checksum
+    // Measure duration and streaming checksum without full-file buffering
     const outProbe = await probeAudio(finalOutput)
-    const hash = crypto.createHash("sha256")
-    const fileBuf = fs.readFileSync(finalOutput)
-    hash.update(fileBuf)
-    const sha256 = hash.digest("hex")
+    const sha256 = await computeFileSha256(finalOutput)
 
     return {
       outputPath: finalOutput,

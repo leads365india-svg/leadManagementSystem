@@ -435,6 +435,19 @@ const setupGracefulShutdown = (httpServer) => {
   process.on("SIGINT", () => shutdown("SIGINT"))
 }
 
+function configureHttpServerTimeouts(httpServer) {
+  if (!httpServer) return
+  const parsedReqTimeout = parseInt(process.env.HTTP_REQUEST_TIMEOUT_MS, 10)
+  const requestTimeoutMs = Number.isFinite(parsedReqTimeout) && parsedReqTimeout >= 0 ? parsedReqTimeout : 15 * 60 * 1000
+  const parsedHeadersTimeout = parseInt(process.env.HTTP_HEADERS_TIMEOUT_MS, 10)
+  const rawHeadersTimeout = Number.isFinite(parsedHeadersTimeout) && parsedHeadersTimeout > 0 ? parsedHeadersTimeout : 120000
+  httpServer.requestTimeout = requestTimeoutMs
+  httpServer.headersTimeout = requestTimeoutMs > 0 ? Math.min(rawHeadersTimeout, requestTimeoutMs) : rawHeadersTimeout
+  if (typeof httpServer.keepAliveTimeout === "number" && httpServer.keepAliveTimeout < 65000) {
+    httpServer.keepAliveTimeout = 65000
+  }
+}
+
 const startServer = async () => {
   try {
     console.log("⏳ Connecting to database before starting HTTP server...")
@@ -506,6 +519,7 @@ const startServer = async () => {
         console.error("⚠️ Failed to attach Voice Gateway:", vgErr.message)
       }
     })
+    configureHttpServerTimeouts(server)
 
     server.on("error", (err) => {
       if (err.code === "EADDRINUSE") {
@@ -535,6 +549,7 @@ const startServer = async () => {
           console.error("⚠️ Failed to attach Voice Gateway in degraded mode:", vgErr.message)
         }
       })
+      configureHttpServerTimeouts(server)
       setupGracefulShutdown(server)
     }
   }

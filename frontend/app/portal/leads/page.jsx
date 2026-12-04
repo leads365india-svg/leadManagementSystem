@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useState, useEffect, useCallback, Suspense } from "react"
+import React, { useState, useEffect, useCallback, useRef, Suspense } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import Link from "next/link"
 import { apiClient } from "@/lib/api"
@@ -27,6 +27,7 @@ function PortalLeadsContent() {
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [search, setSearch] = useState(searchParams.get("search") || "")
+  const [debouncedSearch, setDebouncedSearch] = useState(searchParams.get("search") || "")
   const [status, setStatus] = useState(searchParams.get("status") || "all")
   const [page, setPage] = useState(Number(searchParams.get("page")) || 1)
   const [totalPages, setTotalPages] = useState(1)
@@ -34,18 +35,47 @@ function PortalLeadsContent() {
   const [sortBy, setSortBy] = useState("createdAt")
   const [sortOrder, setSortOrder] = useState("desc")
   const [actionSuccess, setActionSuccess] = useState(null)
+  const abortRef = useRef(null)
+  const reqIdRef = useRef(0)
+
+  useEffect(() => {
+    const urlSearch = searchParams.get("search") || ""
+    setSearch(urlSearch)
+    setDebouncedSearch(urlSearch)
+    setStatus(searchParams.get("status") || "all")
+    setPage(Number(searchParams.get("page")) || 1)
+  }, [searchParams])
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search.trim())
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [search])
 
   const fetchLeads = useCallback(async () => {
+    if (abortRef.current) {
+      abortRef.current.abort()
+    }
+    const controller = new AbortController()
+    abortRef.current = controller
+    const reqId = ++reqIdRef.current
+
     try {
       setRefreshing(true)
-      const response = await apiClient.getLeads({
-        page,
-        limit: 10,
-        search,
-        status: status !== "all" ? status : undefined,
-        sortBy,
-        sortOrder,
-      })
+      const response = await apiClient.getLeads(
+        {
+          page,
+          limit: 10,
+          search: debouncedSearch || undefined,
+          status: status !== "all" ? status : undefined,
+          sortBy,
+          sortOrder,
+        },
+        { signal: controller.signal }
+      )
+
+      if (reqId !== reqIdRef.current) return
 
       if (response.success && response.data) {
         setLeads(response.data.leads || [])
@@ -53,15 +83,23 @@ function PortalLeadsContent() {
         setTotalLeads(response.data.total || 0)
       }
     } catch (err) {
+      if (err?.name === "AbortError" || reqId !== reqIdRef.current) return
       console.error("Error fetching leads:", err)
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (reqId === reqIdRef.current) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
-  }, [page, search, status, sortBy, sortOrder])
+  }, [page, debouncedSearch, status, sortBy, sortOrder])
 
   useEffect(() => {
     fetchLeads()
+    return () => {
+      if (abortRef.current) {
+        abortRef.current.abort()
+      }
+    }
   }, [fetchLeads])
 
   const getStatusBadge = (s) => {

@@ -369,6 +369,7 @@ async function runTests() {
       stream: audioStream,
       filename: "test_call.wav",
       mimeType: "audio/wav",
+      asyncPostProcess: false,
     })
 
     assert.strictEqual(uploadRes.success, true)
@@ -420,6 +421,7 @@ async function runTests() {
       stream: corruptStream,
       filename: "corrupt.mp4",
       mimeType: "audio/mp4",
+      asyncPostProcess: false,
     })
 
     const reloaded = await Call.findById(corruptCall._id)

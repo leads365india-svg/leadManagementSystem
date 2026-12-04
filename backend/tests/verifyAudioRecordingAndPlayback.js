@@ -207,6 +207,7 @@ async function runVerification() {
       mimeType: "audio/wav",
       filename: `customer_call_${call1._id}.wav`,
       contentLength: wavAudio.sizeBytes,
+      asyncPostProcess: false,
     })
 
     assert(uploadResult1.success === true, "Upload returned success: true")
@@ -252,6 +253,7 @@ async function runVerification() {
       mimeType: "audio/mpeg",
       filename: `direct_recording_${call2._id}.mp3`,
       contentLength: mp3Audio.sizeBytes,
+      asyncPostProcess: false,
     })
 
     assert(uploadResult2.success === true, "Upload returned success: true")
@@ -392,6 +394,7 @@ async function runVerification() {
         mimeType: "audio/mp4",
         filename: "empty.m4a",
         contentLength: 0,
+        asyncPostProcess: false,
       })
     } catch (err) {
       emptyError = err
@@ -421,6 +424,7 @@ async function runVerification() {
       mimeType: "audio/mp4",
       filename: "corrupt.m4a",
       contentLength: corruptBuf.length,
+      asyncPostProcess: false,
     })
 
     assert(corruptRes.conversionStatus === "failed", "Corrupt file conversionStatus is marked 'failed'")

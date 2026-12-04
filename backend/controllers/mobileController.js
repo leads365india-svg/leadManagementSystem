@@ -1979,14 +1979,15 @@ const uploadMobileRecording = async (req, res) => {
       })
     }
 
-    // 5. Check Content-Length (Max 50MB)
-    const MAX_FILE_SIZE = 50 * 1024 * 1024 // 50MB
+    // 5. Check Content-Length against configured limit (default 200MB)
+    const maxMb = Math.max(1, parseInt(process.env.MAX_RECORDING_UPLOAD_MB, 10) || 200)
+    const MAX_FILE_SIZE = maxMb * 1024 * 1024
     const contentLength = parseInt(req.headers["content-length"], 10)
     if (contentLength && contentLength > MAX_FILE_SIZE) {
-      await markPreStreamUploadFailure(`File size exceeded 50MB limit (${contentLength} bytes)`)
+      await markPreStreamUploadFailure(`File size exceeded ${maxMb}MB limit (${contentLength} bytes)`)
       return res.status(413).json({
         success: false,
-        error: `File size exceeds the 50MB maximum permitted limit (Content-Length: ${contentLength} bytes).`,
+        error: `File size exceeds the ${maxMb}MB maximum permitted limit (Content-Length: ${contentLength} bytes).`,
       })
     }
 
@@ -2061,16 +2062,18 @@ const uploadMobileRecording = async (req, res) => {
       alreadyUploaded: Boolean(result.isDuplicate),
     })
   } catch (error) {
-    if (error.message === "FILE_TOO_LARGE") {
+    const maxMb = Math.max(1, parseInt(process.env.MAX_RECORDING_UPLOAD_MB, 10) || 200)
+    if (error.message === "FILE_TOO_LARGE" || error.statusCode === 413) {
       return res.status(413).json({
         success: false,
-        error: "File size exceeded the 50MB maximum permitted limit during streaming.",
+        error: error.message || `File size exceeded the ${maxMb}MB maximum permitted limit during streaming.`,
       })
     }
     console.error("Error in uploadMobileRecording:", error.message)
-    return res.status(500).json({
+    return res.status(error.statusCode || 500).json({
       success: false,
-      error: "Internal server error during recording upload: " + error.message,
+      error: (error.statusCode && error.statusCode < 500) ? error.message : "Internal server error during recording upload: " + error.message,
+      code: error.code || undefined,
     })
   }
 }

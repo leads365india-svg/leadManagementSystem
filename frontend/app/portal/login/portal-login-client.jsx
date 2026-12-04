@@ -158,6 +158,25 @@ export default function PortalLoginClient({
   const emailInputRef = useRef(null)
   const passwordInputRef = useRef(null)
   const isSubmittingRef = useRef(false)
+  const redirectTimerRef = useRef(null)
+
+  // Safety fallback: prevent getting stuck on 'Checking active session...' if auth resolution stalls
+  useEffect(() => {
+    const safetyTimer = setTimeout(() => {
+      setCheckingExistingSession(false)
+    }, 1500)
+    return () => clearTimeout(safetyTimer)
+  }, [])
+
+  // Clean up any pending redirect fallback timer on unmount
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current)
+        redirectTimerRef.current = null
+      }
+    }
+  }, [])
 
   // Apply theme styling, document title, and tenant favicon
   const applyBrandingVisuals = useCallback((brand) => {
@@ -207,7 +226,7 @@ export default function PortalLoginClient({
 
         // 1. Fetch public branding only for white-label candidate domains (skip localhost/main platform hosts)
         if (domainIsCandidate) {
-          const res = await apiClient.getBranding(queryHost)
+          const res = await apiClient.getBranding(queryHost, { timeoutMs: 5000 })
           if (isMounted && res?.success && res?.data?.isWhiteLabel) {
             const brand = res.data
             setIsWhiteLabel(true)
@@ -356,7 +375,7 @@ export default function PortalLoginClient({
       redirectWithWorkspace()
       return
     }
-    if (authStatus === "unauthenticated") {
+    if (authStatus === "unauthenticated" || (authStatus !== "loading" && !authUser)) {
       setCheckingExistingSession(false)
     }
   }, [authStatus, authUser, router, tenantParam, workspaceParam, reloadWorkspaces, setActiveWorkspace])
@@ -397,29 +416,36 @@ export default function PortalLoginClient({
 
       if (response && response.success && response.data?.user) {
         setIsRedirecting(true)
+        let targetDest = "/portal"
         if (response.data.user.role === "super_admin") {
           if (tenantId && tenantId.trim()) {
             if (typeof window !== "undefined") {
               localStorage.setItem("leadflow_active_tenant", tenantId.trim())
             }
             toast.success(`Super Admin: Accessing tenant ${tenantId.trim()}`)
-            router.replace("/portal")
-            return
+            targetDest = "/portal"
+          } else {
+            toast.success(`Welcome back, ${response.data.user.name}!`)
+            targetDest = "/super-admin"
+          }
+        } else {
+          if (response.data.user.targetWorkspace) {
+            const targetWsId = response.data.user.targetWorkspace.id
+            if (typeof setActiveWorkspace === "function") {
+              setActiveWorkspace(targetWsId, response.data.user.tenantId)
+            } else if (typeof window !== "undefined") {
+              localStorage.setItem("leadflow_active_workspace", targetWsId)
+            }
           }
           toast.success(`Welcome back, ${response.data.user.name}!`)
-          router.replace("/super-admin")
-          return
         }
-        if (response.data.user.targetWorkspace) {
-          const targetWsId = response.data.user.targetWorkspace.id
-          if (typeof setActiveWorkspace === "function") {
-            setActiveWorkspace(targetWsId, response.data.user.tenantId)
-          } else if (typeof window !== "undefined") {
-            localStorage.setItem("leadflow_active_workspace", targetWsId)
+        router.replace(targetDest)
+        if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current)
+        redirectTimerRef.current = setTimeout(() => {
+          if (typeof window !== "undefined" && window.location.pathname.includes("/login")) {
+            window.location.assign(targetDest)
           }
-        }
-        toast.success(`Welcome back, ${response.data.user.name}!`)
-        router.replace("/portal")
+        }, 2500)
       } else {
         const errMsg = response?.error || "Login failed. Please check your credentials."
         setError(errMsg)

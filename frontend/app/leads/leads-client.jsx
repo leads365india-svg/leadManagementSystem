@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useState, useEffect, useCallback, useMemo } from "react"
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import dynamic from "next/dynamic"
 import { useRouter, useSearchParams } from "next/navigation"
 import Link from "next/link"
@@ -97,6 +97,8 @@ const ALL_STATUSES = ["New", "Engaged", "Proposal Sent", "Closed-Won", "Closed-L
 
 const LEAD_SOURCES = [
   "Website",
+  "WhatsApp",
+  "WhatsApp Cloud API",
   "Referral",
   "Cold Outreach",
   "Google Ads",
@@ -108,7 +110,7 @@ const LEAD_SOURCES = [
 export default function LeadsClient() {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { user: authUser, hasPermission } = useAuth()
+  const { user: authUser, hasPermission, activeWorkspace } = useAuth()
 
   // Granular capability flags
   const canCreateLead = typeof hasPermission === "function" ? hasPermission("leads.create") : true
@@ -166,6 +168,11 @@ export default function LeadsClient() {
   const [editFormErrors, setEditFormErrors] = useState({})
   const [updatingStatusId, setUpdatingStatusId] = useState(null)
   const [staffList, setStaffList] = useState([])
+  const quickSearchInputRef = useRef(null)
+  const hasUserEditedQuickSearchRef = useRef(false)
+  const lastSyncedUrlSearchRef = useRef(searchParams.get("name") || searchParams.get("search") || "")
+  const leadsAbortRef = useRef(null)
+  const leadsReqIdRef = useRef(0)
 
   // Table row quick Closed-Won modal state
   const [wonClosureLead, setWonClosureLead] = useState(null)
@@ -239,25 +246,37 @@ export default function LeadsClient() {
 
   // Fetch leads from backend API with complete filters
   const fetchLeads = useCallback(async () => {
+    if (leadsAbortRef.current) {
+      leadsAbortRef.current.abort()
+    }
+    const controller = new AbortController()
+    leadsAbortRef.current = controller
+    const reqId = ++leadsReqIdRef.current
+
     try {
       setRefreshing(true)
       setError(null)
 
-      const response = await apiClient.getLeads({
-        page: currentPage,
-        limit: currentLimit,
-        search: currentSearch || searchParams.get("name") || undefined,
-        phone: searchParams.get("phone") || undefined,
-        email: searchParams.get("email") || undefined,
-        status: currentStatus !== "all" ? currentStatus : undefined,
-        source: currentSource !== "all" ? currentSource : undefined,
-        assignedTo: currentAssignedTo !== "all" ? currentAssignedTo : undefined,
-        leadType: currentLeadType !== "all" ? currentLeadType : undefined,
-        fromDate: currentFromDate || undefined,
-        toDate: currentToDate || undefined,
-        sortBy: currentSortBy,
-        sortOrder: currentSortOrder,
-      })
+      const response = await apiClient.getLeads(
+        {
+          page: currentPage,
+          limit: currentLimit,
+          search: currentSearch || searchParams.get("name") || undefined,
+          phone: searchParams.get("phone") || undefined,
+          email: searchParams.get("email") || undefined,
+          status: currentStatus !== "all" ? currentStatus : undefined,
+          source: currentSource !== "all" ? currentSource : undefined,
+          assignedTo: currentAssignedTo !== "all" ? currentAssignedTo : undefined,
+          leadType: currentLeadType !== "all" ? currentLeadType : undefined,
+          fromDate: currentFromDate || undefined,
+          toDate: currentToDate || undefined,
+          sortBy: currentSortBy,
+          sortOrder: currentSortOrder,
+        },
+        { signal: controller.signal }
+      )
+
+      if (reqId !== leadsReqIdRef.current) return
 
       if (response.success && response.data) {
         setLeadsData(response.data)
@@ -265,11 +284,14 @@ export default function LeadsClient() {
         setError(response.error || "Failed to fetch leads records")
       }
     } catch (err) {
+      if (err?.name === "AbortError" || reqId !== leadsReqIdRef.current) return
       console.error("Error fetching leads:", err)
       setError("Unable to connect to lead service. Please try again.")
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (reqId === leadsReqIdRef.current) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
   }, [
     currentPage,
@@ -288,16 +310,72 @@ export default function LeadsClient() {
 
   useEffect(() => {
     fetchLeads()
-  }, [fetchLeads])
+    return () => {
+      if (leadsAbortRef.current) {
+        leadsAbortRef.current.abort()
+      }
+    }
+  }, [fetchLeads, activeWorkspace])
 
   useEffect(() => {
     fetchLeadStats()
-  }, [fetchLeadStats])
+  }, [fetchLeadStats, activeWorkspace])
 
-  // Sync local inputs when URL search params change
+  // Refresh leads & stats immediately when active workspace switches without requiring manual refresh
   useEffect(() => {
-    setFilterInputs({
-      name: searchParams.get("name") || searchParams.get("search") || "",
+    if (typeof window === "undefined") return
+    const handleWorkspaceChange = () => {
+      fetchLeads()
+      fetchLeadStats()
+    }
+    window.addEventListener("leadflow_workspace_changed", handleWorkspaceChange)
+    return () => window.removeEventListener("leadflow_workspace_changed", handleWorkspaceChange)
+  }, [fetchLeads, fetchLeadStats])
+
+  // Debounced live Quick Search (only when user actively edited Quick Search input)
+  useEffect(() => {
+    if (!hasUserEditedQuickSearchRef.current) return
+    const typed = filterInputs.name.trim()
+    const currentUrlTerm = (searchParams.get("name") || searchParams.get("search") || "").trim()
+    if (typed === currentUrlTerm) {
+      hasUserEditedQuickSearchRef.current = false
+      return
+    }
+
+    const timer = setTimeout(() => {
+      const params = new URLSearchParams(searchParams.toString())
+      if (typed) {
+        params.set("search", typed)
+        params.set("name", typed)
+      } else {
+        params.delete("search")
+        params.delete("name")
+      }
+      params.set("page", "1")
+      lastSyncedUrlSearchRef.current = typed
+      hasUserEditedQuickSearchRef.current = false
+      router.replace(`/leads?${params.toString()}`)
+    }, 350)
+
+    return () => clearTimeout(timer)
+  }, [filterInputs.name, searchParams, router])
+
+  // Sync local inputs when URL search params change externally (preserve active typing & cursor)
+  useEffect(() => {
+    const nextUrlName = searchParams.get("name") || searchParams.get("search") || ""
+    const isInputFocused =
+      typeof document !== "undefined" &&
+      quickSearchInputRef.current &&
+      document.activeElement === quickSearchInputRef.current
+    const urlChangedExternally = nextUrlName !== lastSyncedUrlSearchRef.current
+    lastSyncedUrlSearchRef.current = nextUrlName
+
+    if (!isInputFocused && urlChangedExternally) {
+      hasUserEditedQuickSearchRef.current = false
+    }
+
+    setFilterInputs((prev) => ({
+      name: isInputFocused || hasUserEditedQuickSearchRef.current ? prev.name : nextUrlName,
       phone: searchParams.get("phone") || "",
       email: searchParams.get("email") || "",
       status: searchParams.get("status") || "all",
@@ -307,12 +385,13 @@ export default function LeadsClient() {
       fromDate: searchParams.get("fromDate") || "",
       toDate: searchParams.get("toDate") || "",
       limit: Number(searchParams.get("limit")) || 10,
-    })
+    }))
   }, [searchParams])
 
   // Apply filters to URL
   const handleApplyFilters = (e) => {
     if (e && e.preventDefault) e.preventDefault()
+    hasUserEditedQuickSearchRef.current = false
 
     const params = new URLSearchParams()
 
@@ -320,6 +399,7 @@ export default function LeadsClient() {
       params.set("search", filterInputs.name.trim())
       params.set("name", filterInputs.name.trim())
     }
+    lastSyncedUrlSearchRef.current = filterInputs.name.trim()
     if (filterInputs.phone.trim()) params.set("phone", filterInputs.phone.trim())
     if (filterInputs.email.trim()) params.set("email", filterInputs.email.trim())
     if (filterInputs.status && filterInputs.status !== "all") params.set("status", filterInputs.status)
@@ -349,6 +429,8 @@ export default function LeadsClient() {
 
   // Clear all filters
   const handleClearFilters = () => {
+    hasUserEditedQuickSearchRef.current = false
+    lastSyncedUrlSearchRef.current = ""
     setFilterInputs({
       name: "",
       phone: "",
@@ -846,10 +928,14 @@ export default function LeadsClient() {
           <div className="relative w-full sm:max-w-md">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
+              ref={quickSearchInputRef}
               type="text"
               placeholder="Search leads by name, email, or phone number..."
               value={filterInputs.name}
-              onChange={(e) => setFilterInputs({ ...filterInputs, name: e.target.value })}
+              onChange={(e) => {
+                hasUserEditedQuickSearchRef.current = true
+                setFilterInputs({ ...filterInputs, name: e.target.value })
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter") handleApplyFilters(e)
               }}

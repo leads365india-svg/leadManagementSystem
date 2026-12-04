@@ -185,14 +185,45 @@ function extractMessageContent(msg) {
   return { body: "[WhatsApp Message]", type: "other" }
 }
 
+function isLidJid(jid = "") {
+  return typeof jid === "string" && (jid.endsWith("@lid") || jid.endsWith("@hosted.lid"))
+}
+
 /**
- * Resolves phone number digits from JID
+ * Resolves phone number digits from JID (rejecting raw @lid / @hosted.lid without a PN mapping)
  */
 function extractPhoneFromJid(jid, altJid) {
-  const targetJid = jid && !jid.endsWith("@lid") ? jid : (altJid || jid || "")
-  const digits = targetJid.split("@")[0].split(":")[0].replace(/\D/g, "")
+  const candidate =
+    jid && !isLidJid(jid)
+      ? jid
+      : altJid && !isLidJid(altJid)
+      ? altJid
+      : ""
+  if (!candidate) return ""
+  const digits = candidate.split("@")[0].split(":")[0].replace(/\D/g, "")
   if (!digits) return ""
   return normalizePhoneE164(`+${digits}`, "+91") || `+${digits}`
+}
+
+async function resolvePeerPhoneForMessage(tenantId, msg, sessionSock = null) {
+  const remoteJid = msg?.key?.remoteJid || ""
+  let altJid = msg?.key?.remoteJidAlt || msg?.key?.participantAlt || ""
+
+  if (isLidJid(remoteJid) && (!altJid || isLidJid(altJid))) {
+    const activeSock = sessionSock || activeSessions.get(String(tenantId).trim())?.sock
+    if (activeSock?.signalRepository?.lidMapping?.getPNForLID) {
+      try {
+        const mappedPn = await activeSock.signalRepository.lidMapping.getPNForLID(remoteJid)
+        if (mappedPn && !isLidJid(mappedPn)) {
+          altJid = mappedPn
+        }
+      } catch (lidErr) {
+        console.warn(`[WhatsAppQR] LID lookup failed for ${remoteJid} (tenant ${tenantId}):`, lidErr.message)
+      }
+    }
+  }
+
+  return extractPhoneFromJid(remoteJid, altJid)
 }
 
 async function resolveSessionWorkspaceId(tenantId, sessionDoc) {
@@ -220,7 +251,7 @@ async function resolveSessionWorkspaceId(tenantId, sessionDoc) {
 /**
  * Handles incoming and phone-sent messages (upsert event)
  */
-async function handleMessagesUpsert(tenantId, messages, sessionDoc) {
+async function handleMessagesUpsert(tenantId, messages, sessionDoc, sessionSock = null) {
   if (!Array.isArray(messages) || messages.length === 0) return
 
   for (const msg of messages) {
@@ -251,17 +282,24 @@ async function handleMessagesUpsert(tenantId, messages, sessionDoc) {
 
       if (!messageBody || !messageBody.trim()) continue
 
-      // Resolve peer phone number and generate search variants
-      const peerPhone = extractPhoneFromJid(remoteJid, msg.key.remoteJidAlt)
-      if (!peerPhone) continue
+      // Resolve peer phone number (supporting Baileys v7 @lid -> PN mapping) and generate search variants
+      const peerPhone = await resolvePeerPhoneForMessage(tenantId, msg, sessionSock)
+      if (!peerPhone) {
+        if (isLidJid(remoteJid)) {
+          console.warn(
+            `[WhatsAppQR] Skipping message ${externalMessageId} for tenant ${tenantId}: unresolved @lid JID (${remoteJid}) without PN mapping (remoteJidAlt=${msg.key.remoteJidAlt || "none"}, participantAlt=${msg.key.participantAlt || "none"}).`
+          )
+        }
+        continue
+      }
 
       const normalizedPeerPhone = normalizePhoneE164(peerPhone) || peerPhone.trim()
       const peerDigits = normalizedPeerPhone.replace(/\D/g, "")
       const last10Digits = peerDigits.length >= 10 ? peerDigits.slice(-10) : peerDigits
+      const isIndianOrLocal10 = normalizedPeerPhone.startsWith("+91") || peerDigits.length === 10
       const phoneVariants = Array.from(new Set([
         normalizedPeerPhone,
-        `+91${last10Digits}`,
-        last10Digits,
+        ...(isIndianOrLocal10 && last10Digits ? [`+91${last10Digits}`, last10Digits] : []),
         peerDigits,
         peerPhone,
       ])).filter(Boolean)
@@ -297,7 +335,14 @@ async function handleMessagesUpsert(tenantId, messages, sessionDoc) {
           }).setOptions({ skipTenantFilter: true })
 
           if (lead) {
-            lead.lastContactedAt = new Date()
+            const interactionAt = timestamp || new Date()
+            lead.lastContactedAt = interactionAt
+            if (!lead.lastInteractionAt || lead.lastInteractionAt < interactionAt) {
+              lead.lastInteractionAt = interactionAt
+            }
+            if (!lead.lastActivityAt || lead.lastActivityAt < interactionAt) {
+              lead.lastActivityAt = interactionAt
+            }
             if (targetWorkspaceId && !lead.workspaceId) {
               lead.workspaceId = targetWorkspaceId
             }
@@ -310,6 +355,9 @@ async function handleMessagesUpsert(tenantId, messages, sessionDoc) {
             }).setOptions({ skipTenantFilter: true }).lean()
 
             if (isSuppressed) {
+              console.warn(
+                `[WhatsAppQR] Skipping message ${externalMessageId} for tenant ${tenantId}: number ${normalizedPeerPhone} is in WhatsAppSuppressedNumber.`
+              )
               return
             }
 
@@ -320,19 +368,61 @@ async function handleMessagesUpsert(tenantId, messages, sessionDoc) {
             }).setOptions({ skipTenantFilter: true }).lean()
 
             if (isPhoneContact) {
+              console.warn(
+                `[WhatsAppQR] Skipping message ${externalMessageId} for tenant ${tenantId}: number ${normalizedPeerPhone} matched saved TenantPhoneContact.`
+              )
               return
             }
 
             // 3. Otherwise (unknown unsaved number) -> Create new Lead with verified tenantId + workspaceId
-            const callerName = msg.pushName || `WhatsApp Lead (${last10Digits.slice(-4)})`
+            const cleanedPushName = typeof msg.pushName === "string" ? msg.pushName.trim() : ""
+            const fallbackSuffix = (last10Digits || peerDigits || "").slice(-4) || "Unknown"
+            const callerName =
+              cleanedPushName.length >= 2
+                ? cleanedPushName.slice(0, 100)
+                : `WhatsApp Lead (${fallbackSuffix})`
+
+            let routing = null
+            try {
+              const assignmentService = require("./assignmentService")
+              routing = await assignmentService.resolveLeadAssignment({ source: "WhatsApp" }, tenantId)
+            } catch (assignErr) {
+              console.warn(`[WhatsAppQR] Assignment lookup notice for tenant ${tenantId}:`, assignErr.message)
+            }
+
+            const interactionAt = timestamp || new Date()
             lead = new Lead({
               name: callerName,
               phone: normalizedPeerPhone,
               phoneNormalized: normalizedPeerPhone,
               tenantId,
               ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
+              ...(routing?.ownerId
+                ? {
+                    ownerId: routing.ownerId,
+                    assignedStaffId: routing.assignedStaffId,
+                    assignedTo: routing.assignedTo,
+                    teamId: routing.teamId || null,
+                    assignmentHistory: [
+                      {
+                        fromOwnerId: null,
+                        fromOwnerName: "Unassigned Pool",
+                        toOwnerId: routing.ownerId,
+                        toOwnerName: routing.assignedTo,
+                        teamId: routing.teamId || null,
+                        assignedBy: null,
+                        assignedByName: "System",
+                        assignedAt: interactionAt,
+                        reason: routing.reason || "WhatsApp QR auto-assignment",
+                      },
+                    ],
+                  }
+                : {}),
               source: "WhatsApp",
               status: "New",
+              lastContactedAt: interactionAt,
+              lastInteractionAt: interactionAt,
+              lastActivityAt: interactionAt,
             })
             await lead.save({ skipTenantFilter: true })
 
@@ -968,7 +1058,7 @@ async function startSession(tenantId, options = {}) {
       const currentSessionDoc = await WhatsAppQrSession.findOne({ tenantId: cleanTenantId })
         .setOptions({ skipTenantFilter: true })
         .lean()
-      await handleMessagesUpsert(cleanTenantId, upsert.messages, currentSessionDoc)
+      await handleMessagesUpsert(cleanTenantId, upsert.messages, currentSessionDoc, sock)
     } catch (upsertErr) {
       console.error(`[WhatsAppQR] messages.upsert processing error for tenant ${cleanTenantId}:`, upsertErr)
     }
@@ -1089,6 +1179,7 @@ module.exports = {
   handleMessagesUpsert,
   extractMessageContent,
   extractPhoneFromJid,
+  resolvePeerPhoneForMessage,
   useMongoAuthState,
   purgeTenantAuthState,
   getCachedBaileysVersion,

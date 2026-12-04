@@ -24,8 +24,9 @@ class ApiClient {
     const url = `${API_BASE_URL}${finalEndpoint}`
     const method = (options.method || "GET").toUpperCase()
 
-    // Deduplicate simultaneous in-flight GET requests
+    // Deduplicate simultaneous in-flight GET requests (skip when caller passes AbortSignal)
     const isGet = method === "GET"
+    const shouldDeduplicateGet = isGet && !options.signal
 
     // Resolve tenant & workspace context headers BEFORE deduplicating GET requests
     const precomputedHeaders = {
@@ -72,11 +73,11 @@ class ApiClient {
       } catch (_) {}
     }
 
-    const reqKey = isGet
+    const reqKey = shouldDeduplicateGet
       ? `${url}:${precomputedHeaders["x-tenant-id"] || ""}:${precomputedHeaders["x-workspace-id"] || ""}:${typeof window !== "undefined" ? localStorage.getItem("leadflow_session_tenant") || "" : ""}`
       : null
 
-    if (isGet && this.inFlightRequests.has(reqKey)) {
+    if (shouldDeduplicateGet && this.inFlightRequests.has(reqKey)) {
       return this.inFlightRequests.get(reqKey)
     }
 
@@ -112,12 +113,40 @@ class ApiClient {
         skipWorkspaceHeader: _skipWs,
         headers: _optionHeaders,
         suppressExpected404 = false,
+        timeoutMs: rawTimeoutMs,
+        signal: callerSignal,
         ...fetchOptions
       } = options
+      const timeoutMs =
+        rawTimeoutMs !== undefined
+          ? rawTimeoutMs
+          : isFormData
+          ? 0
+          : 20000
+
+      const timeoutController = new AbortController()
+      let didTimeout = false
+      const onCallerAbort = () => timeoutController.abort()
+      if (callerSignal) {
+        if (callerSignal.aborted) {
+          timeoutController.abort()
+        } else {
+          callerSignal.addEventListener("abort", onCallerAbort, { once: true })
+        }
+      }
+      const timeoutTimer =
+        timeoutMs > 0
+          ? setTimeout(() => {
+              didTimeout = true
+              timeoutController.abort()
+            }, timeoutMs)
+          : null
+
       const config = {
         method,
         credentials: "include",
         ...fetchOptions,
+        signal: timeoutController.signal,
         headers,
       }
 
@@ -152,7 +181,9 @@ class ApiClient {
               endpoint === "/auth/me" ||
               endpoint === "/auth/login" ||
               endpoint.startsWith("/auth/tenant-info")
-            const isLoginPage = window.location.pathname.includes("/login")
+            const currentPath = window.location.pathname || ""
+            const isLoginPage = currentPath.includes("/login")
+            const isRootEntry = currentPath === "/"
             // Only redirect and clear tokens on core auth endpoint failures or cross-tenant mismatches,
             // NOT on arbitrary secondary background API 401s (e.g. unassigned workspace features).
             if (isAuthEndpoint || data?.code === "CROSS_TENANT_SESSION_MISMATCH") {
@@ -164,8 +195,8 @@ class ApiClient {
                 localStorage.removeItem("leadflow_session_tenant")
                 localStorage.removeItem("leadflow_active_tenant")
               } catch (_) {}
-              if (!isLoginPage) {
-                const redirectUrl = window.location.pathname.startsWith("/super-admin")
+              if (!isLoginPage && (!isRootEntry || data?.code === "CROSS_TENANT_SESSION_MISMATCH")) {
+                const redirectUrl = currentPath.startsWith("/super-admin")
                   ? "/super-admin/login?session=expired"
                   : data?.code === "CROSS_TENANT_SESSION_MISMATCH"
                   ? buildPortalLoginRedirectUrl({ session: "mismatch" })
@@ -183,6 +214,14 @@ class ApiClient {
         return data
       } catch (error) {
         if (error instanceof Error) {
+          if (error.name === "AbortError") {
+            const abortErr = new Error(
+              didTimeout ? "Request timed out. Please try again." : "Request aborted"
+            )
+            abortErr.name = "AbortError"
+            abortErr.isTimeout = didTimeout
+            throw abortErr
+          }
           // Safe, clear error reporting for browser network disconnections
           if (error.name === "TypeError" && error.message.toLowerCase().includes("fetch")) {
             throw new Error("Unable to connect to the backend server. Please verify your internet connection or check backend service availability.")
@@ -191,16 +230,19 @@ class ApiClient {
         } else {
           throw new Error("API request failed with an unexpected error")
         }
+      } finally {
+        if (timeoutTimer) clearTimeout(timeoutTimer)
+        if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort)
       }
     }
 
-    const requestPromise = isGet
+    const requestPromise = shouldDeduplicateGet
       ? execRequest().finally(() => {
           this.inFlightRequests.delete(reqKey)
         })
       : execRequest()
 
-    if (isGet) {
+    if (shouldDeduplicateGet) {
       this.inFlightRequests.set(reqKey, requestPromise)
     }
 
@@ -208,7 +250,7 @@ class ApiClient {
   }
 
   // --- Lead Endpoints ---
-  async getLeads(query = {}) {
+  async getLeads(query = {}, requestOptions = {}) {
     const searchParams = new URLSearchParams()
     Object.entries(query).forEach(([key, value]) => {
       if (value !== undefined && value !== null && value !== "") {
@@ -216,7 +258,7 @@ class ApiClient {
       }
     })
     const queryString = searchParams.toString()
-    return this.request(`/leads${queryString ? `?${queryString}` : ""}`)
+    return this.request(`/leads${queryString ? `?${queryString}` : ""}`, requestOptions)
   }
 
   async createLead(lead) {
@@ -307,7 +349,7 @@ class ApiClient {
   }
 
   // --- Follow-ups Management Endpoints ---
-  async getFollowUps(query = {}) {
+  async getFollowUps(query = {}, requestOptions = {}) {
     const searchParams = new URLSearchParams()
     Object.entries(query).forEach(([key, value]) => {
       if (value !== undefined && value !== null && value !== "") {
@@ -315,7 +357,7 @@ class ApiClient {
       }
     })
     const queryString = searchParams.toString()
-    return this.request(`/follow-ups${queryString ? `?${queryString}` : ""}`)
+    return this.request(`/follow-ups${queryString ? `?${queryString}` : ""}`, requestOptions)
   }
 
   async getFollowUpStats() {
@@ -437,8 +479,9 @@ class ApiClient {
 
   async getBranding(domain, options = {}) {
     const query = domain ? `?domain=${encodeURIComponent(domain)}` : ""
-    const suppressExpected404 = options?.suppressExpected404 !== false
-    return this.request(`/auth/branding${query}`, { suppressExpected404 })
+    const { suppressExpected404: rawSuppress, ...restOptions } = options || {}
+    const suppressExpected404 = rawSuppress !== false
+    return this.request(`/auth/branding${query}`, { ...restOptions, suppressExpected404 })
   }
 
   // --- Super Admin Endpoints ---
@@ -1418,7 +1461,7 @@ class ApiClient {
     return this.request("/ai-calls/dashboard")
   }
 
-  async listAICalls(query = {}) {
+  async listAICalls(query = {}, requestOptions = {}) {
     const searchParams = new URLSearchParams()
     Object.entries(query).forEach(([key, value]) => {
       if (value !== undefined && value !== null && value !== "") {
@@ -1426,7 +1469,7 @@ class ApiClient {
       }
     })
     const queryString = searchParams.toString()
-    return this.request(`/ai-calls${queryString ? `?${queryString}` : ""}`)
+    return this.request(`/ai-calls${queryString ? `?${queryString}` : ""}`, requestOptions)
   }
 
   async getAICallStatus(callId) {

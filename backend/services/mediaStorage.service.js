@@ -30,6 +30,8 @@ const FOLDER_CATEGORIES = {
   general: "general",
 }
 
+const MAX_RECORDING_UPLOAD_MB = Math.max(1, parseInt(process.env.MAX_RECORDING_UPLOAD_MB, 10) || 200)
+
 // Allowed MIME Types and Max Sizes per category
 const VALIDATION_RULES = {
   recordings: {
@@ -47,7 +49,7 @@ const VALIDATION_RULES = {
       "audio/3gp",
       "application/octet-stream",
     ]),
-    maxSizeBytes: 50 * 1024 * 1024, // 50MB
+    maxSizeBytes: MAX_RECORDING_UPLOAD_MB * 1024 * 1024, // Default 200MB
   },
   "profile-images": {
     allowedMimes: new Set([
@@ -286,7 +288,19 @@ async function uploadFile({
       }
     } catch (err) {
       lastError = err
+      const statusCode = err?.statusCode || err?.$ResponseMetadata?.statusCode
+      const isPayloadLimit =
+        statusCode === 413 ||
+        statusCode === 400 ||
+        err?.code === "FILE_TOO_LARGE" ||
+        /too large|exceed|payload|entity too large|size limit/i.test(err?.message || "")
+      if (isPayloadLimit && !lastError.statusCode) {
+        lastError.statusCode = 413
+      }
       console.warn(`[MediaStorage] ImageKit upload attempt ${attempt + 1} failed:`, err.message)
+      if (isPayloadLimit) {
+        break
+      }
       if (attempt < maxRetries) {
         // Wait exponential backoff before retry (200ms, 400ms)
         await new Promise((res) => setTimeout(res, (attempt + 1) * 200))
@@ -294,8 +308,15 @@ async function uploadFile({
     }
   }
 
+  if (file && typeof file.destroy === "function") {
+    try {
+      file.destroy()
+    } catch (_) {}
+  }
+
   const uploadErr = new Error(`ImageKit upload failed after ${maxRetries + 1} attempts: ${lastError.message}`)
-  uploadErr.code = "IMAGEKIT_UPLOAD_FAILED"
+  uploadErr.code = lastError?.statusCode === 413 ? "FILE_TOO_LARGE" : "IMAGEKIT_UPLOAD_FAILED"
+  uploadErr.statusCode = lastError?.statusCode
   uploadErr.originalError = lastError
   throw uploadErr
 }
