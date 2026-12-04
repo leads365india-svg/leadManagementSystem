@@ -248,13 +248,62 @@ async function resolveSessionWorkspaceId(tenantId, sessionDoc) {
   }
 }
 
+const phoneProcessingLocks = new Map()
+
+function withPhoneSyncLock(lockKey, taskFn) {
+  const prev = phoneProcessingLocks.get(lockKey) || Promise.resolve()
+  const current = prev.then(
+    () => taskFn(),
+    () => taskFn()
+  )
+  const tail = current
+    .catch(() => {})
+    .finally(() => {
+      if (phoneProcessingLocks.get(lockKey) === tail) {
+        phoneProcessingLocks.delete(lockKey)
+      }
+    })
+  phoneProcessingLocks.set(lockKey, tail)
+  return current
+}
+
+function getRawTimestampSeconds(rawTs) {
+  if (rawTs === undefined || rawTs === null) return 0
+  const numeric = typeof rawTs?.toNumber === "function" ? rawTs.toNumber() : Number(rawTs?.low ?? rawTs)
+  if (!Number.isFinite(numeric) || numeric <= 0) return 0
+  return numeric > 1e12 ? numeric / 1000 : numeric
+}
+
+function parseMessageTimestampDate(rawTs) {
+  const sec = getRawTimestampSeconds(rawTs)
+  return sec > 0 ? new Date(sec * 1000) : new Date()
+}
+
+function isPlaceholderLeadName(name = "") {
+  const cleaned = String(name || "").trim()
+  if (!cleaned) return true
+  return (
+    /^WhatsApp Lead(?:\s|\(|$)/i.test(cleaned) ||
+    /^Unknown Caller(?:\s|\(|$)/i.test(cleaned) ||
+    /^Unknown$/i.test(cleaned)
+  )
+}
+
 /**
  * Handles incoming and phone-sent messages (upsert event)
  */
 async function handleMessagesUpsert(tenantId, messages, sessionDoc, sessionSock = null) {
   if (!Array.isArray(messages) || messages.length === 0) return
 
-  for (const msg of messages) {
+  // Process inbound (fromMe: false) messages before outbound (fromMe: true) in the same batch
+  // so an instant WhatsApp Business auto-greeting never creates/names the Lead ahead of the customer.
+  const orderedMessages = [...messages].sort((a, b) => {
+    const dirDiff = Number(Boolean(a?.key?.fromMe)) - Number(Boolean(b?.key?.fromMe))
+    if (dirDiff !== 0) return dirDiff
+    return getRawTimestampSeconds(a?.messageTimestamp) - getRawTimestampSeconds(b?.messageTimestamp)
+  })
+
+  for (const msg of orderedMessages) {
     try {
       if (!msg.key || !msg.message) continue
 
@@ -278,6 +327,7 @@ async function handleMessagesUpsert(tenantId, messages, sessionDoc, sessionSock 
 
       // Direction: fromMe === true means outbound from phone; false means inbound from customer
       const direction = msg.key.fromMe ? "outbound" : "inbound"
+      const isInbound = direction === "inbound"
       const { body: messageBody, type: messageType } = extractMessageContent(msg)
 
       if (!messageBody || !messageBody.trim()) continue
@@ -305,203 +355,220 @@ async function handleMessagesUpsert(tenantId, messages, sessionDoc, sessionSock 
       ])).filter(Boolean)
 
       const connectedPhone = sessionDoc?.phoneNumber || ""
-      const senderPhone = direction === "inbound" ? normalizedPeerPhone : connectedPhone
-      const recipientPhone = direction === "inbound" ? connectedPhone : normalizedPeerPhone
+      const senderPhone = isInbound ? normalizedPeerPhone : connectedPhone
+      const recipientPhone = isInbound ? connectedPhone : normalizedPeerPhone
 
-      const timestamp = msg.messageTimestamp
-        ? new Date(Number(msg.messageTimestamp) * 1000)
-        : new Date()
+      const timestamp = parseMessageTimestampDate(msg.messageTimestamp)
+      // Never use msg.pushName on outbound (fromMe: true) messages because WhatsApp sets our own profile name
+      const cleanedPushName = isInbound && typeof msg.pushName === "string" ? msg.pushName.trim() : ""
 
       const targetWorkspaceId = await resolveSessionWorkspaceId(tenantId, sessionDoc)
       const { runWithTenantContext } = require("../middleware/tenantContext")
 
-      await runWithTenantContext(
-        {
-          tenantId,
-          workspaceId: targetWorkspaceId,
-          mode: targetWorkspaceId ? "single_workspace" : "standalone",
-          isSuperAdmin: false,
-        },
-        async () => {
-          // 1. Check if an active Lead already exists in this tenant/workspace
-          let lead = await Lead.findOne({
+      await withPhoneSyncLock(`${tenantId}:${normalizedPeerPhone}`, async () => {
+        await runWithTenantContext(
+          {
             tenantId,
-            ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
-            $or: [
-              { phoneNormalized: { $in: phoneVariants } },
-              { phone: { $in: phoneVariants } },
-            ],
-            deletedAt: null,
-          }).setOptions({ skipTenantFilter: true })
-
-          if (lead) {
-            const interactionAt = timestamp || new Date()
-            lead.lastContactedAt = interactionAt
-            if (!lead.lastInteractionAt || lead.lastInteractionAt < interactionAt) {
-              lead.lastInteractionAt = interactionAt
-            }
-            if (!lead.lastActivityAt || lead.lastActivityAt < interactionAt) {
-              lead.lastActivityAt = interactionAt
-            }
-            if (targetWorkspaceId && !lead.workspaceId) {
-              lead.workspaceId = targetWorkspaceId
-            }
-            await lead.save({ skipTenantFilter: true })
-          } else {
-            // 1. Check WhatsAppSuppressedNumber: if present -> IGNORE (do not auto-create Lead)
-            const isSuppressed = await WhatsAppSuppressedNumber.findOne({
-              tenantId,
-              normalizedPhone: { $in: phoneVariants },
-            }).setOptions({ skipTenantFilter: true }).lean()
-
-            if (isSuppressed) {
-              console.warn(
-                `[WhatsAppQR] Skipping message ${externalMessageId} for tenant ${tenantId}: number ${normalizedPeerPhone} is in WhatsAppSuppressedNumber.`
-              )
-              return
+            workspaceId: targetWorkspaceId,
+            mode: targetWorkspaceId ? "single_workspace" : "standalone",
+            isSuperAdmin: false,
+          },
+          async () => {
+            // Proactively delete any stale suppression record when an inbound customer message arrives
+            if (isInbound) {
+              try {
+                await WhatsAppSuppressedNumber.deleteMany({
+                  tenantId,
+                  normalizedPhone: { $in: phoneVariants },
+                }).setOptions({ skipTenantFilter: true })
+              } catch (_) {}
             }
 
-            // 2. Check TenantPhoneContact (synced from Android app): if present -> IGNORE (saved contact)
-            const isPhoneContact = await TenantPhoneContact.findOne({
-              tenantId,
-              normalizedPhone: { $in: phoneVariants },
-            }).setOptions({ skipTenantFilter: true }).lean()
-
-            if (isPhoneContact) {
-              console.warn(
-                `[WhatsAppQR] Skipping message ${externalMessageId} for tenant ${tenantId}: number ${normalizedPeerPhone} matched saved TenantPhoneContact.`
-              )
-              return
-            }
-
-            // 3. Otherwise (unknown unsaved number) -> Create new Lead with verified tenantId + workspaceId
-            const cleanedPushName = typeof msg.pushName === "string" ? msg.pushName.trim() : ""
-            const fallbackSuffix = (last10Digits || peerDigits || "").slice(-4) || "Unknown"
-            const callerName =
-              cleanedPushName.length >= 2
-                ? cleanedPushName.slice(0, 100)
-                : `WhatsApp Lead (${fallbackSuffix})`
-
-            let routing = null
-            try {
-              const assignmentService = require("./assignmentService")
-              routing = await assignmentService.resolveLeadAssignment({ source: "WhatsApp" }, tenantId)
-            } catch (assignErr) {
-              console.warn(`[WhatsAppQR] Assignment lookup notice for tenant ${tenantId}:`, assignErr.message)
-            }
-
-            const interactionAt = timestamp || new Date()
-            lead = new Lead({
-              name: callerName,
-              phone: normalizedPeerPhone,
-              phoneNormalized: normalizedPeerPhone,
+            // 1. Check if an active (non-deleted) Lead already exists in this tenant/workspace
+            let lead = await Lead.findOne({
               tenantId,
               ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
-              ...(routing?.ownerId
-                ? {
-                    ownerId: routing.ownerId,
-                    assignedStaffId: routing.assignedStaffId,
-                    assignedTo: routing.assignedTo,
-                    teamId: routing.teamId || null,
-                    assignmentHistory: [
-                      {
-                        fromOwnerId: null,
-                        fromOwnerName: "Unassigned Pool",
-                        toOwnerId: routing.ownerId,
-                        toOwnerName: routing.assignedTo,
-                        teamId: routing.teamId || null,
-                        assignedBy: null,
-                        assignedByName: "System",
-                        assignedAt: interactionAt,
-                        reason: routing.reason || "WhatsApp QR auto-assignment",
-                      },
-                    ],
-                  }
-                : {}),
-              source: "WhatsApp",
-              status: "New",
-              lastContactedAt: interactionAt,
-              lastInteractionAt: interactionAt,
-              lastActivityAt: interactionAt,
-            })
-            await lead.save({ skipTenantFilter: true })
+              $or: [
+                { phoneNormalized: { $in: phoneVariants } },
+                { phone: { $in: phoneVariants } },
+              ],
+              deletedAt: null,
+            }).setOptions({ skipTenantFilter: true })
 
-            // Re-link any historical messages unlinked from deleted leads in this tenant/workspace
-            try {
-              await WhatsAppMessage.updateMany(
-                {
+            const interactionAt = timestamp || new Date()
+
+            if (lead) {
+              lead.lastContactedAt = interactionAt
+              lead.lastInteractionAt = interactionAt
+              lead.lastActivityAt = interactionAt
+              if (
+                isInbound &&
+                cleanedPushName.length >= 2 &&
+                !isPlaceholderLeadName(cleanedPushName) &&
+                isPlaceholderLeadName(lead.name)
+              ) {
+                lead.name = cleanedPushName.slice(0, 100)
+              }
+              if (targetWorkspaceId && !lead.workspaceId) {
+                lead.workspaceId = targetWorkspaceId
+              }
+              await lead.save({ skipTenantFilter: true })
+            } else {
+              // 1. Outbound-only messages check suppression; inbound customer messages NEVER get blocked
+              if (!isInbound) {
+                const isSuppressed = await WhatsAppSuppressedNumber.findOne({
                   tenantId,
-                  ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
-                  leadId: null,
                   normalizedPhone: { $in: phoneVariants },
-                },
-                {
-                  $set: {
-                    leadId: lead._id,
-                    normalizedPhone: normalizedPeerPhone,
-                    ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
-                  },
-                }
-              ).setOptions({ skipTenantFilter: true })
-            } catch (_) {}
-          }
+                }).setOptions({ skipTenantFilter: true }).lean()
 
-          // Upsert into WhatsAppMessage with tenantId, workspaceId, and externalMessageId idempotency
-          await WhatsAppMessage.findOneAndUpdate(
-            { tenantId, externalMessageId },
-            {
-              $setOnInsert: {
+                if (isSuppressed) {
+                  console.warn(
+                    `[WhatsAppQR] Skipping outbound message ${externalMessageId} for tenant ${tenantId}: number ${normalizedPeerPhone} is in WhatsAppSuppressedNumber.`
+                  )
+                  return
+                }
+              }
+
+              // 2. Check TenantPhoneContact (synced from Android app): if present -> IGNORE (saved contact)
+              const isPhoneContact = await TenantPhoneContact.findOne({
+                tenantId,
+                normalizedPhone: { $in: phoneVariants },
+              }).setOptions({ skipTenantFilter: true }).lean()
+
+              if (isPhoneContact) {
+                console.warn(
+                  `[WhatsAppQR] Skipping message ${externalMessageId} for tenant ${tenantId}: number ${normalizedPeerPhone} matched saved TenantPhoneContact.`
+                )
+                return
+              }
+
+              // 3. Otherwise (unknown or previously deleted unsaved number) -> Create new Lead
+              const fallbackSuffix = (last10Digits || peerDigits || "").slice(-4) || "Unknown"
+              const callerName =
+                isInbound && cleanedPushName.length >= 2 && !isPlaceholderLeadName(cleanedPushName)
+                  ? cleanedPushName.slice(0, 100)
+                  : `WhatsApp Lead (${fallbackSuffix})`
+
+              let routing = null
+              try {
+                const assignmentService = require("./assignmentService")
+                routing = await assignmentService.resolveLeadAssignment({ source: "WhatsApp" }, tenantId)
+              } catch (assignErr) {
+                console.warn(`[WhatsAppQR] Assignment lookup notice for tenant ${tenantId}:`, assignErr.message)
+              }
+
+              lead = new Lead({
+                name: callerName,
+                phone: normalizedPeerPhone,
+                phoneNormalized: normalizedPeerPhone,
                 tenantId,
                 ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
-                leadId: lead ? lead._id : null,
-                normalizedPhone: normalizedPeerPhone,
-                phoneNumberId: connectedPhone || "qr-sync",
-                externalMessageId,
-                direction,
-                senderPhone,
-                recipientPhone,
-                messageType,
-                body: messageBody,
-                status: direction === "outbound" ? "sent" : "received",
-                timestamp,
-                rawPayload: {
-                  key: msg.key,
-                  pushName: msg.pushName,
-                  messageTimestamp: msg.messageTimestamp,
-                },
-              },
-            },
-            { upsert: true, new: true }
-          ).setOptions({ skipTenantFilter: true })
+                ...(routing?.ownerId
+                  ? {
+                      ownerId: routing.ownerId,
+                      assignedStaffId: routing.assignedStaffId,
+                      assignedTo: routing.assignedTo,
+                      teamId: routing.teamId || null,
+                      assignmentHistory: [
+                        {
+                          fromOwnerId: null,
+                          fromOwnerName: "Unassigned Pool",
+                          toOwnerId: routing.ownerId,
+                          toOwnerName: routing.assignedTo,
+                          teamId: routing.teamId || null,
+                          assignedBy: null,
+                          assignedByName: "System",
+                          assignedAt: interactionAt,
+                          reason: routing.reason || "WhatsApp QR auto-assignment",
+                        },
+                      ],
+                    }
+                  : {}),
+                source: "WhatsApp",
+                status: "New",
+                lastContactedAt: interactionAt,
+                lastInteractionAt: interactionAt,
+                lastActivityAt: interactionAt,
+              })
+              await lead.save({ skipTenantFilter: true })
 
-          // Record Activity Timeline event for lead if lead exists
-          if (lead) {
-            try {
-              await activity.record({
-                tenantId,
-                workspaceId: targetWorkspaceId || lead.workspaceId || null,
-                leadId: lead._id,
-                type: direction === "inbound" ? "whatsapp.message_received" : "whatsapp.message_sent",
-                actor: {
-                  name: direction === "inbound" ? (msg.pushName || "WhatsApp Customer") : "WhatsApp Phone Sync",
-                  role: "system",
-                },
-                payload: {
+              // Re-link any historical messages unlinked from deleted leads in this tenant/workspace
+              try {
+                await WhatsAppMessage.updateMany(
+                  {
+                    tenantId,
+                    ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
+                    leadId: null,
+                    normalizedPhone: { $in: phoneVariants },
+                  },
+                  {
+                    $set: {
+                      leadId: lead._id,
+                      normalizedPhone: normalizedPeerPhone,
+                      ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
+                    },
+                  }
+                ).setOptions({ skipTenantFilter: true })
+              } catch (_) {}
+            }
+
+            // Upsert into WhatsAppMessage with tenantId, workspaceId, and externalMessageId idempotency
+            await WhatsAppMessage.findOneAndUpdate(
+              { tenantId, externalMessageId },
+              {
+                $setOnInsert: {
+                  tenantId,
+                  ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
+                  leadId: lead ? lead._id : null,
+                  normalizedPhone: normalizedPeerPhone,
+                  phoneNumberId: connectedPhone || "qr-sync",
                   externalMessageId,
                   direction,
-                  body: messageBody.length > 100 ? `${messageBody.slice(0, 97)}...` : messageBody,
+                  senderPhone,
+                  recipientPhone,
                   messageType,
-                  peerPhone: normalizedPeerPhone,
+                  body: messageBody,
+                  status: direction === "outbound" ? "sent" : "received",
                   timestamp,
-                  syncType: "baileys_qr",
+                  rawPayload: {
+                    key: msg.key,
+                    pushName: msg.pushName,
+                    messageTimestamp: msg.messageTimestamp,
+                  },
                 },
-              })
-            } catch (actErr) {
-              // Non-blocking activity recording
+              },
+              { upsert: true, new: true }
+            ).setOptions({ skipTenantFilter: true })
+
+            // Record Activity Timeline event for lead if lead exists
+            if (lead) {
+              try {
+                await activity.record({
+                  tenantId,
+                  workspaceId: targetWorkspaceId || lead.workspaceId || null,
+                  leadId: lead._id,
+                  type: isInbound ? "whatsapp.message_received" : "whatsapp.message_sent",
+                  actor: {
+                    name: isInbound ? (cleanedPushName || "WhatsApp Customer") : "WhatsApp Phone Sync",
+                    role: "system",
+                  },
+                  payload: {
+                    externalMessageId,
+                    direction,
+                    body: messageBody.length > 100 ? `${messageBody.slice(0, 97)}...` : messageBody,
+                    messageType,
+                    peerPhone: normalizedPeerPhone,
+                    timestamp,
+                    syncType: "baileys_qr",
+                  },
+                })
+              } catch (actErr) {
+                // Non-blocking activity recording
+              }
             }
           }
-        }
-      )
+        )
+      })
     } catch (msgErr) {
       console.warn(`[WhatsAppQR] Error processing message for tenant ${tenantId}:`, msgErr.message)
     }

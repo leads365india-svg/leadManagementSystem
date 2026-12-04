@@ -435,20 +435,34 @@ const reportMobileCall = async (req, res) => {
     // 1c. Independent Server-Side Validation:
     // Verify native CallLog metadata, direction, outcome, and duration threshold.
     // Client flag alone is never treated as sufficient authorization, and client cannot lower threshold.
+    const rawDirectionInput = call_direction ?? req.body?.callDirection ?? req.body?.direction ?? ""
+    const normalizedDirectionInput = String(rawDirectionInput).trim().toUpperCase()
+    const rawCallTypeInput = call_type ?? req.body?.callType
+    const resolvedCallTypeNum =
+      rawCallTypeInput !== undefined && rawCallTypeInput !== null && rawCallTypeInput !== "" && Number.isFinite(Number(rawCallTypeInput))
+        ? Number(rawCallTypeInput)
+        : null
+
     const isMissedOrRejected =
-      call_direction === "MISSED" ||
-      call_direction === "REJECTED" ||
-      call_direction === "missed" ||
-      call_direction === "rejected" ||
-      (typeof call_type === "number" && (call_type === 3 || call_type === 5 || call_type === 6)) || // Native CallLog.Calls.MISSED_TYPE=3, REJECTED_TYPE=5
+      normalizedDirectionInput === "MISSED" ||
+      normalizedDirectionInput === "REJECTED" ||
+      (resolvedCallTypeNum !== null && (resolvedCallTypeNum === 3 || resolvedCallTypeNum === 5 || resolvedCallTypeNum === 6)) || // Native CallLog.Calls.MISSED_TYPE=3, REJECTED_TYPE=5
       String(call_outcome || "").toLowerCase().includes("missed") ||
       String(call_outcome || "").toLowerCase().includes("reject") ||
       String(call_outcome || "").toLowerCase().includes("unanswered") ||
       String(call_outcome || "").toLowerCase().includes("busy") ||
       String(call_outcome || "").toLowerCase().includes("declined")
 
-    const isIncomingDirection = (call_direction === "INCOMING" || call_direction === "inbound") && !isMissedOrRejected
-    const isOutgoingDirection = call_direction === "OUTGOING" || call_direction === "outbound"
+    const isOutgoingDirection =
+      normalizedDirectionInput === "OUTGOING" ||
+      normalizedDirectionInput === "OUTBOUND" ||
+      resolvedCallTypeNum === 2
+    const isIncomingDirection =
+      !isMissedOrRejected &&
+      !isOutgoingDirection &&
+      (normalizedDirectionInput === "INCOMING" ||
+        normalizedDirectionInput === "INBOUND" ||
+        (normalizedDirectionInput === "" && resolvedCallTypeNum === 1))
     const isAnsweredCall = !isMissedOrRejected && typeof duration_seconds === "number" && duration_seconds >= configuredMinDuration
     const callerDigits = (normPhone || "").replace(/\D/g, "")
     const isValidCallerId = hasValidResolvedPhone &&
@@ -1000,10 +1014,11 @@ const reportMobileCall = async (req, res) => {
     // 2b. Fallback candidate match for existing call without clientCallId or matching signature
     const minTime = start_time_ms - 5000
     const maxTime = start_time_ms + 5000
-    const isIncoming = (call_direction === "INCOMING" || call_direction === "inbound")
-    const directionValues = isMissedOrRejected
-      ? ["MISSED", "REJECTED"]
-      : (isIncoming ? ["INCOMING", "inbound"] : ["OUTGOING", "outbound"])
+    const directionValues = isOutgoingDirection
+      ? ["OUTGOING", "outbound"]
+      : isMissedOrRejected
+        ? ["MISSED", "REJECTED"]
+        : (isIncomingDirection ? ["INCOMING", "inbound"] : ["OUTGOING", "outbound"])
 
     const candidateQuery = {
       tenantId: targetTenantId,
@@ -1091,9 +1106,11 @@ const reportMobileCall = async (req, res) => {
     }
 
     // 4. Create and Persist Call Record
-    const resolvedCallDirection = isMissedOrRejected
-      ? (call_direction === "REJECTED" || call_direction === "rejected" ? "REJECTED" : "MISSED")
-      : (call_direction || (isUnlinkedCall ? "INCOMING" : "OUTGOING"))
+    const resolvedCallDirection = isOutgoingDirection
+      ? "OUTGOING"
+      : isMissedOrRejected
+        ? (normalizedDirectionInput === "REJECTED" || resolvedCallTypeNum === 5 ? "REJECTED" : "MISSED")
+        : (isIncomingDirection || resolvedCallTypeNum === 1 ? "INCOMING" : "OUTGOING")
     const resolvedCallOutcome = (call_outcome && call_outcome !== "Connected")
       ? call_outcome
       : (isMissedOrRejected ? "Missed" : "Connected")

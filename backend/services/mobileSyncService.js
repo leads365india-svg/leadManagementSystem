@@ -186,7 +186,7 @@ async function reportMobileCall({ tenantId, agentId, deviceId, callData = {} }) 
   const rawNumber = (callData.phoneNumber || callData.phoneNumberNormalized || callData.number || callData.phone || "").trim()
 
   const {
-    direction = "outbound",
+    direction: rawDirectionInput,
     duration = 0,
     status = "completed",
     disposition = "Interested",
@@ -196,6 +196,21 @@ async function reportMobileCall({ tenantId, agentId, deviceId, callData = {} }) 
     clientCallId = null,
     recording = {},
   } = callData
+
+  const normalizedDirToken = String(
+    rawDirectionInput ?? callData.callDirection ?? callData.call_direction ?? ""
+  ).trim().toLowerCase()
+  const rawCallTypeToken = callData.call_type ?? callData.callType
+  const numericCallType =
+    rawCallTypeToken !== undefined && rawCallTypeToken !== null && rawCallTypeToken !== "" && Number.isFinite(Number(rawCallTypeToken))
+      ? Number(rawCallTypeToken)
+      : null
+  const direction =
+    normalizedDirToken === "outbound" || normalizedDirToken === "outgoing" || numericCallType === 2
+      ? "outbound"
+      : normalizedDirToken === "inbound" || normalizedDirToken === "incoming" || numericCallType === 1
+        ? "inbound"
+        : "outbound"
 
   const normalizedUploadStatus = String(
     callData.recording_upload_status ||
@@ -340,9 +355,10 @@ async function reportMobileCall({ tenantId, agentId, deviceId, callData = {} }) 
     await result.call.save()
   }
 
-  // 4. If auto lead capture requested and no lead was matched by logCall
+  // 4. If auto lead capture requested and no lead was matched by logCall (ONLY for genuine inbound calls)
   let autoCreatedLead = false
-  const shouldAutoCreate = Boolean(callData.autoCreateLead || (callData.leadId && String(callData.leadId).startsWith("lead_auto_")))
+  const isInboundAutoCandidate = direction === "inbound" && numericCallType !== 2
+  const shouldAutoCreate = isInboundAutoCandidate && Boolean(callData.autoCreateLead || (callData.leadId && String(callData.leadId).startsWith("lead_auto_")))
   if (shouldAutoCreate && !result.lead && result.call) {
     try {
       const leadService = require("./leadService")

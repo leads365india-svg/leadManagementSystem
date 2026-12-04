@@ -227,6 +227,12 @@ async function runTestSuite() {
       assert(waMsg, "Message for existing lead must be captured even if in contacts")
       assert.strictEqual(waMsg.body, "Can you send a demo link?")
       assert(waMsg.leadId, "Must remain linked to existing CRM Lead")
+
+      // Clean up Scenario 2 contact fixture so Scenario 4 tests an unsaved WhatsApp lead cleanly
+      await TenantPhoneContact.deleteMany({
+        tenantId: TENANT_A,
+        normalizedPhone: "+919876543210",
+      }).setOptions({ skipTenantFilter: true })
     })
 
     // -------------------------------------------------------------
@@ -274,9 +280,9 @@ async function runTestSuite() {
     })
 
     // -------------------------------------------------------------
-    // 6. Scenario 4: Deleting Lead -> Adds to WhatsAppSuppressedNumber, Preserves Messages with leadId: null
+    // 6. Scenario 4: Deleting Lead -> Preserves Messages & Re-creates Fresh Active Lead on Inbound Message
     // -------------------------------------------------------------
-    await test("Scenario 4: Deleting a Lead suppresses future auto-creation and preserves messages with leadId: null", async () => {
+    await test("Scenario 4: Deleting a Lead does NOT suppress number and inbound message creates fresh active Lead", async () => {
       // Find Rohan's lead
       const rohanLead = await Lead.findOne({
         tenantId: TENANT_A,
@@ -306,14 +312,14 @@ async function runTestSuite() {
       assert.strictEqual(resStatus, 200, "Lead deletion must return 200")
       assert.strictEqual(resJson.success, true)
 
-      // 1. Verify number is in WhatsAppSuppressedNumber
-      const suppressed = await WhatsAppSuppressedNumber.findOne({
+      // 1. Verify deleteLead does NOT insert into WhatsAppSuppressedNumber
+      const suppressedAfterDelete = await WhatsAppSuppressedNumber.findOne({
         tenantId: TENANT_A,
         normalizedPhone: "+919876543210",
       }).setOptions({ skipTenantFilter: true })
-      assert(suppressed, "Deleted phone number must be added to WhatsAppSuppressedNumber")
+      assert.strictEqual(suppressedAfterDelete, null, "Deleting a Lead must NOT suppress future WhatsApp leads")
 
-      // 2. Verify WhatsAppMessage records still exist but have leadId: null
+      // 2. Verify WhatsAppMessage records still exist with leadId: null
       const preservedMessages = await WhatsAppMessage.find({
         tenantId: TENANT_A,
         normalizedPhone: "+919876543210",
@@ -324,8 +330,16 @@ async function runTestSuite() {
         assert.strictEqual(m.leadId, null, "Preserved messages must have leadId unlinked to null")
       }
 
-      // 3. Subsequent WhatsApp message from Rohan does NOT recreate the Lead
+      // Seed a legacy stale suppression record to verify inbound message clears it too
+      await WhatsAppSuppressedNumber.create({
+        tenantId: TENANT_A,
+        normalizedPhone: "+919876543210",
+        reason: "lead_deleted",
+      })
+
+      // 3. Subsequent inbound WhatsApp message MUST create a fresh active Lead & clear stale suppression
       const mockSession = { tenantId: TENANT_A, phoneNumber: "+919999000001" }
+      const postDeleteTs = Math.floor(Date.now() / 1000) + 5
       const postDeleteMsg = {
         key: {
           remoteJid: "919876543210@s.whatsapp.net",
@@ -333,10 +347,17 @@ async function runTestSuite() {
           id: "WA_POST_DELETE_MSG_001",
         },
         message: { conversation: "Hello again, any update?" },
-        messageTimestamp: Math.floor(Date.now() / 1000),
+        pushName: "Rohan Returns",
+        messageTimestamp: postDeleteTs,
       }
 
       await handleMessagesUpsert(TENANT_A, [postDeleteMsg], mockSession)
+
+      const staleSuppressed = await WhatsAppSuppressedNumber.findOne({
+        tenantId: TENANT_A,
+        normalizedPhone: "+919876543210",
+      }).setOptions({ skipTenantFilter: true })
+      assert.strictEqual(staleSuppressed, null, "Stale suppression record must be removed on inbound message")
 
       const recreatedLead = await Lead.findOne({
         tenantId: TENANT_A,
@@ -344,13 +365,34 @@ async function runTestSuite() {
         deletedAt: null,
       }).setOptions({ skipTenantFilter: true })
 
-      assert.strictEqual(recreatedLead, null, "Suppressed number must NOT auto-recreate a deleted Lead")
+      assert(recreatedLead, "Inbound WhatsApp message from previously deleted number MUST create fresh active Lead")
+      assert.notStrictEqual(recreatedLead._id.toString(), rohanLead._id.toString())
+      assert.strictEqual(recreatedLead.name, "Rohan Returns")
+      assert.strictEqual(recreatedLead.lastInteractionAt.getTime(), postDeleteTs * 1000)
+      assert.strictEqual(recreatedLead.lastContactedAt.getTime(), postDeleteTs * 1000)
+      assert.strictEqual(recreatedLead.lastActivityAt.getTime(), postDeleteTs * 1000)
     })
 
     // -------------------------------------------------------------
-    // 7. Scenario 5: Manually Re-creating Lead -> Removes Suppression & Re-links Preserved Messages
+    // 7. Scenario 5: Manual Create Re-links Preserved Messages + Clears Legacy Suppression
     // -------------------------------------------------------------
-    await test("Scenario 5: Manually re-creating Lead removes suppression and re-links preserved WhatsApp history", async () => {
+    await test("Scenario 5: Manually re-creating Lead removes any stale suppression and re-links preserved WhatsApp history", async () => {
+      // Remove active recreated lead & delete/unlink history cleanly before manual create test
+      const currentRohan = await Lead.findOne({
+        tenantId: TENANT_A,
+        phoneNormalized: "+919876543210",
+        deletedAt: null,
+      }).setOptions({ skipTenantFilter: true })
+      if (currentRohan) {
+        await deleteLead(
+          {
+            params: { id: currentRohan._id.toString() },
+            user: { role: "account_admin", tenantId: TENANT_A, _id: new mongoose.Types.ObjectId() },
+          },
+          { status: () => ({ json: () => {} }) }
+        )
+      }
+
       const mockReq = {
         body: {
           name: "Rohan Sharma Recreated",
@@ -380,12 +422,12 @@ async function runTestSuite() {
       assert.strictEqual(resJson.success, true)
       const newLead = resJson.data
 
-      // 1. Verify suppression was removed from WhatsAppSuppressedNumber
+      // 1. Verify no suppression entry exists in WhatsAppSuppressedNumber
       const suppressed = await WhatsAppSuppressedNumber.findOne({
         tenantId: TENANT_A,
         normalizedPhone: "+919876543210",
       }).setOptions({ skipTenantFilter: true })
-      assert.strictEqual(suppressed, null, "Suppression must be removed upon manual lead recreation")
+      assert.strictEqual(suppressed, null, "Suppression must not exist upon manual lead recreation")
 
       // 2. Verify historical WhatsApp messages were re-linked to newLead._id
       const relinkedMessages = await WhatsAppMessage.find({
@@ -401,6 +443,131 @@ async function runTestSuite() {
           "Preserved message must be re-linked to the new lead ID"
         )
       }
+    })
+
+    // -------------------------------------------------------------
+    // 7b. Scenario 6: Business Auto-Greeting Name Leak Guard & Race Protection
+    // -------------------------------------------------------------
+    await test("Scenario 6: Outbound auto-greeting never leaks business pushName & inbound upgrades placeholder name", async () => {
+      const mockSession = { tenantId: TENANT_A, phoneNumber: "+919999000001" }
+
+      // A) Same batch where outbound auto-greeting ("Amazing it") appears BEFORE inbound customer ("Priya Verma")
+      const tsBatch = Math.floor(Date.now() / 1000) + 10
+      await handleMessagesUpsert(
+        TENANT_A,
+        [
+          {
+            key: { remoteJid: "919800011223@s.whatsapp.net", fromMe: true, id: "WA_AUTO_GREET_BATCH_1" },
+            message: { conversation: "Welcome to Amazing IT! How can we help?" },
+            pushName: "Amazing it",
+            messageTimestamp: tsBatch,
+          },
+          {
+            key: { remoteJid: "919800011223@s.whatsapp.net", fromMe: false, id: "WA_INBOUND_BATCH_1" },
+            message: { conversation: "Hi, need CRM demo" },
+            pushName: "Priya Verma",
+            messageTimestamp: tsBatch,
+          },
+        ],
+        mockSession
+      )
+
+      const priyaLead = await Lead.findOne({
+        tenantId: TENANT_A,
+        phoneNormalized: "+919800011223",
+        deletedAt: null,
+      }).setOptions({ skipTenantFilter: true })
+      assert(priyaLead, "Priya Lead must be created")
+      assert.strictEqual(priyaLead.name, "Priya Verma", "Must prioritize inbound customer name, never outbound profile name")
+
+      // B) Separate event: outbound auto-greeting arrives FIRST, then inbound customer message upgrades placeholder name
+      const ts1 = Math.floor(Date.now() / 1000) + 20
+      const ts2 = ts1 + 3
+      await handleMessagesUpsert(
+        TENANT_A,
+        [
+          {
+            key: { remoteJid: "919800022334@s.whatsapp.net", fromMe: true, id: "WA_AUTO_GREET_SOLO_1" },
+            message: { conversation: "Thanks for reaching out!" },
+            pushName: "Amazing it",
+            messageTimestamp: ts1,
+          },
+        ],
+        mockSession
+      )
+
+      const vikramPlaceholderLead = await Lead.findOne({
+        tenantId: TENANT_A,
+        phoneNormalized: "+919800022334",
+        deletedAt: null,
+      }).setOptions({ skipTenantFilter: true })
+      assert(vikramPlaceholderLead, "Lead must exist after outbound message")
+      assert.strictEqual(
+        vikramPlaceholderLead.name,
+        "WhatsApp Lead (2334)",
+        "Outbound message must use WhatsApp Lead fallback, never own business pushName"
+      )
+
+      await handleMessagesUpsert(
+        TENANT_A,
+        [
+          {
+            key: { remoteJid: "919800022334@s.whatsapp.net", fromMe: false, id: "WA_INBOUND_FOLLOW_1" },
+            message: { conversation: "Hello, Vikram here" },
+            pushName: "Vikram Rao",
+            messageTimestamp: ts2,
+          },
+        ],
+        mockSession
+      )
+
+      const vikramUpdatedLead = await Lead.findById(vikramPlaceholderLead._id).setOptions({ skipTenantFilter: true })
+      assert.strictEqual(vikramUpdatedLead.name, "Vikram Rao", "Inbound message must upgrade placeholder Lead name to customer pushName")
+      assert.strictEqual(vikramUpdatedLead.lastContactedAt.getTime(), ts2 * 1000)
+      assert.strictEqual(vikramUpdatedLead.lastInteractionAt.getTime(), ts2 * 1000)
+      assert.strictEqual(vikramUpdatedLead.lastActivityAt.getTime(), ts2 * 1000)
+
+      // C) Concurrent upserts for the same phone number are serialized (single Lead only)
+      const ts3 = ts2 + 5
+      await Promise.all([
+        handleMessagesUpsert(
+          TENANT_A,
+          [
+            {
+              key: { remoteJid: "919800033445@s.whatsapp.net", fromMe: true, id: "WA_RACE_OUT_1" },
+              message: { conversation: "Auto reply" },
+              pushName: "Amazing it",
+              messageTimestamp: ts3,
+            },
+          ],
+          mockSession
+        ),
+        handleMessagesUpsert(
+          TENANT_A,
+          [
+            {
+              key: { remoteJid: "919800033445@s.whatsapp.net", fromMe: false, id: "WA_RACE_IN_1" },
+              message: { conversation: "Need quote" },
+              pushName: "Neha Gupta",
+              messageTimestamp: ts3 + 1,
+            },
+          ],
+          mockSession
+        ),
+      ])
+
+      const nehaCount = await Lead.countDocuments({
+        tenantId: TENANT_A,
+        phoneNormalized: "+919800033445",
+        deletedAt: null,
+      }).setOptions({ skipTenantFilter: true })
+      assert.strictEqual(nehaCount, 1, "Per-phone lock must prevent duplicate Leads under concurrent upserts")
+      const nehaLead = await Lead.findOne({
+        tenantId: TENANT_A,
+        phoneNormalized: "+919800033445",
+        deletedAt: null,
+      }).setOptions({ skipTenantFilter: true })
+      assert.strictEqual(nehaLead.name, "Neha Gupta")
     })
 
     // -------------------------------------------------------------

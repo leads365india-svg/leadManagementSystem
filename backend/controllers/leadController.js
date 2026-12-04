@@ -1191,7 +1191,7 @@ const deleteLead = async (req, res) => {
       console.warn("Could not record mobile sync tombstone on lead deletion:", tombstoneErr.message)
     }
 
-    // Suppress phone number for WhatsApp QR Sync and preserve message history (unlink leadId)
+    // Preserve WhatsApp message history (unlink leadId) without suppressing future WhatsApp leads
     try {
       const rawLeadPhone = lead.phoneNormalized || lead.phone || ""
       if (rawLeadPhone && lead.tenantId) {
@@ -1204,21 +1204,13 @@ const deleteLead = async (req, res) => {
         const last10 = digits.length >= 10 ? digits.slice(-10) : digits
         const phoneVariants = Array.from(new Set([normalizedPhone, `+91${last10}`, last10, digits, rawLeadPhone])).filter(Boolean)
 
-        // 1. Upsert into WhatsAppSuppressedNumber so future messages do not auto-recreate the lead
-        await WhatsAppSuppressedNumber.findOneAndUpdate(
-          { tenantId: lead.tenantId, normalizedPhone },
-          {
-            $set: {
-              tenantId: lead.tenantId,
-              normalizedPhone,
-              suppressedAt: new Date(),
-              reason: "lead_deleted",
-            },
-          },
-          { upsert: true, new: true }
-        ).setOptions({ skipTenantFilter: true })
+        // Ensure no stale suppression remains for this deleted lead's phone number
+        await WhatsAppSuppressedNumber.deleteMany({
+          tenantId: lead.tenantId,
+          normalizedPhone: { $in: phoneVariants },
+        }).setOptions({ skipTenantFilter: true })
 
-        // 2. Unlink WhatsAppMessage rows from this lead without deleting history
+        // Unlink WhatsAppMessage rows from this lead without deleting history
         await WhatsAppMessage.updateMany(
           {
             tenantId: lead.tenantId,
@@ -1235,8 +1227,8 @@ const deleteLead = async (req, res) => {
           }
         ).setOptions({ skipTenantFilter: true })
       }
-    } catch (suppressErr) {
-      console.warn("Could not suppress deleted lead phone for WhatsApp QR:", suppressErr.message)
+    } catch (unlinkErr) {
+      console.warn("Could not unlink deleted lead WhatsApp messages:", unlinkErr.message)
     }
 
     await Lead.findOneAndDelete({ _id: lead._id })

@@ -132,7 +132,13 @@ class CallStateReceiver : BroadcastReceiver() {
                         }
 
                         // Insert into local CallLogDao
-                        val callDirection = if (callType == CallLog.Calls.OUTGOING_TYPE) "OUTGOING" else "INCOMING"
+                        val callDirection = when (callType) {
+                            CallLog.Calls.OUTGOING_TYPE -> "OUTGOING"
+                            CallLog.Calls.INCOMING_TYPE -> "INCOMING"
+                            CallLog.Calls.MISSED_TYPE -> "MISSED"
+                            CallLog.Calls.REJECTED_TYPE -> "REJECTED"
+                            else -> "OUTGOING"
+                        }
                         val localLogId = "call_${System.currentTimeMillis()}"
 
                         val callEntity = CallLogEntity(
