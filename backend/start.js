@@ -214,6 +214,7 @@ const corsOptionsDelegate = (req, callback) => {
     origin: corsOptions.origin,
     methods: corsOptions.methods,
     allowedHeaders,
+    exposedHeaders: ["Retry-After", "RateLimit-Limit", "RateLimit-Remaining", "RateLimit-Reset"],
     credentials: true,
     maxAge: 86400,
     optionsSuccessStatus: 204,
@@ -254,7 +255,7 @@ app.use(
 )
 
 // Rate limiting middleware
-const { dashboardLimiter, integrationLimiter } = require("./middleware/rateLimiters")
+const { dashboardLimiter, integrationLimiter, recordingUploadLimiter } = require("./middleware/rateLimiters")
 app.use("/api", dashboardLimiter)
 
 // Body and Cookie parsing middleware (hardened 2mb request-size limit with rawBody preservation)
@@ -344,7 +345,7 @@ const { authenticateRecordingUpload } = require("./middleware/recordingAuthMiddl
 // Strictly authenticated recording access — prevents unauthenticated streaming or cross-tenant exposure
 app.get("/uploads/recordings/:tenantId/:fileName", checkDbConnection, authenticate, streamRecordingByPath)
 app.get("/api/calls/:callId/recording", checkDbConnection, authenticate, streamCallRecording)
-app.put("/api/calls/:callId/recording", checkDbConnection, authenticateRecordingUpload, uploadMobileRecording)
+app.put("/api/calls/:callId/recording", checkDbConnection, recordingUploadLimiter, authenticateRecordingUpload, uploadMobileRecording)
 app.post("/api/auth/refresh", mobileRefreshToken)
 
 app.use("/api/calls", callRoutes)

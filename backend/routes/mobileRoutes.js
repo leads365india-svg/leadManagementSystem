@@ -27,11 +27,24 @@ const {
   checkAppVersion,
   mobileRateLimiter,
 } = require("../middleware/deviceAuthMiddleware")
+const {
+  mobileLimiter,
+  recordingUploadLimiter,
+} = require("../middleware/rateLimiters")
 
 const router = Router()
 
-// App version check across mobile endpoints
+// App version check & domain-specific rate limiting across mobile endpoints (never double-throttled by dashboardLimiter)
 router.use(checkAppVersion)
+router.use((req, res, next) => {
+  if (req.method === "PUT" && /\/calls\/[^/]+\/recording(?:\/|$)/.test(req.path)) {
+    return next()
+  }
+  return mobileLimiter(req, res, (err) => {
+    if (err) return next(err)
+    return mobileRateLimiter(req, res, next)
+  })
+})
 
 // Hybrid mobile auth middleware: routes device_access tokens to authenticateDevice (revocation + workspace checks)
 // and standard user tokens to authenticate.
@@ -136,7 +149,7 @@ router.post("/calls/:id/recording-ticket", authenticateAnyMobile, (req, res, nex
 // Phase 8: Call Recording Streaming Upload & Playback
 // ----------------------------------------------------
 router.post("/calls/:callId/recording-status", authenticateAnyMobile, updateMobileRecordingStatus)
-router.put("/calls/:callId/recording", authenticateRecordingUpload, uploadMobileRecording)
+router.put("/calls/:callId/recording", recordingUploadLimiter, authenticateRecordingUpload, uploadMobileRecording)
 router.get("/calls/:callId/recording", authenticateAnyMobile, streamCallRecording)
 
 // ----------------------------------------------------

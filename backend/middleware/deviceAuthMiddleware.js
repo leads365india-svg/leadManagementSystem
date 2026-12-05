@@ -233,15 +233,16 @@ const authenticateDevice = async (req, res, next) => {
 }
 
 /**
- * Mobile-specific in-memory rate limiter: 150 requests per minute per device/IP.
+ * Mobile-specific in-memory rate limiter: 300 requests per minute scoped by tenant:device/user (fallback IP).
  */
 const mobileRateMap = new Map()
+const { getAuthenticatedRateKey } = require("./rateLimiters")
 
 const mobileRateLimiter = (req, res, next) => {
-  const key = req.device?._id?.toString() || req.headers["x-device-id"] || req.ip || "unknown"
+  const key = getAuthenticatedRateKey(req, "mob_dev", { preferDevice: true })
   const now = Date.now()
   const windowMs = 60 * 1000
-  const maxRequests = 150
+  const maxRequests = Number(process.env.MOBILE_BURST_RATE_LIMIT_MAX || 300)
 
   let entry = mobileRateMap.get(key)
   if (!entry || now - entry.startTime > windowMs) {
@@ -252,11 +253,13 @@ const mobileRateLimiter = (req, res, next) => {
   }
 
   if (entry.count > maxRequests) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((entry.startTime + windowMs - now) / 1000))
+    res.setHeader("Retry-After", String(retryAfterSeconds))
     return res.status(429).json({
       success: false,
       code: "RATE_LIMITED",
       error: "Too many mobile requests. Please slow down.",
-      retryAfterSeconds: Math.ceil((entry.startTime + windowMs - now) / 1000),
+      retryAfterSeconds,
     })
   }
 

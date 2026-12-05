@@ -471,6 +471,9 @@ export default function Header() {
   const searchInputRef = useRef(null)
   const headerSearchInputRef = useRef(null)
   const lastAutoExpandedRef = useRef("")
+  const callbacksLastFetchedAtRef = useRef(0)
+  const callbacksInFlightRef = useRef(false)
+  const callbacksCooldownUntilRef = useRef(0)
 
   const {
     user: authUser,
@@ -490,21 +493,37 @@ export default function Header() {
   // Load and poll pending AI callbacks and reminders (standard tenant CRM routes only)
   const authUserId = user?.id
   const authUserRole = user?.role
+  const isCrmRouteVisible = Boolean(pathname && !isCrmSidebarHiddenPath(pathname))
   useEffect(() => {
     let isMounted = true
-    if (!pathname || isCrmSidebarHiddenPath(pathname)) {
+    if (!isCrmRouteVisible || !authUserId || authUserRole === "super_admin") {
       return
     }
 
-    const loadCallbacks = async () => {
+    const loadCallbacks = async (force = false) => {
+      if (!isMounted) return
+      if (typeof document !== "undefined" && document.hidden) return
+      const now = Date.now()
+      if (now < callbacksCooldownUntilRef.current) return
+      if (!force && now - callbacksLastFetchedAtRef.current < 30000) return
+      if (callbacksInFlightRef.current) return
+
+      callbacksInFlightRef.current = true
       try {
-        if (!authUserId) return
-        if (authUserRole === "super_admin") return
         const [statsRes, listRes] = await Promise.all([
           apiClient.getFollowUpStats().catch(() => null),
           apiClient.getFollowUps({ status: "pending", limit: 5, sortBy: "scheduledAt", sortOrder: "asc" }).catch(() => null),
         ])
         if (!isMounted) return
+        if (statsRes?.isRateLimit || listRes?.isRateLimit) {
+          const retrySec = Math.max(
+            30,
+            parseInt(statsRes?.retryAfter || listRes?.retryAfter || "60", 10) || 60
+          )
+          callbacksCooldownUntilRef.current = Date.now() + retrySec * 1000
+          return
+        }
+        callbacksLastFetchedAtRef.current = Date.now()
         if (statsRes?.success && statsRes.data) {
           setCallbackCounts({
             today: statsRes.data.today || 0,
@@ -515,16 +534,30 @@ export default function Header() {
         if (listRes?.success && listRes.data?.followUps) {
           setCallbacksList(listRes.data.followUps)
         }
-      } catch (_) {}
+      } catch (_) {
+      } finally {
+        callbacksInFlightRef.current = false
+      }
     }
 
-    loadCallbacks()
-    const timer = setInterval(loadCallbacks, 60000)
+    loadCallbacks(false)
+    const timer = setInterval(() => loadCallbacks(false), 60000)
+    const handleVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        loadCallbacks(false)
+      }
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibility)
+    }
     return () => {
       isMounted = false
       clearInterval(timer)
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibility)
+      }
     }
-  }, [authUserId, authUserRole, pathname])
+  }, [authUserId, authUserRole, isCrmRouteVisible])
 
   // Filter NAV_CATEGORIES dynamically based on user role and granular permissions
   const filteredNavCategories = useMemo(() => {

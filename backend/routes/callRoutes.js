@@ -16,31 +16,27 @@ const {
 } = require("../controllers/callController")
 const { authenticate, requireAccountAdmin } = require("../middleware/authMiddleware")
 const { authenticateRecordingUpload } = require("../middleware/recordingAuthMiddleware")
+const {
+  recordingUploadLimiter,
+  getAuthenticatedRateKey,
+  createRateLimitHandler,
+} = require("../middleware/rateLimiters")
 
 const router = express.Router()
 
-// Dedicated limiter for call logging
+// Dedicated limiter for call logging (scoped by tenantId:deviceId/userId)
+const CALL_LOG_WINDOW_MS = 60 * 1000
 const callLogLimiter = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  max: 120, // 120 call logs per minute
-  message: {
-    success: false,
-    error: "Too many call logging requests. Please try again shortly.",
-  },
+  windowMs: CALL_LOG_WINDOW_MS, // 1 minute
+  max: Number(process.env.CALL_LOG_RATE_LIMIT_MAX || 300),
+  keyGenerator: (req) => getAuthenticatedRateKey(req, "call_log", { preferDevice: true }),
   standardHeaders: true,
   legacyHeaders: false,
-})
-
-// Dedicated rate limiter for audio recording streaming uploads
-const recordingUploadLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 60, // 60 uploads per minute per IP
-  message: {
-    success: false,
-    error: "Too many recording upload attempts. Please try again shortly.",
-  },
-  standardHeaders: true,
-  legacyHeaders: false,
+  handler: createRateLimitHandler(
+    "Too many call logging requests. Please try again shortly.",
+    CALL_LOG_WINDOW_MS,
+    "CALL_LOG_RATE_LIMITED"
+  ),
 })
 
 const {

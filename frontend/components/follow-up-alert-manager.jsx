@@ -59,6 +59,9 @@ export default function FollowUpAlertManager() {
   const [browserPermission, setBrowserPermission] = useState("default")
   const [mounted, setMounted] = useState(false)
   const pollingTimerRef = useRef(null)
+  const isEvaluatingRef = useRef(false)
+  const rateLimitCooldownUntilRef = useRef(0)
+  const lastEvaluatedAtRef = useRef(0)
 
   useEffect(() => {
     setMounted(true)
@@ -119,6 +122,11 @@ export default function FollowUpAlertManager() {
   // Core evaluation of pending follow-ups
   const evaluateFollowUps = useCallback(async () => {
     if (!user) return
+    if (typeof document !== "undefined" && document.hidden) return
+    const nowMs = Date.now()
+    if (nowMs < rateLimitCooldownUntilRef.current) return
+    if (nowMs - lastEvaluatedAtRef.current < 30000) return
+    if (isEvaluatingRef.current) return
     // Super admin without tenant context cannot query tenant follow-ups
     if (
       user.role === "super_admin" &&
@@ -129,6 +137,7 @@ export default function FollowUpAlertManager() {
       return
     }
 
+    isEvaluatingRef.current = true
     try {
       const res = await apiClient.getFollowUps({
         status: "pending",
@@ -137,7 +146,14 @@ export default function FollowUpAlertManager() {
         sortOrder: "asc",
       })
 
-      if (!res.success || !res.data?.followUps) return
+      if (res?.isRateLimit || res?.status === 429) {
+        const retrySec = Math.max(30, parseInt(res.retryAfter || "60", 10) || 60)
+        rateLimitCooldownUntilRef.current = Date.now() + retrySec * 1000
+        return
+      }
+
+      lastEvaluatedAtRef.current = Date.now()
+      if (!res?.success || !res.data?.followUps) return
 
       const tasks = res.data.followUps
       const now = Date.now()
@@ -230,17 +246,30 @@ export default function FollowUpAlertManager() {
       }
     } catch (_) {
       // Non-fatal evaluation failure
+    } finally {
+      isEvaluatingRef.current = false
     }
   }, [user, triggerBrowserNotification])
 
-  // Periodic polling every 30 seconds
+  // Periodic polling every 60 seconds (pauses automatically when tab is hidden)
   useEffect(() => {
     evaluateFollowUps()
-    pollingTimerRef.current = setInterval(evaluateFollowUps, 30000)
+    pollingTimerRef.current = setInterval(evaluateFollowUps, 60000)
+    const handleVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        evaluateFollowUps()
+      }
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibility)
+    }
 
     return () => {
       if (pollingTimerRef.current) {
         clearInterval(pollingTimerRef.current)
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibility)
       }
     }
   }, [evaluateFollowUps])
