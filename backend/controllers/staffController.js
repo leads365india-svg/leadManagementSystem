@@ -8,6 +8,21 @@ const Lead = require("../models/Lead")
 const assignmentService = require("../services/assignmentService")
 const audit = require("../services/auditService")
 const { getEffectiveTenant, runWithTenantContext } = require("../middleware/tenantContext")
+const { assertTenantSeatQuota, isAdminRole } = require("../services/trialEntitlementService")
+
+const sendSeatLimitError = (res, limitErr) => {
+  return res.status(limitErr.statusCode || limitErr.status || 403).json({
+    success: false,
+    code: limitErr.code || "STAFF_SEAT_LIMIT_REACHED",
+    error: limitErr.message,
+    message: limitErr.message,
+    ...(limitErr.maxAdmins !== undefined ? { maxAdmins: limitErr.maxAdmins } : {}),
+    ...(limitErr.activeAdmins !== undefined ? { activeAdmins: limitErr.activeAdmins } : {}),
+    ...(limitErr.maxStaff !== undefined ? { maxStaff: limitErr.maxStaff } : {}),
+    ...(limitErr.activeStaff !== undefined ? { activeStaff: limitErr.activeStaff } : {}),
+    details: limitErr.details || undefined,
+  })
+}
 
 /**
  * Staff Controller
@@ -247,19 +262,16 @@ const createStaff = async (req, res) => {
 
     const cleanEmail = email.toLowerCase().trim()
 
-    // 1. Check seat limit for tenant
+    // 1. Check separate Admin & Staff seat quotas for tenant
     if (targetTenantId) {
-      const existingCount = await User.countDocuments({
-        tenantId: targetTenantId,
-        role: { $ne: "super_admin" },
-      })
-      const account = await Account.findOne({ accountId: targetTenantId }).lean()
-      const seatLimit = account?.maxUsers || 50
-      if (existingCount >= seatLimit) {
-        return res.status(403).json({
-          success: false,
-          error: `Seat limit reached for this account (${seatLimit} users). Please contact support to increase your seat tier.`,
+      try {
+        await assertTenantSeatQuota({
+          tenantId: targetTenantId,
+          targetRole: requestedRole,
+          targetRoleId: roleIdToAssign,
         })
+      } catch (limitErr) {
+        return sendSeatLimitError(res, limitErr)
       }
     }
 
@@ -480,15 +492,11 @@ const updateStaff = async (req, res) => {
       return res.status(404).json({ success: false, error: "Staff member not found" })
     }
 
-    const { name, phone, role, teamId, managerId, maxOpenLeads } = req.body
+    const { name, phone, role, teamId, managerId, maxOpenLeads, isActive, status } = req.body
 
-    if (name && typeof name === "string") {
-      staff.name = name.trim()
-    }
-    if (phone !== undefined) {
-      staff.phone = typeof phone === "string" ? phone.trim() : ""
-      staff.contactNumber = staff.phone
-    }
+    const wasInactive = staff.isActive === false || staff.status === "suspended"
+    const requestedReactivate = wasInactive && (isActive === true || status === "active")
+
     const targetTenant = staff.tenantId || tenantId
     const tenantRoles = targetTenant ? await Role.ensureTenantRoles(targetTenant) : []
     const allowedRoleSlugs = new Set([
@@ -498,6 +506,8 @@ const updateStaff = async (req, res) => {
 
     const previousRole = staff.role
     const requestedRole = typeof role === "string" && role.trim() ? role.trim().toLowerCase() : ""
+    let matchedTargetRoleDoc = null
+
     if (role !== undefined && role !== null && requestedRole) {
       if (!allowedRoleSlugs.has(requestedRole)) {
         return res.status(400).json({
@@ -505,13 +515,53 @@ const updateStaff = async (req, res) => {
           error: `Invalid role '${requestedRole}'. Allowed roles: ${Array.from(allowedRoleSlugs).join(", ")}`,
         })
       }
-      if (requestedRole !== staff.role) {
-        staff.role = requestedRole
-        const matchedRole = tenantRoles.find((r) => r.slug === requestedRole)
-        staff.roleId = matchedRole ? matchedRole._id : null
-        // Invalidate active session tokens on role change
-        staff.tokenVersion = (staff.tokenVersion || 1) + 1
+      matchedTargetRoleDoc = tenantRoles.find((r) => r.slug === requestedRole) || null
+    }
+
+    const previousRoleDoc =
+      (staff.roleId && tenantRoles.find((r) => r._id && r._id.toString() === staff.roleId.toString())) ||
+      tenantRoles.find((r) => r.slug === previousRole) ||
+      null
+
+    const effectiveTargetRole = requestedRole || previousRole
+    const effectiveTargetRoleDoc = requestedRole ? matchedTargetRoleDoc : previousRoleDoc
+    const wasAdminBucket = isAdminRole(previousRole, previousRoleDoc)
+    const targetAdminBucket = isAdminRole(effectiveTargetRole, effectiveTargetRoleDoc)
+    const isBucketTransition = Boolean(
+      !wasInactive && requestedRole && requestedRole !== previousRole && wasAdminBucket !== targetAdminBucket,
+    )
+
+    if ((requestedReactivate || isBucketTransition) && targetTenant) {
+      try {
+        await assertTenantSeatQuota({
+          tenantId: targetTenant,
+          targetRole: effectiveTargetRole,
+          targetRoleId: effectiveTargetRoleDoc?._id || staff.roleId || null,
+          excludeUserId: staff._id,
+        })
+      } catch (limitErr) {
+        return sendSeatLimitError(res, limitErr)
       }
+    }
+
+    if (requestedReactivate) {
+      staff.isActive = true
+      staff.status = "active"
+    }
+
+    if (name && typeof name === "string") {
+      staff.name = name.trim()
+    }
+    if (phone !== undefined) {
+      staff.phone = typeof phone === "string" ? phone.trim() : ""
+      staff.contactNumber = staff.phone
+    }
+
+    if (role !== undefined && role !== null && requestedRole && requestedRole !== staff.role) {
+      staff.role = requestedRole
+      staff.roleId = matchedTargetRoleDoc ? matchedTargetRoleDoc._id : null
+      // Invalidate active session tokens on role change
+      staff.tokenVersion = (staff.tokenVersion || 1) + 1
     }
     if (maxOpenLeads !== undefined) {
       staff.maxOpenLeads = Math.max(0, Number(maxOpenLeads) || 0)
@@ -616,6 +666,19 @@ const toggleStaffStatus = async (req, res) => {
 
     const currentActive = staff.isActive !== false && staff.status !== "suspended"
     const nextActive = !currentActive
+
+    if (nextActive && staff.tenantId) {
+      try {
+        await assertTenantSeatQuota({
+          tenantId: staff.tenantId,
+          targetRole: staff.role,
+          targetRoleId: staff.roleId || null,
+          excludeUserId: staff._id,
+        })
+      } catch (limitErr) {
+        return sendSeatLimitError(res, limitErr)
+      }
+    }
 
     staff.isActive = nextActive
     staff.status = nextActive ? "active" : "suspended"

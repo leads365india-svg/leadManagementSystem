@@ -8,6 +8,7 @@ const recordingStorage = require("./recordingStorage")
 const audioConverter = require("./audioConverter")
 const mediaStorage = require("./mediaStorage.service")
 const { sanitizeErrorMessage, resolveGeminiModel, makeHttpsRequest } = require("./aiProvider.service")
+const { isTenantFeatureEnabled } = require("./trialEntitlementService")
 
 /**
  * AI Speech-to-Text (STT) Service - Phase 3: AI Call Intelligence
@@ -703,6 +704,18 @@ async function processSpeechToText({
 }) {
   if (!call) {
     throw new Error("Call record is required for speech-to-text processing.")
+  }
+
+  if (call.tenantId) {
+    const aiAllowed = await isTenantFeatureEnabled(call.tenantId, "aiCallSummary")
+    if (!aiAllowed) {
+      const err = new Error("AI Call Summary is not included in your current plan. Upgrade to Professional or Custom.")
+      err.status = 403
+      err.statusCode = 403
+      err.code = "FEATURE_LOCKED_PLAN"
+      err.feature = "aiCallSummary"
+      throw err
+    }
   }
 
   const effectiveKey = apiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_AI_API_KEY

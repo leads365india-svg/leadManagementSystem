@@ -4,6 +4,10 @@ const User = require("../models/User")
 const Account = require("../models/Account")
 const { getJwtSecret } = require("./authMiddleware")
 const { tenantContextMiddleware } = require("./tenantContext")
+const {
+  evaluateAccountEntitlements,
+  resolveSubscriptionPlanForAccount,
+} = require("../services/trialEntitlementService")
 
 /**
  * Leads-365 CRM - Mobile Device Authentication & Versioning Middleware (Phase 15)
@@ -160,12 +164,30 @@ const authenticateDevice = async (req, res, next) => {
 
     if (user.tenantId && user.role !== "super_admin") {
       const account = await Account.findOne({ accountId: user.tenantId }).lean()
-      if (account && account.status === "suspended") {
-        return res.status(403).json({
-          success: false,
-          code: "ACCOUNT_SUSPENDED",
-          error: "Your CRM account is suspended. Contact administrator.",
-        })
+      if (account) {
+        req.tenantAccount = account
+        const planDoc = await resolveSubscriptionPlanForAccount(account)
+        const entitlements = evaluateAccountEntitlements(account, planDoc)
+        req.accountEntitlements = entitlements
+
+        if (account.status === "suspended" || entitlements.isSuspended) {
+          return res.status(403).json({
+            success: false,
+            code: "ACCOUNT_SUSPENDED",
+            error: "Your CRM account is suspended. Contact administrator.",
+          })
+        }
+
+        if (entitlements.isTrialExpired) {
+          return res.status(402).json({
+            success: false,
+            code: "TRIAL_EXPIRED",
+            error: "Your 15-day free trial has expired. Please upgrade or contact your administrator to activate your account.",
+            message: "Your 15-day free trial has expired. Please upgrade or contact your administrator to activate your account.",
+            trialEndsAt: entitlements.trialEndsAt,
+            planType: entitlements.planType,
+          })
+        }
       }
     }
 

@@ -15,6 +15,7 @@ const { invalidateCustomDomainCache, sanitizeHostname } = require("../utils/cust
 const crypto = require("crypto")
 const dns = require("dns").promises
 const audit = require("../services/auditService")
+const { getAccountEntitlementsByTenantId } = require("../services/trialEntitlementService")
 
 // Helper to normalize and generate URL slug
 const slugify = (text) => {
@@ -221,6 +222,25 @@ const createWorkspace = async (req, res) => {
         error: "Forbidden: Only Organization Administrators can create workspaces.",
         code: "PERMISSION_DENIED",
       })
+    }
+
+    if (req.user?.role !== "super_admin") {
+      let entitlements = req.accountEntitlements
+      if (!entitlements || !entitlements.features) {
+        const loaded = await getAccountEntitlementsByTenantId(tenantId)
+        entitlements = loaded.account ? loaded.entitlements : null
+      }
+      if (entitlements && entitlements.features && !entitlements.features.subProjects) {
+        const lockMessage = "Multiple workspaces / sub-projects are available on Professional and Custom plans."
+        return res.status(403).json({
+          success: false,
+          code: "FEATURE_LOCKED_PLAN",
+          feature: "subProjects",
+          planSlug: entitlements.planSlug || null,
+          error: lockMessage,
+          message: lockMessage,
+        })
+      }
     }
 
     const { name, slug, description, branding, isDefault, settings } = req.body
@@ -778,6 +798,25 @@ const toggleWorkspaceMode = async (req, res) => {
     const { enabled } = req.body
     if (typeof enabled !== "boolean") {
       return res.status(400).json({ success: false, error: "Boolean 'enabled' flag is required" })
+    }
+
+    if (enabled && req.user?.role !== "super_admin") {
+      let entitlements = req.accountEntitlements
+      if (!entitlements || !entitlements.features) {
+        const loaded = await getAccountEntitlementsByTenantId(tenantId)
+        entitlements = loaded.account ? loaded.entitlements : null
+      }
+      if (entitlements && entitlements.features && !entitlements.features.subProjects) {
+        const lockMessage = "Multiple workspaces / sub-projects are available on Professional and Custom plans."
+        return res.status(403).json({
+          success: false,
+          code: "FEATURE_LOCKED_PLAN",
+          feature: "subProjects",
+          planSlug: entitlements.planSlug || null,
+          error: lockMessage,
+          message: lockMessage,
+        })
+      }
     }
 
     const account = await Account.findOne({ accountId: tenantId })

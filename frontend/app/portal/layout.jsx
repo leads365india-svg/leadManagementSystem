@@ -1,14 +1,17 @@
 "use client"
 
-import React, { useEffect } from "react"
+import React, { useEffect, useRef } from "react"
 import { usePathname, useRouter } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
 import { buildPortalLoginRedirectUrl } from "@/lib/domain"
+import TrialExpiredWall from "@/components/trial-expired-wall"
 
 export default function PortalLayout({ children }) {
   const pathname = usePathname()
   const router = useRouter()
-  const { user, status, loading, workspaces, reloadWorkspaces } = useAuth()
+  const { user, accountEntitlements, status, loading, workspaces, reloadWorkspaces } = useAuth()
+  const workspacesCountRef = useRef(0)
+  workspacesCountRef.current = workspaces?.length || 0
 
   const isLoginPage = pathname === "/portal/login"
 
@@ -21,7 +24,7 @@ export default function PortalLayout({ children }) {
     }
 
     if (status === "authenticated" && user && user.role !== "super_admin") {
-      if (!workspaces || workspaces.length === 0) {
+      if (!accountEntitlements?.isTrialExpired && workspacesCountRef.current === 0) {
         reloadWorkspaces(user)
       }
     }
@@ -48,7 +51,7 @@ export default function PortalLayout({ children }) {
         return
       }
     }
-  }, [isLoginPage, status, user, router])
+  }, [isLoginPage, status, user, accountEntitlements?.isTrialExpired, reloadWorkspaces, router])
 
   if (isLoginPage) {
     return <div className="min-h-screen bg-slate-50 text-slate-900">{children}</div>
@@ -78,6 +81,10 @@ export default function PortalLayout({ children }) {
         <div className="w-8 h-8 border-3 border-indigo-600 border-t-transparent rounded-full animate-spin" />
       </div>
     )
+  }
+
+  if (status === "authenticated" && user?.role !== "super_admin" && accountEntitlements?.isTrialExpired) {
+    return <TrialExpiredWall />
   }
 
   return (

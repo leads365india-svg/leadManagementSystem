@@ -7,6 +7,7 @@ import { toast } from "react-hot-toast"
 import { apiClient, API_BASE_URL } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
 import { ScrollableTabs } from "@/components/ui/scrollable-tabs"
+import TrialUpgradeModal from "@/components/trial-upgrade-modal"
 import {
   Sparkles,
   PhoneCall,
@@ -46,6 +47,7 @@ import {
   ChevronDown,
   Calendar,
   Trash2,
+  Lock,
 } from "lucide-react"
 
 // Formatting helper for duration seconds
@@ -73,9 +75,17 @@ function formatMinutes(seconds) {
 }
 
 export default function AICallIntelligenceClient() {
-  const { user } = useAuth()
+  const { user, accountEntitlements } = useAuth()
   const searchParams = useSearchParams()
   const urlCallId = searchParams.get("callId")
+  const [trialUpgradeOpen, setTrialUpgradeOpen] = useState(false)
+  const isAiLockedForTrial = Boolean(
+    user?.role !== "super_admin" && accountEntitlements?.features?.aiCallSummary === false
+  )
+  const currentPlanLabel =
+    accountEntitlements?.planName ||
+    (accountEntitlements?.isTrial ? "15-Day Free Trial" : "Standard Plan")
+  const isCallRecordingIncluded = accountEntitlements?.features?.callRecording !== false
 
   const isAdmin = Boolean(
     user?.role === "admin" ||
@@ -313,6 +323,10 @@ export default function AICallIntelligenceClient() {
 
   // Reprocess Call
   const handleReprocess = async (callId) => {
+    if (isAiLockedForTrial) {
+      setTrialUpgradeOpen(true)
+      return
+    }
     if (!isAdmin) {
       toast.error("Administrator authorization required to reprocess call intelligence.")
       return
@@ -352,6 +366,9 @@ export default function AICallIntelligenceClient() {
       }
     } catch (err) {
       toast.error(err.message || "Failed to trigger reprocess")
+      if (err?.code === "FEATURE_LOCKED_PLAN") {
+        setTrialUpgradeOpen(true)
+      }
     } finally {
       setReprocessing(false)
     }
@@ -440,6 +457,10 @@ export default function AICallIntelligenceClient() {
 
   // Trigger initial analysis
   const handleTriggerAnalysis = async (callId) => {
+    if (isAiLockedForTrial) {
+      setTrialUpgradeOpen(true)
+      return
+    }
     if (!callId) return
     try {
       setReprocessing(true)
@@ -475,6 +496,9 @@ export default function AICallIntelligenceClient() {
       }
     } catch (err) {
       toast.error(err.message || "Failed to trigger analysis")
+      if (err?.code === "FEATURE_LOCKED_PLAN") {
+        setTrialUpgradeOpen(true)
+      }
     } finally {
       setReprocessing(false)
     }
@@ -700,6 +724,34 @@ export default function AICallIntelligenceClient() {
       </div>
 
       <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-6 mt-4 sm:mt-6 space-y-6">
+        {isAiLockedForTrial && (
+          <div className="p-4 rounded-2xl bg-indigo-50/90 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-indigo-600 text-white shrink-0">
+                <Lock className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-sm font-bold text-indigo-950">
+                  AI Call Summary is not included in your {currentPlanLabel} — Upgrade to the Professional Plan
+                </p>
+                <p className="text-xs text-indigo-800 mt-0.5">
+                  {isCallRecordingIncluded
+                    ? "Call recording audio playback remains active in Call Reports and inside call details. Upgrade to Professional for AI transcription and summaries."
+                    : "Your current plan does not include Call Recording or AI Call Intelligence. Upgrade to the Professional Plan to unlock full AI summaries."}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTrialUpgradeOpen(true)}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors shrink-0 cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Upgrade to Professional</span>
+            </button>
+          </div>
+        )}
+
         {/* 2. Top Metric KPI Cards */}
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
           {/* Card 1: Eligible Recorded Calls */}
@@ -1137,7 +1189,21 @@ export default function AICallIntelligenceClient() {
                         {/* Action Buttons */}
                         <td className="px-2.5 xl:px-3 py-3.5 whitespace-nowrap text-right">
                           <div className="flex items-center justify-end gap-1">
-                            {hasAnalysis && call.intelligenceStatus !== "PROCESSING" ? (
+                            {isAiLockedForTrial ? (
+                              call.hasRecording ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenReport(call._id)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200 border border-slate-200 transition cursor-pointer"
+                                  title="Play Call Recording (AI Call Summary requires Professional Plan)"
+                                >
+                                  <Lock className="w-3 h-3 text-slate-500 shrink-0" />
+                                  <span>Audio Only</span>
+                                </button>
+                              ) : (
+                                <span className="text-slate-400 text-[11px]">No Recording</span>
+                              )
+                            ) : hasAnalysis && call.intelligenceStatus !== "PROCESSING" ? (
                               <button
                                 type="button"
                                 onClick={() => handleOpenReport(call._id)}
@@ -1177,7 +1243,7 @@ export default function AICallIntelligenceClient() {
                               <span className="text-slate-400 text-[11px]">No Recording</span>
                             )}
 
-                            {isAdmin && (
+                            {!isAiLockedForTrial && isAdmin && (
                               <button
                                 type="button"
                                 onClick={() => handleReprocess(call._id)}
@@ -1279,7 +1345,7 @@ export default function AICallIntelligenceClient() {
                   </button>
                 )}
 
-                {isAdmin && selectedCallId && (
+                {!isAiLockedForTrial && isAdmin && selectedCallId && (
                   <button
                     type="button"
                     disabled={reprocessing}
@@ -1415,7 +1481,30 @@ export default function AICallIntelligenceClient() {
 
             {/* Drawer Body Content */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 sm:space-y-6">
-              {loadingDetail ? (
+              {isAiLockedForTrial ? (
+                <div className="py-12 px-6 text-center rounded-2xl border border-indigo-200 bg-indigo-50/70 space-y-4">
+                  <div className="w-12 h-12 mx-auto rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-sm">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-1.5 max-w-md mx-auto">
+                    <h3 className="text-sm font-bold text-slate-900">
+                      AI Call Summary Requires Professional Plan
+                    </h3>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      AI Call Summary is not included in the 15-Day Free Trial or Standard plans — Upgrade to the Professional Plan for AI transcription, sentiment analysis, and executive summaries.
+                      {isCallRecordingIncluded ? " Call recording audio playback above remains available." : ""}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTrialUpgradeOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 shadow-sm transition cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Upgrade to Professional</span>
+                  </button>
+                </div>
+              ) : loadingDetail ? (
                 <div className="py-20 text-center text-slate-400 space-y-2">
                   <RefreshCw className="w-8 h-8 animate-spin mx-auto text-indigo-600" />
                   <p className="text-xs font-medium">Loading comprehensive intelligence...</p>
@@ -1956,6 +2045,15 @@ export default function AICallIntelligenceClient() {
           </div>
         </div>
       )}
+
+      <TrialUpgradeModal
+        open={trialUpgradeOpen}
+        onClose={() => setTrialUpgradeOpen(false)}
+        title="Unlock AI Call Summary"
+        subtitle="AI Call Transcription, Topic Tracking, and Executive Summaries are included in the Professional Plan."
+        reason="Unlock AI Call Summary"
+        targetPlan="Professional Plan"
+      />
     </div>
   )
 }

@@ -7,6 +7,7 @@ const { checkDirectObjectAccess } = require("../utils/rbacScope")
 const audit = require("../services/auditService")
 const { getEffectiveTenant } = require("../middleware/tenantContext")
 const { enrichCallsWithRecordingStatus } = require("../utils/recordingStatusResolver")
+const { isTenantFeatureEnabled } = require("../services/trialEntitlementService")
 
 /**
  * Leads-365 CRM - Call & Device Controller (Phase 14)
@@ -401,6 +402,20 @@ const uploadCallRecording = async (req, res) => {
     const filename = req.headers["x-filename"] || null
     const contentLength = parseInt(req.headers["content-length"], 10) || 0
     const retentionDays = parseInt(process.env.RECORDING_RETENTION_DAYS, 10) || 30
+
+    if (user?.role !== "super_admin" && tenantId) {
+      const allowed = await isTenantFeatureEnabled(tenantId, "callRecording")
+      if (!allowed) {
+        const message = "Android APK Call Recording is not included in the Standard plan. Upgrade to Professional."
+        return res.status(403).json({
+          success: false,
+          code: "FEATURE_LOCKED_PLAN",
+          feature: "callRecording",
+          error: message,
+          message,
+        })
+      }
+    }
 
     const result = await recordingStorage.streamUpload({
       callId,

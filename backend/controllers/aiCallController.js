@@ -9,6 +9,7 @@ const { enqueueCallIntelligenceJob, processCallIntelligenceJob } = require("../s
 const { getTenantUsageStats } = require("../services/aiUsageService")
 const { getEffectiveTenant, applyWorkspaceScope } = require("../middleware/tenantContext")
 const audit = require("../services/auditService")
+const { isTenantFeatureEnabled } = require("../services/trialEntitlementService")
 
 /**
  * Helper to verify RBAC authority for AI report deletions
@@ -55,6 +56,17 @@ async function triggerCallAnalysis(req, res) {
     const tenantId = getTenantId(req)
     if (!tenantId) {
       return res.status(401).json({ success: false, message: "Tenant context missing" })
+    }
+
+    const aiEnabled = await isTenantFeatureEnabled(tenantId, "aiCallSummary")
+    if (!aiEnabled) {
+      return res.status(403).json({
+        success: false,
+        code: "FEATURE_LOCKED_PLAN",
+        feature: "aiCallSummary",
+        error: "AI Call Summary is not included in your current plan. Upgrade to Professional or Custom to unlock AI call transcription and analysis.",
+        message: "AI Call Summary is not included in your current plan. Upgrade to Professional or Custom to unlock AI call transcription and analysis.",
+      })
     }
 
     const { callId } = req.params
@@ -369,6 +381,17 @@ async function reprocessCall(req, res) {
     const tenantId = getTenantId(req)
     if (!tenantId) {
       return res.status(401).json({ success: false, message: "Tenant context missing" })
+    }
+
+    const aiEnabled = await isTenantFeatureEnabled(tenantId, "aiCallSummary")
+    if (!aiEnabled) {
+      return res.status(403).json({
+        success: false,
+        code: "FEATURE_LOCKED_PLAN",
+        feature: "aiCallSummary",
+        error: "AI Call Summary is not included in your current plan. Upgrade to Professional or Custom to unlock AI call transcription and analysis.",
+        message: "AI Call Summary is not included in your current plan. Upgrade to Professional or Custom to unlock AI call transcription and analysis.",
+      })
     }
 
     const { callId } = req.params

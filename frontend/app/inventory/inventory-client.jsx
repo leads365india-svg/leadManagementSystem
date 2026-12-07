@@ -20,10 +20,14 @@ import {
   History,
   ShieldAlert,
   X,
+  Lock,
+  Sparkles,
+  ArrowUpRight,
 } from "lucide-react"
 import { apiClient } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
 import { toast } from "react-hot-toast"
+import TrialUpgradeModal from "@/components/trial-upgrade-modal"
 import {
   getEntityId,
   formatINR,
@@ -55,7 +59,17 @@ const TABS = [
 const DEFAULT_LIMIT = 20
 
 export default function InventoryClient() {
-  const { activeWorkspace, hasPermission } = useAuth()
+  const { user, activeWorkspace, hasPermission, accountEntitlements } = useAuth()
+  const [upgradeModalOpen, setUpgradeModalOpen] = useState(false)
+  const [planLockedError, setPlanLockedError] = useState(false)
+
+  const isInventoryPlanLocked = Boolean(
+    (user?.role !== "super_admin" && accountEntitlements?.features?.inventoryManagement === false) ||
+      planLockedError
+  )
+  const currentPlanLabel =
+    accountEntitlements?.planName ||
+    (accountEntitlements?.isTrial ? "15-Day Free Trial" : "Standard Plan")
 
   const canView =
     typeof hasPermission === "function" ? hasPermission("inventory.view") : false
@@ -180,7 +194,7 @@ export default function InventoryClient() {
   }, [searchInput])
 
   const fetchStats = useCallback(async () => {
-    if (!canView) return
+    if (!canView || isInventoryPlanLocked) return
     if (statsAbortRef.current) statsAbortRef.current.abort()
     const controller = new AbortController()
     statsAbortRef.current = controller
@@ -200,13 +214,15 @@ export default function InventoryClient() {
         unpaidInvoicesCount: Number(data.unpaidInvoicesCount || 0),
         unpaidInvoicesAmount: Number(data.unpaidInvoicesAmount || 0),
       })
-    } catch {
-      // Non-fatal stats notice
+    } catch (err) {
+      if (err?.code === "FEATURE_LOCKED_PLAN") {
+        setPlanLockedError(true)
+      }
     }
-  }, [canView])
+  }, [canView, isInventoryPlanLocked])
 
   const fetchTabRows = useCallback(async () => {
-    if (!canView) return
+    if (!canView || isInventoryPlanLocked) return
     if (listAbortRef.current) listAbortRef.current.abort()
     const controller = new AbortController()
     listAbortRef.current = controller
@@ -287,6 +303,10 @@ export default function InventoryClient() {
       )
     } catch (err) {
       if (err?.name === "AbortError" || controller.signal.aborted) return
+      if (err?.code === "FEATURE_LOCKED_PLAN") {
+        setPlanLockedError(true)
+        return
+      }
       setError(err?.message || "Failed to load inventory data.")
     } finally {
       if (!controller.signal.aborted && reqId === listReqIdRef.current) {
@@ -295,6 +315,7 @@ export default function InventoryClient() {
     }
   }, [
     canView,
+    isInventoryPlanLocked,
     activeTab,
     page,
     debouncedSearch,
@@ -304,20 +325,20 @@ export default function InventoryClient() {
   ])
 
   useEffect(() => {
-    if (!canView) return
+    if (!canView || isInventoryPlanLocked) return
     fetchStats()
     return () => {
       if (statsAbortRef.current) statsAbortRef.current.abort()
     }
-  }, [canView, activeWorkspaceId, workspaceTick, fetchStats])
+  }, [canView, isInventoryPlanLocked, activeWorkspaceId, workspaceTick, fetchStats])
 
   useEffect(() => {
-    if (!canView) return
+    if (!canView || isInventoryPlanLocked) return
     fetchTabRows()
     return () => {
       if (listAbortRef.current) listAbortRef.current.abort()
     }
-  }, [canView, activeWorkspaceId, workspaceTick, fetchTabRows])
+  }, [canView, isInventoryPlanLocked, activeWorkspaceId, workspaceTick, fetchTabRows])
 
   const handleRefreshAll = () => {
     fetchStats()
@@ -347,6 +368,9 @@ export default function InventoryClient() {
       handleRefreshAll()
     } catch (err) {
       toast.error(err?.message || "Failed to delete vendor.")
+      if (err?.code === "FEATURE_LOCKED_PLAN") {
+        setPlanLockedError(true)
+      }
     }
   }
 
@@ -365,6 +389,49 @@ export default function InventoryClient() {
             to view products, stock ledgers, purchase orders, sales orders, or invoices.
           </p>
         </div>
+      </div>
+    )
+  }
+
+  if (isInventoryPlanLocked) {
+    return (
+      <div className="min-h-[75vh] flex items-center justify-center p-6 bg-[#f8fafc]">
+        <div className="max-w-lg w-full bg-white border border-indigo-200/90 rounded-2xl p-8 text-center space-y-5 shadow-sm">
+          <div className="w-14 h-14 rounded-2xl bg-indigo-600 text-white flex items-center justify-center mx-auto shadow-sm">
+            <Lock className="w-6 h-6" />
+          </div>
+          <div className="space-y-2">
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-indigo-50 text-indigo-700 border border-indigo-200">
+              Professional Plan Feature
+            </span>
+            <h1 className="text-lg font-bold text-slate-900">
+              Inventory &amp; GST Billing is Available on the Professional Plan
+            </h1>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Your current <strong>{currentPlanLabel}</strong> does not include multi-tab stock ledgers, vendor management, purchase orders, sales orders, or GST tax invoicing. Upgrade to the <strong>Professional Plan</strong> to unlock the complete Inventory module.
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => setUpgradeModalOpen(true)}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition-colors cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Upgrade to Professional</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <TrialUpgradeModal
+          open={upgradeModalOpen}
+          onClose={() => setUpgradeModalOpen(false)}
+          title="Unlock Inventory & GST Billing"
+          subtitle="Stock ledgers, vendor purchasing, sales orders, and GST invoices are included in the Professional Plan."
+          reason="Unlock Inventory & GST Billing"
+          targetPlan="Professional Plan"
+        />
       </div>
     )
   }

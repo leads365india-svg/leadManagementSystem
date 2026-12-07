@@ -113,6 +113,94 @@ const accountSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.Mixed,
       default: {},
     },
+    // SaaS Subscription Plan, Free Trial & Entitlement Fields
+    // Existing Atlas accounts intentionally default to unrestricted active mode.
+    planId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "SubscriptionPlan",
+      default: null,
+    },
+    planSlug: {
+      type: String,
+      trim: true,
+      lowercase: true,
+      default: null,
+      index: true,
+    },
+    planType: {
+      type: String,
+      enum: ["trial", "active"],
+      default: "active",
+      index: true,
+    },
+    subscriptionStatus: {
+      type: String,
+      enum: ["trialing", "active", "expired", "suspended"],
+      default: "active",
+      index: true,
+    },
+    trialStartsAt: {
+      type: Date,
+      default: null,
+    },
+    trialEndsAt: {
+      type: Date,
+      default: null,
+    },
+    planLimits: {
+      maxUsers: {
+        type: Number,
+        default: 0, // Legacy overall limit (0 = unlimited for active accounts; 1 for free trial accounts)
+      },
+      maxAdmins: {
+        type: Number,
+        default: null, // null = unlimited; integer >= 0 = strict admin seat limit
+      },
+      maxStaff: {
+        type: Number,
+        default: null, // null = unlimited; 0 = no staff allowed; integer > 0 = strict staff seat limit
+      },
+    },
+    planFeatures: {
+      callRecording: {
+        type: Boolean,
+        default: true,
+      },
+      aiCallSummary: {
+        type: Boolean,
+        default: true, // Enabled by default for existing active accounts; false for trial & Standard accounts
+      },
+      subProjects: {
+        type: Boolean,
+        default: true,
+      },
+      inventoryManagement: {
+        type: Boolean,
+        default: true,
+      },
+      supportTickets: {
+        type: Boolean,
+        default: true,
+      },
+    },
+    planFeatureOverrides: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {},
+    },
+    activatedAt: {
+      type: Date,
+      default: null,
+    },
+    activatedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    trialNotes: {
+      type: String,
+      trim: true,
+      default: "",
+    },
   },
   {
     timestamps: true,
@@ -129,5 +217,6 @@ const accountSchema = new mongoose.Schema(
 
 accountSchema.index({ status: 1, createdAt: -1 })
 accountSchema.index({ adminUserId: 1 })
+accountSchema.index({ planType: 1, subscriptionStatus: 1, trialEndsAt: 1 })
 
 module.exports = mongoose.model("Account", accountSchema)

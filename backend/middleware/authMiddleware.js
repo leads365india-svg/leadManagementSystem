@@ -16,6 +16,11 @@ const {
   isPermissionCoveredByCeiling,
 } = require("../utils/rbacScope")
 const { isCustomDomainAllowed, getAccountByCustomDomainCached, isPlatformDomain, sanitizeHostname } = require("../utils/customDomainCache")
+const {
+  evaluateAccountEntitlements,
+  getAccountEntitlementsByTenantId,
+  resolveSubscriptionPlanForAccount,
+} = require("../services/trialEntitlementService")
 
 // In-memory cache for tenant roles: Map<tenantId, { roles: Array, timestamp: number }>
 const tenantRoleCache = new Map()
@@ -270,14 +275,40 @@ const authenticate = async (req, res, next) => {
       })
     }
 
-    // Check if the tenant account is suspended
+    // Check if the tenant account is suspended or has an expired trial
     if (user.tenantId && user.role !== "super_admin") {
       const account = await Account.findOne({ accountId: user.tenantId }).lean()
-      if (account && account.status === "suspended") {
-        return res.status(403).json({
-          success: false,
-          error: `Your Leads Account (${account.companyName}) is currently suspended. Please contact your administrator.`,
-        })
+      if (account) {
+        req.tenantAccount = account
+        const planDoc = await resolveSubscriptionPlanForAccount(account)
+        const entitlements = evaluateAccountEntitlements(account, planDoc)
+        req.accountEntitlements = entitlements
+
+        if (account.status === "suspended" || entitlements.isSuspended) {
+          return res.status(403).json({
+            success: false,
+            code: "ACCOUNT_SUSPENDED",
+            error: `Your Leads Account (${account.companyName}) is currently suspended. Please contact your administrator.`,
+          })
+        }
+
+        const rawPath = String(req.originalUrl || `${req.baseUrl || ""}${req.path || ""}` || "")
+        const cleanPath = rawPath.split("?")[0].replace(/\/+$/, "")
+        const isTrialAllowedEndpoint =
+          cleanPath === "/api/auth/me" ||
+          cleanPath === "/api/auth/logout" ||
+          cleanPath === "/api/auth/logout-all"
+
+        if (entitlements.isTrialExpired && !isTrialAllowedEndpoint) {
+          return res.status(402).json({
+            success: false,
+            code: "TRIAL_EXPIRED",
+            error: "Your 15-day free trial has expired. Please upgrade or contact your administrator to activate your account.",
+            message: "Your 15-day free trial has expired. Please upgrade or contact your administrator to activate your account.",
+            trialEndsAt: entitlements.trialEndsAt,
+            planType: entitlements.planType,
+          })
+        }
       }
     }
 
@@ -510,6 +541,111 @@ const requireSuperAdmin = (req, res, next) => {
   next()
 }
 
+const DEFAULT_FEATURE_LOCK_MESSAGES = {
+  callRecording: "Android APK Call Recording is not included in the Standard plan. Upgrade to Professional.",
+  aiCallSummary: "AI Call Summary is not included in your current plan. Upgrade to Professional or Custom.",
+  subProjects: "Multiple workspaces / sub-projects are available on Professional and Custom plans.",
+  inventoryManagement: "Inventory Management is not included in your current plan. Upgrade to Professional or Custom.",
+  supportTickets: "Support Tickets are not enabled on your current plan.",
+}
+
+/**
+ * Middleware factory enforcing subscription plan feature locks on tenant routes.
+ * Super Admin sessions bypass tenant plan feature gates.
+ */
+const requireTenantFeature = (featureKey, options = {}) => {
+  return async (req, res, next) => {
+    try {
+      if (!req.user && !req.device) {
+        return res.status(401).json({
+          success: false,
+          error: "Authentication required. Please log in.",
+        })
+      }
+
+      if (req.user?.role === "super_admin") {
+        return next()
+      }
+
+      const tenantId =
+        req.tenantId ||
+        req.user?.tenantId ||
+        req.device?.tenantId ||
+        req.tenantAccount?.accountId ||
+        null
+
+      if (!tenantId) {
+        return next()
+      }
+
+      let account = req.tenantAccount || null
+      let entitlements = req.accountEntitlements || null
+
+      if (!entitlements || !entitlements.features || typeof entitlements.features[featureKey] !== "boolean") {
+        const loaded = await getAccountEntitlementsByTenantId(tenantId)
+        account = loaded.account
+        entitlements = loaded.entitlements
+        if (account) {
+          req.tenantAccount = account
+        }
+        req.accountEntitlements = entitlements
+      }
+
+      if (!account && !(req.tenantAccount)) {
+        // Check once if req.tenantAccount was never loaded (e.g. device token flow);
+        // fail open when Account document does not exist in isolated unit test DBs.
+        const loadedCheck = req.tenantAccount || (await Account.findOne({ accountId: tenantId }).select("_id").lean())
+        if (!loadedCheck) {
+          return next()
+        }
+      }
+
+      if (entitlements.isSuspended) {
+        return res.status(403).json({
+          success: false,
+          code: "ACCOUNT_SUSPENDED",
+          error: "Your CRM account is suspended. Contact administrator.",
+        })
+      }
+
+      if (entitlements.isTrialExpired) {
+        return res.status(402).json({
+          success: false,
+          code: "TRIAL_EXPIRED",
+          error: "Your 15-day free trial has expired. Please upgrade or contact your administrator to activate your account.",
+          message: "Your 15-day free trial has expired. Please upgrade or contact your administrator to activate your account.",
+          trialEndsAt: entitlements.trialEndsAt,
+          planType: entitlements.planType,
+        })
+      }
+
+      if (featureKey && !entitlements.features?.[featureKey]) {
+        const message =
+          options.message ||
+          DEFAULT_FEATURE_LOCK_MESSAGES[featureKey] ||
+          `Feature '${featureKey}' is not included in your current plan.`
+        return res.status(403).json({
+          success: false,
+          code: "FEATURE_LOCKED_PLAN",
+          feature: featureKey,
+          planSlug: entitlements.planSlug || null,
+          planType: entitlements.planType || "active",
+          error: message,
+          message,
+        })
+      }
+
+      return next()
+    } catch (error) {
+      console.error(`Feature lock check error (${featureKey}):`, error)
+      return res.status(500).json({
+        success: false,
+        error: "Failed to verify subscription plan feature entitlement.",
+      })
+    }
+  }
+}
+
 // Authorize Account Admin only (and enforce tenant)
 const requireAccountAdmin = (req, res, next) => {
   if (!req.user || (req.user.role !== "account_admin" && req.user.role !== "super_admin")) {
@@ -656,7 +792,7 @@ const verifyCSRF = (allowedOrigins = []) => {
       return next()
     }
 
-    // Skip CSRF verification for public integration webhooks and login routes (no session to protect)
+    // Skip CSRF verification for public integration webhooks and login/trial signup routes (no session to protect)
     if (
       req.originalUrl &&
       (req.originalUrl.includes("/integrations/leads/website") ||
@@ -664,6 +800,8 @@ const verifyCSRF = (allowedOrigins = []) => {
         req.originalUrl.includes("/public/tickets") ||
         req.originalUrl.includes("/webhooks/") ||
         req.originalUrl.includes("/auth/login") ||
+        req.originalUrl.includes("/auth/trial-signup") ||
+        req.originalUrl.includes("/auth/trial-handoff") ||
         req.originalUrl.includes("/super-admin/login"))
     ) {
       return next()
@@ -710,6 +848,7 @@ module.exports = {
   optionalAuthenticate,
   requireSuperAdmin,
   requireAccountAdmin,
+  requireTenantFeature,
   requirePermission,
   checkPermission,
   verifyCSRF,

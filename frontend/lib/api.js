@@ -182,6 +182,34 @@ class ApiClient {
             }
           }
 
+          if (response.status === 402 && data?.code === "TRIAL_EXPIRED") {
+            if (typeof window !== "undefined") {
+              try {
+                window.dispatchEvent(
+                  new CustomEvent("leadflow_trial_expired", {
+                    detail: {
+                      code: "TRIAL_EXPIRED",
+                      trialEndsAt: data?.trialEndsAt || null,
+                      planType: data?.planType || "trial",
+                      message: data?.message || data?.error || "Your 15-day free trial has expired.",
+                    },
+                  })
+                )
+              } catch (_) {}
+            }
+            return {
+              success: false,
+              status: 402,
+              isTrialExpired: true,
+              code: "TRIAL_EXPIRED",
+              trialEndsAt: data?.trialEndsAt || null,
+              planType: data?.planType || "trial",
+              error: data?.error || data?.message || "Your 15-day free trial has expired.",
+              message: data?.message || data?.error || "Your 15-day free trial has expired.",
+              data: null,
+            }
+          }
+
           if (response.status === 429) {
             console.warn(`[RateLimit 429] Request to ${endpoint} throttled:`, data?.error)
             return {
@@ -211,6 +239,7 @@ class ApiClient {
                 localStorage.removeItem("leadflow_active_workspace_tenant")
                 localStorage.removeItem("leadflow_session_tenant")
                 localStorage.removeItem("leadflow_active_tenant")
+                localStorage.removeItem("leadflow_account_entitlements")
               } catch (_) {}
               if (!isLoginPage && (!isRootEntry || data?.code === "CROSS_TENANT_SESSION_MISMATCH")) {
                 const redirectUrl = currentPath.startsWith("/super-admin")
@@ -222,9 +251,12 @@ class ApiClient {
               }
             }
           }
-          const reqErr = new Error(data.error || `HTTP ${response.status}`)
+          const reqErr = new Error(data.error || data.message || `HTTP ${response.status}`)
           if (data?.code) reqErr.code = data.code
           if (data?.status || response.status) reqErr.status = data?.status || response.status
+          if (data?.feature) reqErr.feature = data.feature
+          if (data?.planSlug) reqErr.planSlug = data.planSlug
+          if (data?.details) reqErr.details = data.details
           throw reqErr
         }
 
@@ -437,6 +469,37 @@ class ApiClient {
         if (res?.data?.user?.role) {
           localStorage.setItem("leadflow_user_role", res.data.user.role)
         }
+        if (res?.data?.accountEntitlements) {
+          localStorage.setItem("leadflow_account_entitlements", JSON.stringify(res.data.accountEntitlements))
+        }
+      } catch (_) {}
+    }
+    return res
+  }
+
+  async exchangeTrialHandoff(code) {
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.removeItem("leadflow_active_tenant")
+        localStorage.removeItem("leadflow_active_workspace")
+        localStorage.removeItem("leadflow_active_workspace_tenant")
+        localStorage.removeItem("leadflow_user_role")
+        localStorage.removeItem("leadflow_account_entitlements")
+      } catch (_) {}
+    }
+    const res = await this.request("/auth/trial-handoff", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    })
+    if (res?.data?.token && typeof window !== "undefined") {
+      try {
+        localStorage.setItem("leadflow_token", res.data.token)
+        if (res?.data?.user?.role) {
+          localStorage.setItem("leadflow_user_role", res.data.user.role)
+        }
+        if (res?.data?.accountEntitlements) {
+          localStorage.setItem("leadflow_account_entitlements", JSON.stringify(res.data.accountEntitlements))
+        }
       } catch (_) {}
     }
     return res
@@ -453,6 +516,7 @@ class ApiClient {
         localStorage.removeItem("leadflow_active_workspace")
         localStorage.removeItem("leadflow_active_workspace_tenant")
         localStorage.removeItem("leadflow_user_role")
+        localStorage.removeItem("leadflow_account_entitlements")
       }
     } catch (_) {}
     return this.request("/auth/logout", {
@@ -540,6 +604,10 @@ class ApiClient {
     })
   }
 
+  async createAccount(payload) {
+    return this.createSuperAdminAccount(payload)
+  }
+
   async updateSuperAdminAccount(accountId, payload) {
     return this.request(`/super-admin/accounts/${accountId}`, {
       method: "PUT",
@@ -551,6 +619,31 @@ class ApiClient {
     return this.request(`/super-admin/accounts/${accountId}/status`, {
       method: "PATCH",
       body: JSON.stringify({ status }),
+    })
+  }
+
+  async updateAccountTrialStatus(tenantId, payload) {
+    return this.request(`/superadmin/accounts/${encodeURIComponent(tenantId)}/trial-status`, {
+      method: "PATCH",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async getSuperAdminPlans() {
+    return this.request("/superadmin/plans")
+  }
+
+  async assignAccountPlan(tenantId, payload) {
+    return this.request(`/superadmin/accounts/${encodeURIComponent(tenantId)}/assign-plan`, {
+      method: "PATCH",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async updateAccountQuotas(tenantId, payload) {
+    return this.request(`/superadmin/accounts/${encodeURIComponent(tenantId)}/quotas`, {
+      method: "PATCH",
+      body: JSON.stringify(payload || {}),
     })
   }
 
@@ -2241,3 +2334,27 @@ class ApiClient {
 }
 
 export const apiClient = new ApiClient()
+
+export function apiFetch(endpoint, options = {}) {
+  return apiClient.request(endpoint, options)
+}
+
+export function exchangeTrialHandoff(code) {
+  return apiClient.exchangeTrialHandoff(code)
+}
+
+export function updateAccountTrialStatus(tenantId, payload) {
+  return apiClient.updateAccountTrialStatus(tenantId, payload)
+}
+
+export function getSuperAdminPlans() {
+  return apiClient.getSuperAdminPlans()
+}
+
+export function assignAccountPlan(tenantId, payload) {
+  return apiClient.assignAccountPlan(tenantId, payload)
+}
+
+export function updateAccountQuotas(tenantId, payload) {
+  return apiClient.updateAccountQuotas(tenantId, payload)
+}

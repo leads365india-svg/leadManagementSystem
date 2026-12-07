@@ -14,7 +14,7 @@ const {
   purgeRecordings,
   associateCallWithLead,
 } = require("../controllers/callController")
-const { authenticate, requireAccountAdmin } = require("../middleware/authMiddleware")
+const { authenticate, requireAccountAdmin, requireTenantFeature } = require("../middleware/authMiddleware")
 const { authenticateRecordingUpload } = require("../middleware/recordingAuthMiddleware")
 const {
   recordingUploadLimiter,
@@ -52,7 +52,7 @@ router.post("/", authenticate, callLogLimiter, createCallLog)
 router.get("/metrics", authenticate, getCallReportMetrics)
 
 // Phase 21: Call Ingestion (Manual Upload & Review Queue) Endpoints
-router.post("/ingestion/audio", authenticate, recordingUploadLimiter, ingestAudio)
+router.post("/ingestion/audio", authenticate, requireTenantFeature("callRecording"), recordingUploadLimiter, ingestAudio)
 router.post("/ingestion/csv", authenticate, ingestCsv)
 router.get("/ingestion/review", authenticate, getReviewQueue)
 router.post("/ingestion/match", authenticate, matchCall)
@@ -64,7 +64,7 @@ router.patch("/:id", authenticate, updateCallLog)
 router.post("/:id/associate-lead", authenticate, associateCallWithLead)
 
 // Phase 16: Call Recording Upload & Streaming Playback Endpoints
-router.put("/:id/recording", recordingUploadLimiter, authenticateRecordingUpload, uploadCallRecording)
+router.put("/:id/recording", recordingUploadLimiter, authenticateRecordingUpload, requireTenantFeature("callRecording"), uploadCallRecording)
 router.get("/:id/recording", authenticate, playCallRecording)
 router.post("/recordings/purge", authenticate, requireAccountAdmin, purgeRecordings)
 

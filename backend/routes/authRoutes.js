@@ -1,6 +1,8 @@
 const { Router } = require("express")
 const {
   login,
+  trialSignup,
+  trialHandoff,
   logout,
   getMe,
   getTenantInfo,
@@ -16,6 +18,12 @@ const router = Router()
 
 // GET /api/auth/branding?domain=crm.medical365.in (Public white-label branding)
 router.get("/branding", getBranding)
+
+// POST /api/auth/trial-signup (Public 15-day free trial registration)
+router.post("/trial-signup", authLimiter, trialSignup)
+
+// POST /api/auth/trial-handoff (Single-use 60s code exchange for cross-domain trial onboarding)
+router.post("/trial-handoff", authLimiter, trialHandoff)
 
 // POST /api/auth/login
 router.post("/login", authLimiter, login)

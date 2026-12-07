@@ -125,9 +125,11 @@ export function hasPermission(user, requiredPermission, requiredScope = null) {
 
 const AuthContext = createContext({
   user: null,
+  accountEntitlements: null,
   status: "idle", // "idle" | "loading" | "authenticated" | "unauthenticated"
   loading: true,
   checkAuth: async () => {},
+  refreshEntitlements: async () => {},
   login: async () => {},
   setSession: () => {},
   logout: async () => {},
@@ -169,12 +171,54 @@ function parseJwtPayload(token) {
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
+  const [accountEntitlements, setAccountEntitlements] = useState(null)
   const [status, setStatus] = useState("loading")
   const [activeTenant, setActiveTenantState] = useState(null)
   const [workspaces, setWorkspaces] = useState([])
   const [isMultiWorkspaceEnabled, setIsMultiWorkspaceEnabled] = useState(false)
   const [activeWorkspace, setActiveWorkspaceState] = useState(null)
   const router = useRouter()
+
+  const persistAccountEntitlements = useCallback((entitlements) => {
+    setAccountEntitlements(entitlements || null)
+    if (typeof window !== "undefined") {
+      try {
+        if (entitlements) {
+          localStorage.setItem("leadflow_account_entitlements", JSON.stringify(entitlements))
+        } else {
+          localStorage.removeItem("leadflow_account_entitlements")
+        }
+      } catch (_) {}
+    }
+  }, [])
+
+  // Immediately lock UI if any API response returns 402 TRIAL_EXPIRED mid-session
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const handleTrialExpired = (event) => {
+      const detail = event?.detail || {}
+      setAccountEntitlements((prev) => {
+        const next = {
+          ...(prev || {}),
+          planType: detail.planType || prev?.planType || "trial",
+          subscriptionStatus: "expired",
+          isTrial: true,
+          isTrialing: false,
+          isTrialExpired: true,
+          daysRemaining: 0,
+          trialEndsAt: detail.trialEndsAt || prev?.trialEndsAt || null,
+        }
+        try {
+          localStorage.setItem("leadflow_account_entitlements", JSON.stringify(next))
+        } catch (_) {}
+        return next
+      })
+    }
+    window.addEventListener("leadflow_trial_expired", handleTrialExpired)
+    return () => {
+      window.removeEventListener("leadflow_trial_expired", handleTrialExpired)
+    }
+  }, [])
 
   const userRef = useRef(user)
   useEffect(() => {
@@ -402,7 +446,8 @@ export function AuthProvider({ children }) {
       // skip calling /auth/me to avoid unnecessary 401 console errors.
       if (typeof window !== "undefined") {
         const token = localStorage.getItem("leadflow_token") || localStorage.getItem("token")
-        const isLoginPage = window.location.pathname.includes("/login")
+        const pathnameNow = window.location.pathname || ""
+        const isLoginPage = pathnameNow.includes("/login") || pathnameNow.startsWith("/trial-welcome")
 
         if (token && typeof token === "string") {
           const payload = parseJwtPayload(token)
@@ -479,6 +524,9 @@ export function AuthProvider({ children }) {
           }
         }
 
+        const resolvedEntitlements =
+          response.data.accountEntitlements || userData.account?.entitlements || null
+        persistAccountEntitlements(resolvedEntitlements)
         setUser(userData)
         setStatus("authenticated")
         if (typeof window !== "undefined") {
@@ -510,7 +558,12 @@ export function AuthProvider({ children }) {
         }
         const currentPath = typeof window !== "undefined" ? window.location.pathname || "" : ""
         if (userData.role !== "super_admin") {
-          if (!currentPath.includes("/login") && !currentPath.startsWith("/super-admin")) {
+          if (
+            !currentPath.includes("/login") &&
+            !currentPath.startsWith("/super-admin") &&
+            !currentPath.startsWith("/trial-welcome") &&
+            !resolvedEntitlements?.isTrialExpired
+          ) {
             await reloadWorkspacesRef.current(userData)
           }
         } else {
@@ -521,11 +574,13 @@ export function AuthProvider({ children }) {
         }
         return userData
       } else {
+        persistAccountEntitlements(null)
         setUser(null)
         setStatus("unauthenticated")
         return null
       }
     } catch (_error) {
+      persistAccountEntitlements(null)
       setUser(null)
       setStatus("unauthenticated")
       return null
@@ -537,22 +592,62 @@ export function AuthProvider({ children }) {
 
     checkAuthPromiseRef.current = runCheck
     return runCheck
-  }, [])
+  }, [persistAccountEntitlements])
 
   useEffect(() => {
     checkAuth()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const setSession = useCallback((userData) => {
-    if (userData) {
-      setUser(userData)
-      setStatus("authenticated")
-    } else {
-      setUser(null)
-      setStatus("unauthenticated")
-    }
-  }, [])
+  const setSession = useCallback(
+    async (userData, explicitEntitlements = null, token = null) => {
+      if (userData) {
+        const resolvedEntitlements =
+          explicitEntitlements || userData.account?.entitlements || null
+        const effectiveSessionTenant =
+          userData.role === "super_admin"
+            ? (userData.account?.accountId || "")
+            : (userData.tenantId || "")
+
+        if (typeof window !== "undefined") {
+          if (token) {
+            localStorage.setItem("leadflow_token", token)
+          }
+          if (userData.role) {
+            localStorage.setItem("leadflow_user_role", userData.role)
+          }
+          if (userData.role !== "super_admin") {
+            localStorage.removeItem("leadflow_active_tenant")
+            setActiveTenantState(null)
+          }
+          if (effectiveSessionTenant) {
+            localStorage.setItem("leadflow_session_tenant", effectiveSessionTenant)
+          } else {
+            localStorage.removeItem("leadflow_session_tenant")
+          }
+        }
+
+        if (userData.targetWorkspace?.id) {
+          setActiveWorkspace(userData.targetWorkspace.id, effectiveSessionTenant || userData.tenantId)
+        } else if (userData.role === "account_admin") {
+          setActiveWorkspace("all", effectiveSessionTenant || userData.tenantId)
+        }
+
+        persistAccountEntitlements(resolvedEntitlements)
+        setUser(userData)
+        setStatus("authenticated")
+
+        if (userData.role !== "super_admin" && !resolvedEntitlements?.isTrialExpired) {
+          await reloadWorkspacesRef.current(userData, true).catch(() => [])
+        }
+      } else {
+        persistAccountEntitlements(null)
+        setUser(null)
+        setStatus("unauthenticated")
+      }
+    },
+    [persistAccountEntitlements, setActiveWorkspace]
+  )
 
   const login = useCallback(async (credentials) => {
     setStatus("loading")
@@ -560,6 +655,8 @@ export function AuthProvider({ children }) {
       const response = await apiClient.login(credentials)
       if (response.success && response.data?.user) {
         const authUser = response.data.user
+        const resolvedEntitlements =
+          response.data.accountEntitlements || authUser.account?.entitlements || null
         const effectiveSessionTenant =
           authUser.role === "super_admin"
             ? (authUser.account?.accountId || "")
@@ -600,26 +697,30 @@ export function AuthProvider({ children }) {
           // Normal Org Admin login without ?workspace= parameter retains All Projects / Master Dashboard
           setActiveWorkspace("all", effectiveSessionTenant || authUser.tenantId)
         }
+        persistAccountEntitlements(resolvedEntitlements)
         setUser(authUser)
         setStatus("authenticated")
         if (
           authUser.role !== "super_admin" &&
-          credentials?.portal !== "super_admin"
+          credentials?.portal !== "super_admin" &&
+          !resolvedEntitlements?.isTrialExpired
         ) {
           await reloadWorkspaces(authUser, true).catch(() => [])
         }
         return response
       } else {
+        persistAccountEntitlements(null)
         setUser(null)
         setStatus("unauthenticated")
         return response
       }
     } catch (err) {
+      persistAccountEntitlements(null)
       setUser(null)
       setStatus("unauthenticated")
       throw err
     }
-  }, [reloadWorkspaces, setActiveWorkspace])
+  }, [reloadWorkspaces, setActiveWorkspace, persistAccountEntitlements])
 
   const logout = useCallback(async (targetRoute) => {
     const roleAtLogout = user?.role
@@ -649,6 +750,7 @@ export function AuthProvider({ children }) {
       setActiveWorkspace(null)
       setWorkspaces([])
       setIsMultiWorkspaceEnabled(false)
+      persistAccountEntitlements(null)
       setUser(null)
       setStatus("unauthenticated")
       const destination =
@@ -656,7 +758,7 @@ export function AuthProvider({ children }) {
         (roleAtLogout === "super_admin" ? "/super-admin/login" : "/portal/login")
       router.push(destination)
     }
-  }, [user, router, setActiveWorkspace])
+  }, [user, router, setActiveWorkspace, persistAccountEntitlements])
 
   const checkPermission = useCallback(
     (requiredPermission, requiredScope = null) => {
@@ -667,6 +769,7 @@ export function AuthProvider({ children }) {
 
   const value = {
     user,
+    accountEntitlements,
     status,
     loading: status === "loading",
     activeTenant,
@@ -677,6 +780,7 @@ export function AuthProvider({ children }) {
     setActiveWorkspace,
     reloadWorkspaces,
     checkAuth,
+    refreshEntitlements: checkAuth,
     login,
     setSession,
     logout,

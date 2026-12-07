@@ -53,7 +53,7 @@ function saveAlertHistory(user, history) {
 
 export default function FollowUpAlertManager() {
   const router = useRouter()
-  const { user } = useAuth()
+  const { user, accountEntitlements } = useAuth()
   const { branding } = useBranding()
   const [activeAlerts, setActiveAlerts] = useState([])
   const [browserPermission, setBrowserPermission] = useState("default")
@@ -122,6 +122,7 @@ export default function FollowUpAlertManager() {
   // Core evaluation of pending follow-ups
   const evaluateFollowUps = useCallback(async () => {
     if (!user) return
+    if (accountEntitlements?.isTrialExpired && user.role !== "super_admin") return
     if (typeof document !== "undefined" && document.hidden) return
     const nowMs = Date.now()
     if (nowMs < rateLimitCooldownUntilRef.current) return
@@ -249,7 +250,7 @@ export default function FollowUpAlertManager() {
     } finally {
       isEvaluatingRef.current = false
     }
-  }, [user, triggerBrowserNotification])
+  }, [user, accountEntitlements?.isTrialExpired, triggerBrowserNotification])
 
   // Periodic polling every 60 seconds (pauses automatically when tab is hidden)
   useEffect(() => {

@@ -18,6 +18,13 @@ const AUDIT_ACTIONS = {
   AUTH_INVITE_ACCEPTED: "auth.invite_accepted",
   AUTH_PASSWORD_RESET: "auth.password_reset",
 
+  // Trial & Subscription Lifecycle
+  TRIAL_SIGNUP: "trial.signup",
+  TRIAL_ACTIVATE: "trial.activate",
+  TRIAL_EXTEND: "trial.extend",
+  PLAN_ASSIGNED: "plan.assigned",
+  ACCOUNT_QUOTAS_UPDATED: "account.quotas_updated",
+
   // Staff & Team Management
   STAFF_CREATE: "staff.create",
   STAFF_UPDATE: "staff.update",

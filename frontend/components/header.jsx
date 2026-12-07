@@ -57,6 +57,7 @@ import {
   MoreHorizontal,
 } from "lucide-react"
 import FollowUpAlertManager from "@/components/follow-up-alert-manager"
+import TrialBanner from "@/components/trial-banner"
 
 // Complete Six-Category CRM Navigation Structure (Granular RBAC permission keys assigned)
 const NAV_CATEGORIES = [
@@ -395,7 +396,8 @@ export function isCrmSidebarHiddenPath(pathname) {
     pathname.startsWith("/support/") ||
     pathname.startsWith("/super-admin") ||
     pathname.startsWith("/portal/login") ||
-    pathname === "/login"
+    pathname === "/login" ||
+    pathname.startsWith("/trial-welcome")
   )
 }
 
@@ -471,6 +473,7 @@ export function CrmMainWrapper({ children }) {
             : ""
         }`}
       >
+        {hasSidebar && <TrialBanner />}
         {children}
       </main>
     </div>
@@ -517,6 +520,7 @@ export default function Header() {
 
   const {
     user: authUser,
+    accountEntitlements,
     logout,
     setActiveTenant,
     checkAuth,
@@ -533,10 +537,13 @@ export default function Header() {
   // Load and poll pending AI callbacks and reminders (standard tenant CRM routes only)
   const authUserId = user?.id
   const authUserRole = user?.role
+  const isTrialExpiredForUser = Boolean(
+    accountEntitlements?.isTrialExpired && authUserRole !== "super_admin"
+  )
   const isCrmRouteVisible = Boolean(pathname && !isCrmSidebarHiddenPath(pathname))
   useEffect(() => {
     let isMounted = true
-    if (!isCrmRouteVisible || !authUserId || authUserRole === "super_admin") {
+    if (!isCrmRouteVisible || !authUserId || authUserRole === "super_admin" || isTrialExpiredForUser) {
       return
     }
 
@@ -597,7 +604,7 @@ export default function Header() {
         document.removeEventListener("visibilitychange", handleVisibility)
       }
     }
-  }, [authUserId, authUserRole, isCrmRouteVisible])
+  }, [authUserId, authUserRole, isCrmRouteVisible, isTrialExpiredForUser])
 
   // Filter NAV_CATEGORIES dynamically based on user role and granular permissions
   const filteredNavCategories = useMemo(() => {
@@ -1918,7 +1925,7 @@ export default function Header() {
       </nav>
 
       {/* Persistent In-App Follow-up & Callback Alarms */}
-      <FollowUpAlertManager />
+      {!isTrialExpiredForUser && <FollowUpAlertManager />}
     </>
   )
 }

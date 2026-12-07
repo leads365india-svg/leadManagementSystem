@@ -29,11 +29,12 @@ const {
   voidInvoice,
   sendInvoice,
 } = require("../controllers/inventoryController")
-const { authenticate, checkPermission } = require("../middleware/authMiddleware")
+const { authenticate, checkPermission, requireTenantFeature } = require("../middleware/authMiddleware")
 
 const router = Router()
 
 router.use(authenticate)
+router.use(requireTenantFeature("inventoryManagement"))
 
 // Stats summary
 router.get("/stats", checkPermission("inventory.view"), getInventoryStats)

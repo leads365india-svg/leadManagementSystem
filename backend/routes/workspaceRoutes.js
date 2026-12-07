@@ -21,7 +21,7 @@ const {
   verifyWorkspaceDomain,
   removeWorkspaceDomain,
 } = require("../controllers/workspaceController")
-const { authenticate, requireAccountAdmin } = require("../middleware/authMiddleware")
+const { authenticate, requireAccountAdmin, requireTenantFeature } = require("../middleware/authMiddleware")
 
 // Public service discovery (unauthenticated, siteKey authorized)
 router.get("/public/services", getPublicServices)
@@ -43,7 +43,7 @@ router.post("/unassigned/assign", requireAccountAdmin, assignUnassignedItem)
 
 // Workspace CRUD
 router.get("/", listWorkspaces)
-router.post("/", requireAccountAdmin, createWorkspace)
+router.post("/", requireAccountAdmin, requireTenantFeature("subProjects"), createWorkspace)
 router.get("/:workspaceId", getWorkspaceById)
 router.put("/:workspaceId", updateWorkspace)
 router.delete("/:workspaceId", requireAccountAdmin, archiveWorkspace)

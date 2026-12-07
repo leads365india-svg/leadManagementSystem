@@ -17,6 +17,28 @@ const {
   buildInitialRecordingSubdoc,
   enrichCallsWithRecordingStatus,
 } = require("../utils/recordingStatusResolver")
+const { isTenantFeatureEnabled } = require("../services/trialEntitlementService")
+
+const CALL_RECORDING_LOCKED_MESSAGE =
+  "Android APK Call Recording is not included in the Standard plan. Upgrade to Professional."
+
+async function ensureMobileCallRecordingEnabled(req, res) {
+  if (req.user?.role === "super_admin") return true
+  const tenantId = req.tenantId || req.user?.tenantId || req.device?.tenantId
+  if (!tenantId) return true
+  const allowed = await isTenantFeatureEnabled(tenantId, "callRecording")
+  if (!allowed) {
+    res.status(403).json({
+      success: false,
+      code: "FEATURE_LOCKED_PLAN",
+      feature: "callRecording",
+      error: CALL_RECORDING_LOCKED_MESSAGE,
+      message: CALL_RECORDING_LOCKED_MESSAGE,
+    })
+    return false
+  }
+  return true
+}
 
 // Escape special characters before compiling user-supplied regex patterns
 const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
@@ -287,6 +309,7 @@ const reportMobileCall = async (req, res) => {
         error: "Authentication required to report calls.",
       })
     }
+    if (!(await ensureMobileCallRecordingEnabled(req, res))) return
     let targetTenantId = user.tenantId || "default"
 
     const {
@@ -1839,6 +1862,7 @@ const uploadMobileRecording = async (req, res) => {
         error: "Authentication required to upload recordings.",
       })
     }
+    if (!(await ensureMobileCallRecordingEnabled(req, res))) return
 
     const { callId } = req.params
     if (!callId || !callId.trim()) {
@@ -2862,6 +2886,7 @@ async function reportCall(req, res) {
     return reportMobileCall(req, res)
   }
   try {
+    if (!(await ensureMobileCallRecordingEnabled(req, res))) return
     const tenantId = req.tenantId || req.user?.tenantId
     const agentId = req.user?._id || req.user?.id
     const deviceId = req.device?._id || req.device?.id
@@ -2894,6 +2919,7 @@ async function reportCall(req, res) {
  */
 async function getRecordingTicket(req, res) {
   try {
+    if (!(await ensureMobileCallRecordingEnabled(req, res))) return
     const tenantId = req.tenantId || req.user?.tenantId || req.device?.tenantId
     const agentId = req.user?._id || req.user?.id || req.device?.userId
     const callId = req.params.id
@@ -2972,6 +2998,7 @@ async function updateMobileRecordingStatus(req, res) {
     if (!user || (!user.tenantId && user.role !== "super_admin")) {
       return res.status(401).json({ success: false, error: "Authentication required." })
     }
+    if (!(await ensureMobileCallRecordingEnabled(req, res))) return
 
     const callId = (req.params.callId || "").trim()
     if (!callId) {

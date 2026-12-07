@@ -2,11 +2,190 @@ const crypto = require("crypto")
 const jwt = require("jsonwebtoken")
 const User = require("../models/User")
 const Account = require("../models/Account")
+const Workspace = require("../models/Workspace")
+const WorkspaceMembership = require("../models/WorkspaceMembership")
+const { ensureTenantRoles, Role } = require("../models/Role")
 const { getJwtSecret } = require("../middleware/authMiddleware")
 const { getAccountByCustomDomainCached, isPlatformDomain, sanitizeHostname } = require("../utils/customDomainCache")
 const audit = require("../services/auditService")
+const {
+  TRIAL_DURATION_DAYS,
+  evaluateAccountEntitlements,
+  resolveSubscriptionPlanForAccount,
+  getTenantSeatUsage,
+} = require("../services/trialEntitlementService")
 
 const JWT_EXPIRES_IN = "24h"
+const TRIAL_HANDOFF_TTL_MS = 60 * 1000
+const trialHandoffStore = new Map()
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/
+
+function pruneExpiredTrialHandoffs(now = Date.now()) {
+  for (const [code, entry] of trialHandoffStore.entries()) {
+    if (!entry || entry.expiresAt <= now) {
+      trialHandoffStore.delete(code)
+    }
+  }
+}
+
+function issueTrialHandoffCode({ userId, tenantId }) {
+  const now = Date.now()
+  pruneExpiredTrialHandoffs(now)
+  const code = crypto.randomBytes(32).toString("hex")
+  trialHandoffStore.set(code, {
+    userId: String(userId),
+    tenantId: String(tenantId),
+    expiresAt: now + TRIAL_HANDOFF_TTL_MS,
+  })
+  return code
+}
+
+async function createAuthSessionPayload({ res, user, account, targetWorkspace = null }) {
+  const [planDoc, seatUsage] = account
+    ? await Promise.all([
+        resolveSubscriptionPlanForAccount(account),
+        account.accountId ? getTenantSeatUsage(account.accountId) : Promise.resolve(null),
+      ])
+    : [null, null]
+  const accountEntitlements = evaluateAccountEntitlements(account, planDoc, new Date(), seatUsage)
+  const accountData = formatAccountData(account, accountEntitlements)
+
+  const token = jwt.sign(
+    {
+      id: user._id.toString(),
+      email: user.email,
+      role: user.role,
+      tenantId: user.tenantId,
+      tokenVersion: user.tokenVersion || 1,
+    },
+    getJwtSecret(),
+    { expiresIn: JWT_EXPIRES_IN },
+  )
+
+  setSessionAuthCookies(res, token, user.role)
+
+  const { resolveUserPermissions } = require("../middleware/authMiddleware")
+  const { permissions: userPermissions, roleName: resolvedRoleName } =
+    await resolveUserPermissions(user)
+
+  const authUser = {
+    id: user._id.toString(),
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    roleTitle: resolvedRoleName,
+    tenantId: user.tenantId,
+    status: user.status,
+    isActive: user.isActive !== false && user.status !== "suspended",
+    phone: user.phone || user.contactNumber || "",
+    teamId: user.teamId || null,
+    managerId: user.managerId || null,
+    maxOpenLeads: user.maxOpenLeads ?? 50,
+    lastLoginAt: user.lastLoginAt,
+    permissions: userPermissions,
+    account: accountData,
+    targetWorkspace,
+  }
+
+  return { token, authUser, accountEntitlements, resolvedRoleName }
+}
+
+function normalizeTrialPhone(rawPhone) {
+  if (!rawPhone || typeof rawPhone !== "string") {
+    return { rawClean: "", digits: "", canonicalDigits: "" }
+  }
+  const rawClean = rawPhone.trim()
+  const digits = rawClean.replace(/\D/g, "")
+  let canonicalDigits = digits
+  if (canonicalDigits.startsWith("91") && canonicalDigits.length === 12) {
+    canonicalDigits = canonicalDigits.slice(2)
+  } else if (canonicalDigits.startsWith("0") && canonicalDigits.length > 10) {
+    canonicalDigits = canonicalDigits.replace(/^0+/, "")
+  }
+  return { rawClean, digits, canonicalDigits }
+}
+
+function escapeRegexLiteral(str) {
+  return String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+async function generateUniqueTrialAccountId() {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const randomHex = crypto.randomBytes(4).toString("hex").toUpperCase()
+    const candidateId = `ACC-${randomHex}`
+    const existing = await Account.findOne({ accountId: candidateId }).lean()
+    if (!existing) return candidateId
+  }
+  return `ACC-${crypto.randomBytes(8).toString("hex").toUpperCase()}`
+}
+
+async function generateUniqueTrialSlug(companyName) {
+  let base = String(companyName || "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+  if (!base) base = "trial-org"
+  let candidate = base
+  let counter = 1
+  while (await Account.findOne({ slug: candidate }).lean()) {
+    counter++
+    candidate = `${base}-${counter}`
+  }
+  return candidate
+}
+
+function formatAccountData(account, accountEntitlements) {
+  if (!account) return null
+  return {
+    id: account._id.toString(),
+    accountId: account.accountId,
+    companyName: account.companyName,
+    displayName: account.displayName,
+    status: account.status,
+    customDomain: account.customDomain || "",
+    logoUrl: account.logoUrl || "",
+    primaryColor: account.primaryColor || "#4f46e5",
+    pageTitle: account.pageTitle || account.displayName || account.companyName,
+    planId: accountEntitlements?.planId || account.planId || null,
+    planSlug: accountEntitlements?.planSlug || account.planSlug || null,
+    planType: accountEntitlements?.planType || account.planType || "active",
+    subscriptionStatus: accountEntitlements?.subscriptionStatus || account.subscriptionStatus || "active",
+    trialEndsAt: accountEntitlements?.trialEndsAt || account.trialEndsAt || null,
+    entitlements: accountEntitlements || null,
+  }
+}
+
+function setSessionAuthCookies(res, token, role) {
+  const isProduction = process.env.NODE_ENV === "production"
+  const cookieOptions = {
+    httpOnly: true,
+    secure: isProduction,
+    sameSite: isProduction ? "none" : "lax",
+    maxAge: 24 * 60 * 60 * 1000,
+    path: "/",
+  }
+  const clearOptions = {
+    httpOnly: true,
+    secure: isProduction,
+    sameSite: isProduction ? "none" : "lax",
+    path: "/",
+  }
+
+  if (role === "super_admin") {
+    res.cookie("superadmin_token", token, cookieOptions)
+    res.clearCookie("client_token", clearOptions)
+  } else {
+    res.cookie("client_token", token, cookieOptions)
+    res.clearCookie("superadmin_token", clearOptions)
+  }
+
+  res.clearCookie("active_tenant_id", {
+    path: "/",
+    sameSite: isProduction ? "none" : "lax",
+    secure: isProduction,
+  })
+}
 
 const getSuperAdminConfig = () => {
   const rawEmail = process.env.SUPER_ADMIN_EMAIL || process.env.SUPERADMIN_EMAIL || ""
@@ -437,8 +616,9 @@ const login = async (req, res) => {
       }
     }
 
-    // If tenant user/admin (non-super-admin), retrieve tenant account metadata
+    // If tenant user/admin (non-super-admin), retrieve tenant account metadata & entitlements
     let accountData = null
+    let accountEntitlements = evaluateAccountEntitlements(null)
     if (user.role !== "super_admin") {
       let account = resolvedOrgAccount || null
       if (!account && user.tenantId) {
@@ -455,17 +635,12 @@ const login = async (req, res) => {
             error: `Your Leads Account (${account.companyName}) is currently suspended. Please contact your administrator.`,
           })
         }
-        accountData = {
-          id: account._id.toString(),
-          accountId: account.accountId,
-          companyName: account.companyName,
-          displayName: account.displayName,
-          status: account.status,
-          customDomain: account.customDomain || "",
-          logoUrl: account.logoUrl || "",
-          primaryColor: account.primaryColor || "#4f46e5",
-          pageTitle: account.pageTitle || account.displayName || account.companyName,
-        }
+        const [planDoc, seatUsage] = await Promise.all([
+          resolveSubscriptionPlanForAccount(account),
+          account.accountId ? getTenantSeatUsage(account.accountId) : Promise.resolve(null),
+        ])
+        accountEntitlements = evaluateAccountEntitlements(account, planDoc, new Date(), seatUsage)
+        accountData = formatAccountData(account, accountEntitlements)
         // Ensure user tenantId is synchronized if missing
         if (!user.tenantId && account.accountId) {
           user.tenantId = account.accountId
@@ -492,39 +667,7 @@ const login = async (req, res) => {
     )
 
     // Set secure HTTP-only cookies with role-appropriate isolation
-    const isProduction = process.env.NODE_ENV === "production"
-    const cookieOptions = {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? "none" : "lax",
-      maxAge: 24 * 60 * 60 * 1000,
-      path: "/",
-    }
-    const clearOptions = {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? "none" : "lax",
-      path: "/",
-    }
-
-    if (user.role === "super_admin") {
-      res.cookie("superadmin_token", token, cookieOptions)
-      res.clearCookie("client_token", clearOptions)
-    res.clearCookie("active_tenant_id", {
-      path: "/",
-      sameSite: isProduction ? "none" : "lax",
-      secure: isProduction,
-    })
-    } else {
-      res.cookie("client_token", token, cookieOptions)
-      // Clear any prior Super Admin session or tenant-switch cookie to prevent identity/tenant leakage
-      res.clearCookie("superadmin_token", clearOptions)
-      res.clearCookie("active_tenant_id", {
-        path: "/",
-        sameSite: isProduction ? "none" : "lax",
-        secure: isProduction,
-      })
-    }
+    setSessionAuthCookies(res, token, user.role)
 
     const { resolveUserPermissions } = require("../middleware/authMiddleware")
     const { permissions: userPermissions, roleName: resolvedRoleName } =
@@ -572,6 +715,7 @@ const login = async (req, res) => {
       data: {
         user: authUser,
         token,
+        accountEntitlements,
       },
       message: "Authentication successful",
     })
@@ -635,6 +779,7 @@ const getMe = async (req, res) => {
     }
 
     let accountData = null
+    let accountEntitlements = null
     const { getEffectiveTenant } = require("../middleware/tenantContext")
     const { tenantId: effectiveTenantId } = getEffectiveTenant(req)
 
@@ -647,32 +792,24 @@ const getMe = async (req, res) => {
         account = await Account.findOne({ adminUserId: req.user.id }).lean()
       }
       if (account) {
-        accountData = {
-          id: account._id.toString(),
-          accountId: account.accountId,
-          companyName: account.companyName,
-          displayName: account.displayName,
-          status: account.status,
-          customDomain: account.customDomain || "",
-          logoUrl: account.logoUrl || "",
-          primaryColor: account.primaryColor || "#4f46e5",
-          pageTitle: account.pageTitle || account.displayName || account.companyName,
-        }
+        const [planDoc, seatUsage] = await Promise.all([
+          resolveSubscriptionPlanForAccount(account),
+          account.accountId ? getTenantSeatUsage(account.accountId) : Promise.resolve(null),
+        ])
+        accountEntitlements = evaluateAccountEntitlements(account, planDoc, new Date(), seatUsage)
+        accountData = formatAccountData(account, accountEntitlements)
+      } else {
+        accountEntitlements = req.accountEntitlements || evaluateAccountEntitlements(null)
       }
     } else if (effectiveTenantId) {
       const account = req.tenantAccount || (await Account.findOne({ accountId: effectiveTenantId }).lean())
       if (account) {
-        accountData = {
-          id: account._id.toString(),
-          accountId: account.accountId,
-          companyName: account.companyName,
-          displayName: account.displayName,
-          status: account.status,
-          customDomain: account.customDomain || "",
-          logoUrl: account.logoUrl || "",
-          primaryColor: account.primaryColor || "#4f46e5",
-          pageTitle: account.pageTitle || account.displayName || account.companyName,
-        }
+        const [planDoc, seatUsage] = await Promise.all([
+          resolveSubscriptionPlanForAccount(account),
+          account.accountId ? getTenantSeatUsage(account.accountId) : Promise.resolve(null),
+        ])
+        accountEntitlements = evaluateAccountEntitlements(account, planDoc, new Date(), seatUsage)
+        accountData = formatAccountData(account, accountEntitlements)
       }
     }
 
@@ -693,6 +830,7 @@ const getMe = async (req, res) => {
           roleTitle,
           account: accountData,
         },
+        accountEntitlements,
       },
     })
   } catch (error) {
@@ -1087,8 +1225,416 @@ const logoutAll = async (req, res) => {
   }
 }
 
+/**
+ * POST /api/auth/trial-signup
+ * Public self-serve 15-day free trial tenant provisioning endpoint.
+ * Provisions Account (trial, 1 user, no AI call summary), default Workspace,
+ * seeded tenant Roles, and a single active account_admin User.
+ */
+const trialSignup = async (req, res) => {
+  const { name, companyName, email, phone, password, website, fax } = req.body || {}
+
+  // Silent anti-bot honeypot rejection (reject if hidden fields website/fax are populated)
+  const hasHoneypotValue = (val) =>
+    val !== undefined && val !== null && String(val).trim() !== ""
+  if (hasHoneypotValue(website) || hasHoneypotValue(fax)) {
+    return res.status(400).json({
+      success: false,
+      error: "Unable to process signup request.",
+    })
+  }
+
+  const cleanName = typeof name === "string" ? name.trim() : ""
+  const cleanCompanyName = typeof companyName === "string" ? companyName.trim() : ""
+  const cleanEmail = typeof email === "string" ? email.toLowerCase().trim() : ""
+  const { rawClean: rawPhone, digits: phoneDigits, canonicalDigits } = normalizeTrialPhone(phone)
+  const rawPassword = password !== undefined && password !== null ? String(password) : ""
+
+  if (!cleanName || cleanName.length < 2 || cleanName.length > 100) {
+    return res.status(400).json({
+      success: false,
+      code: "INVALID_NAME",
+      error: "Full name is required (2 to 100 characters).",
+    })
+  }
+  if (!cleanCompanyName || cleanCompanyName.length < 2 || cleanCompanyName.length > 120) {
+    return res.status(400).json({
+      success: false,
+      code: "INVALID_COMPANY_NAME",
+      error: "Company name is required (2 to 120 characters).",
+    })
+  }
+  if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) {
+    return res.status(400).json({
+      success: false,
+      code: "INVALID_EMAIL",
+      error: "Please enter a valid work email address.",
+    })
+  }
+  if (!rawPhone || phoneDigits.length < 7 || phoneDigits.length > 15 || canonicalDigits.length < 7) {
+    return res.status(400).json({
+      success: false,
+      code: "INVALID_PHONE",
+      error: "Please enter a valid phone number (7 to 15 digits).",
+    })
+  }
+  if (!rawPassword || rawPassword.length < 8) {
+    return res.status(400).json({
+      success: false,
+      code: "WEAK_PASSWORD",
+      error: "Password must be at least 8 characters long.",
+    })
+  }
+
+  let accountId = null
+  let createdUser = null
+  let createdAccount = null
+  let createdWorkspace = null
+  let createdMembership = null
+
+  try {
+    // Uniqueness checks across existing User and Account collections
+    const [existingUserByEmail, existingAccountByEmail] = await Promise.all([
+      User.findOne({ email: cleanEmail }).select("_id").lean(),
+      Account.findOne({ adminEmail: cleanEmail }).select("_id").lean(),
+    ])
+    if (existingUserByEmail || existingAccountByEmail) {
+      return res.status(409).json({
+        success: false,
+        code: "EMAIL_EXISTS",
+        error: "An account or user with this email address already exists.",
+      })
+    }
+
+    const tailDigits = canonicalDigits.slice(-7)
+    const phoneSuffixPattern = tailDigits.split("").map((d) => escapeRegexLiteral(d)).join("[\\s\\-()+]*")
+    const phoneRegex = new RegExp(`${phoneSuffixPattern}$`)
+
+    const [candidateUsers, candidateAccounts] = await Promise.all([
+      User.find({ $or: [{ phone: phoneRegex }, { contactNumber: phoneRegex }] })
+        .select("_id phone contactNumber")
+        .lean(),
+      Account.find({ contactNumber: phoneRegex }).select("_id contactNumber").lean(),
+    ])
+
+    const duplicatePhoneUser = candidateUsers.some(
+      (u) =>
+        normalizeTrialPhone(u.phone).canonicalDigits === canonicalDigits ||
+        normalizeTrialPhone(u.contactNumber).canonicalDigits === canonicalDigits,
+    )
+    const duplicatePhoneAccount = candidateAccounts.some(
+      (a) => normalizeTrialPhone(a.contactNumber).canonicalDigits === canonicalDigits,
+    )
+    if (duplicatePhoneUser || duplicatePhoneAccount) {
+      return res.status(409).json({
+        success: false,
+        code: "PHONE_EXISTS",
+        error: "An account or user with this phone number already exists.",
+      })
+    }
+
+    const storedPhone = canonicalDigits.length === 10 ? canonicalDigits : rawPhone
+    accountId = await generateUniqueTrialAccountId()
+    const slug = await generateUniqueTrialSlug(cleanCompanyName)
+
+    const trialStartsAt = new Date()
+    const trialEndsAt = new Date(trialStartsAt.getTime() + TRIAL_DURATION_DAYS * 24 * 60 * 60 * 1000)
+
+    // 1. Provision Account Admin User
+    createdUser = new User({
+      name: cleanName,
+      email: cleanEmail,
+      phone: storedPhone,
+      contactNumber: storedPhone,
+      password: rawPassword,
+      role: "account_admin",
+      tenantId: accountId,
+      status: "active",
+      isActive: true,
+      tokenVersion: 1,
+      lastLoginAt: trialStartsAt,
+    })
+    await createdUser.save()
+
+    // 2. Provision 15-day Trial Account
+    createdAccount = new Account({
+      accountId,
+      companyName: cleanCompanyName,
+      displayName: cleanCompanyName,
+      slug,
+      adminUserId: createdUser._id,
+      adminName: createdUser.name,
+      adminEmail: createdUser.email,
+      contactNumber: storedPhone,
+      status: "active",
+      workspaceModeEnabled: false,
+      planId: null,
+      planSlug: "trial",
+      planType: "trial",
+      subscriptionStatus: "trialing",
+      trialStartsAt,
+      trialEndsAt,
+      planLimits: {
+        maxUsers: 1,
+        maxAdmins: 1,
+        maxStaff: 0,
+      },
+      planFeatures: {
+        callRecording: true,
+        aiCallSummary: false,
+        subProjects: false,
+        inventoryManagement: false,
+        supportTickets: true,
+      },
+    })
+    await createdAccount.save()
+
+    // 3. Seed tenant system roles and bind Account Admin Role ID
+    const tenantRoles = await ensureTenantRoles(accountId)
+    const adminRole = Array.isArray(tenantRoles)
+      ? tenantRoles.find((r) => r.slug === "account_admin")
+      : null
+    if (adminRole && adminRole._id) {
+      createdUser.roleId = adminRole._id
+      await User.updateOne({ _id: createdUser._id }, { $set: { roleId: adminRole._id } })
+    }
+
+    // 4. Provision Default Workspace and Membership
+    createdWorkspace = new Workspace({
+      tenantId: accountId,
+      name: cleanCompanyName,
+      slug: "default",
+      description: "Default workspace",
+      isDefault: true,
+      isSystemManaged: false,
+      status: "active",
+    })
+    await createdWorkspace.save()
+
+    createdMembership = await WorkspaceMembership.create({
+      tenantId: accountId,
+      workspaceId: createdWorkspace._id,
+      userId: createdUser._id,
+      role: "workspace_admin",
+      permissions: ["*"],
+      status: "active",
+    })
+
+    // 5. Issue session JWT, cookies, and 60s single-use cross-domain handoff code
+    const targetWorkspacePayload = {
+      id: createdWorkspace._id.toString(),
+      name: createdWorkspace.name,
+      slug: createdWorkspace.slug,
+    }
+    const { token, authUser, accountEntitlements } = await createAuthSessionPayload({
+      res,
+      user: createdUser,
+      account: createdAccount,
+      targetWorkspace: targetWorkspacePayload,
+    })
+    const handoffCode = issueTrialHandoffCode({
+      userId: createdUser._id,
+      tenantId: accountId,
+    })
+
+    await audit
+      .log({
+        tenantId: accountId,
+        actor: createdUser,
+        action: audit.AUDIT_ACTIONS.TRIAL_SIGNUP,
+        entity: "account",
+        entityId: createdAccount._id,
+        summary: `New ${TRIAL_DURATION_DAYS}-day trial signup for ${cleanCompanyName} (${cleanEmail})`,
+        details: {
+          accountId,
+          companyName: cleanCompanyName,
+          planType: "trial",
+          trialStartsAt,
+          trialEndsAt,
+        },
+        req,
+      })
+      .catch(() => {})
+
+    return res.status(201).json({
+      success: true,
+      message: `${TRIAL_DURATION_DAYS}-day free trial account created successfully.`,
+      data: {
+        user: authUser,
+        token,
+        handoffCode,
+        accountEntitlements,
+      },
+    })
+  } catch (error) {
+    console.error("Trial signup error:", error)
+
+    // Roll back any partially created records on failure
+    try {
+      if (createdMembership && createdMembership._id) {
+        await WorkspaceMembership.deleteOne({ _id: createdMembership._id }).setOptions({ skipTenantFilter: true })
+      }
+      if (createdWorkspace && createdWorkspace._id) {
+        await Workspace.deleteOne({ _id: createdWorkspace._id }).setOptions({ skipTenantFilter: true })
+      }
+      if (accountId) {
+        await Role.deleteMany({ tenantId: accountId }).setOptions({ skipTenantFilter: true })
+      }
+      if (createdAccount && createdAccount._id) {
+        await Account.findByIdAndDelete(createdAccount._id)
+      }
+      if (createdUser && createdUser._id) {
+        await User.findByIdAndDelete(createdUser._id)
+      }
+    } catch (rollbackError) {
+      console.error("Trial signup rollback failed:", rollbackError)
+    }
+
+    if (error.name === "ValidationError") {
+      const messages = Object.values(error.errors).map((e) => e.message)
+      return res.status(400).json({
+        success: false,
+        code: "VALIDATION_ERROR",
+        error: messages.join(", "),
+      })
+    }
+
+    if (error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        code: "EMAIL_EXISTS",
+        error: "An account or user with these credentials already exists.",
+      })
+    }
+
+    return res.status(500).json({
+      success: false,
+      error: "Failed to create free trial account. Changes were safely rolled back.",
+    })
+  }
+}
+
+/**
+ * POST /api/auth/trial-handoff
+ * Exchanges a 60-second single-use handoffCode returned by /api/auth/trial-signup
+ * into a standard authenticated CRM session (JWT + cookies + accountEntitlements).
+ */
+const trialHandoff = async (req, res) => {
+  try {
+    const rawCode = typeof req.body?.code === "string" ? req.body.code.trim() : ""
+    const now = Date.now()
+
+    const entry = rawCode ? trialHandoffStore.get(rawCode) : null
+    if (rawCode) {
+      // Atomic single-use deletion before any async boundary
+      trialHandoffStore.delete(rawCode)
+    }
+    pruneExpiredTrialHandoffs(now)
+
+    if (!entry || entry.expiresAt <= now) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_OR_EXPIRED_HANDOFF",
+        error: "Trial sign-in link is invalid or has expired. Please log in with your email and password.",
+      })
+    }
+
+    const user = await User.findById(entry.userId)
+    if (!user || user.status === "suspended" || user.isActive === false) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_OR_EXPIRED_HANDOFF",
+        error: "Account is unavailable or suspended. Please contact support.",
+      })
+    }
+
+    if (String(user.tenantId || "") !== String(entry.tenantId)) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_OR_EXPIRED_HANDOFF",
+        error: "Trial handoff tenant mismatch.",
+      })
+    }
+
+    const account = await Account.findOne({ accountId: entry.tenantId }).lean()
+    if (!account) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_OR_EXPIRED_HANDOFF",
+        error: "Trial account not found.",
+      })
+    }
+    if (account.status === "suspended") {
+      return res.status(403).json({
+        success: false,
+        code: "ACCOUNT_SUSPENDED",
+        error: `Your Leads Account (${account.companyName}) is currently suspended. Please contact your administrator.`,
+      })
+    }
+
+    const defaultWs = await Workspace.findOne({
+      tenantId: account.accountId,
+      isDefault: true,
+      status: "active",
+    })
+      .setOptions({ skipTenantFilter: true })
+      .lean()
+
+    const targetWorkspace = defaultWs
+      ? { id: defaultWs._id.toString(), name: defaultWs.name, slug: defaultWs.slug }
+      : null
+
+    const loginTimestamp = new Date()
+    user.lastLoginAt = loginTimestamp
+
+    const { token, authUser, accountEntitlements, resolvedRoleName } =
+      await createAuthSessionPayload({
+        res,
+        user,
+        account,
+        targetWorkspace,
+      })
+
+    Promise.all([
+      User.updateOne({ _id: user._id }, { $set: { lastLoginAt: loginTimestamp } }),
+      audit.log({
+        tenantId: account.accountId,
+        actor: user,
+        action: audit.AUDIT_ACTIONS.AUTH_LOGIN,
+        entity: "auth",
+        entityId: user._id,
+        summary: `Trial onboarding handoff completed for ${user.name} (${user.email})`,
+        details: {
+          role: user.role,
+          roleTitle: resolvedRoleName,
+          handoffExchange: true,
+        },
+        req,
+      }),
+    ]).catch((err) => console.error("Post-handoff update error:", err))
+
+    return res.status(200).json({
+      success: true,
+      message: "Trial session established successfully.",
+      data: {
+        user: authUser,
+        token,
+        accountEntitlements,
+      },
+    })
+  } catch (error) {
+    console.error("Trial handoff error:", error)
+    return res.status(500).json({
+      success: false,
+      error: "Failed to complete trial sign-in handoff.",
+    })
+  }
+}
+
 module.exports = {
   login,
+  trialSignup,
+  trialHandoff,
   logout,
   getMe,
   getTenantInfo,

@@ -1,4 +1,5 @@
 const callIngestionService = require("../services/callIngestionService")
+const { isTenantFeatureEnabled } = require("../services/trialEntitlementService")
 
 /**
  * Call Ingestion Controller - Roadmap Phase 21: Call Ingestion (Manual Upload)
@@ -18,6 +19,19 @@ const ingestAudio = async (req, res) => {
   try {
     const tenantId = req.user?.tenantId || req.tenantId
     const user = req.user
+    if (user?.role !== "super_admin" && tenantId) {
+      const allowed = await isTenantFeatureEnabled(tenantId, "callRecording")
+      if (!allowed) {
+        const message = "Android APK Call Recording is not included in the Standard plan. Upgrade to Professional."
+        return res.status(403).json({
+          success: false,
+          code: "FEATURE_LOCKED_PLAN",
+          feature: "callRecording",
+          error: message,
+          message,
+        })
+      }
+    }
     const mimeType = req.headers["content-type"] || "audio/mp4"
     const filename = req.headers["x-filename"] || req.query.filename || "manual_recording.m4a"
     const explicitPhone = req.headers["x-phone-number"] || req.query.phone || null

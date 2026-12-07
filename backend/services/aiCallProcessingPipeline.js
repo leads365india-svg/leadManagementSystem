@@ -11,6 +11,7 @@ const { processCallAnalysis } = require("./aiCallAnalysis.service")
 const { recordUsage } = require("./aiUsageService")
 const audit = require("./auditService")
 const { sanitizeErrorMessage, resolveGeminiModel } = require("./aiProvider.service")
+const { isTenantFeatureEnabled } = require("./trialEntitlementService")
 
 const JOB_NAME = "ai_call.process"
 const RECOVER_STALE_JOB_NAME = "ai_call.recover_stale"
@@ -51,6 +52,31 @@ async function enqueueCallIntelligenceJob({ callId, tenantId, priority = 0, forc
     return {
       enqueued: false,
       reason: "Call has no stored recording available for AI processing.",
+    }
+  }
+
+  const aiEnabled = await isTenantFeatureEnabled(cleanTenantId, "aiCallSummary")
+  if (!aiEnabled) {
+    await Call.updateOne(
+      { _id: call._id },
+      {
+        $set: {
+          "metadata.aiAnalysisStatus": "skipped_plan_lock",
+          "metadata.aiTranscriptStatus": "skipped_plan_lock",
+          "metadata.aiErrorMessage": "AI Call Summary is locked on the current plan.",
+        },
+      }
+    )
+      .setOptions({ skipTenantFilter: true })
+      .catch(() => {})
+
+    return {
+      enqueued: false,
+      skipped: true,
+      status: "skipped_plan_lock",
+      reason: "skipped_plan_lock",
+      code: "FEATURE_LOCKED_PLAN",
+      feature: "aiCallSummary",
     }
   }
 
@@ -146,6 +172,36 @@ async function processCallIntelligenceJob(job, workerContext = {}) {
 
   if (!call) {
     throw new Error(`Call '${callId}' does not exist for tenant '${tenantId}'.`)
+  }
+
+  const aiEnabled = await isTenantFeatureEnabled(tenantId, "aiCallSummary")
+  if (!aiEnabled) {
+    call.metadata = call.metadata || {}
+    call.metadata.aiAnalysisStatus = "skipped_plan_lock"
+    call.metadata.aiTranscriptStatus = "skipped_plan_lock"
+    call.metadata.aiErrorMessage = "AI Call Summary is locked on the current plan."
+    call.markModified("metadata")
+    await call.save().catch(() => {})
+
+    if (job?.jobId) {
+      await Job.updateOne(
+        { jobId: job.jobId },
+        {
+          $set: {
+            result: { status: "skipped_plan_lock", code: "FEATURE_LOCKED_PLAN", feature: "aiCallSummary" },
+          },
+        }
+      ).catch(() => {})
+    }
+
+    return {
+      completed: true,
+      skipped: true,
+      status: "skipped_plan_lock",
+      reason: "skipped_plan_lock",
+      code: "FEATURE_LOCKED_PLAN",
+      feature: "aiCallSummary",
+    }
   }
 
   let transcript = null

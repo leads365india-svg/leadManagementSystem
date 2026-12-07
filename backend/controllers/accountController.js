@@ -7,10 +7,18 @@ const mongoose = require("mongoose")
 const Account = require("../models/Account")
 const User = require("../models/User")
 const Role = require("../models/Role")
+const SubscriptionPlan = require("../models/SubscriptionPlan")
 const { ensureTenantRoles } = Role
 const DomainMapping = require("../models/DomainMapping")
 const audit = require("../services/auditService")
 const { invalidateCustomDomainCache } = require("../utils/customDomainCache")
+const {
+  evaluateAccountEntitlements,
+  normalizeNullableSeatLimit,
+  resolveSubscriptionPlanForAccount,
+  getTenantSeatUsage,
+  isAdminRole,
+} = require("../services/trialEntitlementService")
 
 // Helper to escape regex special characters and prevent ReDoS
 const escapeRegex = (str) => {
@@ -229,27 +237,105 @@ const getAccounts = async (req, res) => {
     ])
 
     const totalPages = Math.ceil(total / limitNum)
+    const now = new Date()
 
-    const transformedAccounts = accounts.map((acc) => ({
-      id: acc._id.toString(),
-      accountId: acc.accountId,
-      companyName: acc.companyName,
-      displayName: acc.displayName,
-      adminUserId: acc.adminUserId ? acc.adminUserId.toString() : "",
-      adminName: acc.adminName,
-      adminEmail: acc.adminEmail,
-      contactNumber: acc.contactNumber || "",
-      status: acc.status,
-      slug: acc.slug || "",
-      customDomain: acc.customDomain || "",
-      domainStatus: acc.domainStatus || "unconfigured",
-      logoUrl: acc.logoUrl || "",
-      primaryColor: acc.primaryColor || "#4f46e5",
-      pageTitle: acc.pageTitle || "",
-      portalUrl: `/portal/login?tenant=${acc.accountId}`,
-      createdAt: acc.createdAt,
-      updatedAt: acc.updatedAt,
-    }))
+    const tenantIds = accounts.map((acc) => acc.accountId).filter(Boolean)
+    const [allPlans, activeUsers, tenantRoles] = await Promise.all([
+      SubscriptionPlan.find({}).lean(),
+      tenantIds.length > 0
+        ? User.find({
+            tenantId: { $in: tenantIds },
+            role: { $ne: "super_admin" },
+            isActive: { $ne: false },
+            status: { $ne: "suspended" },
+          })
+            .select("tenantId role roleId")
+            .lean()
+        : Promise.resolve([]),
+      tenantIds.length > 0
+        ? Role.find({ tenantId: { $in: tenantIds } })
+            .setOptions({ skipTenantFilter: true })
+            .select("tenantId _id slug name")
+            .lean()
+        : Promise.resolve([]),
+    ])
+
+    const planById = new Map()
+    const planBySlug = new Map()
+    for (const p of allPlans) {
+      if (p?._id) planById.set(p._id.toString(), p)
+      if (p?.slug) planBySlug.set(p.slug, p)
+    }
+
+    const roleByKey = new Map()
+    for (const r of tenantRoles) {
+      if (r?._id) {
+        roleByKey.set(`${r.tenantId}:${r._id.toString()}`, r)
+      }
+    }
+
+    const seatUsageByTenant = new Map()
+    for (const tid of tenantIds) {
+      seatUsageByTenant.set(tid, { activeAdmins: 0, activeStaff: 0 })
+    }
+    for (const u of activeUsers) {
+      const bucket = seatUsageByTenant.get(u.tenantId) || { activeAdmins: 0, activeStaff: 0 }
+      const roleDoc = u.roleId ? roleByKey.get(`${u.tenantId}:${u.roleId.toString()}`) || null : null
+      if (isAdminRole(u.role, roleDoc)) {
+        bucket.activeAdmins++
+      } else {
+        bucket.activeStaff++
+      }
+      seatUsageByTenant.set(u.tenantId, bucket)
+    }
+
+    const transformedAccounts = accounts.map((acc) => {
+      const planDoc =
+        (acc.planId && planById.get(acc.planId.toString())) ||
+        (acc.planSlug && acc.planSlug !== "trial" && planBySlug.get(acc.planSlug)) ||
+        null
+      const seatUsage = seatUsageByTenant.get(acc.accountId) || { activeAdmins: 0, activeStaff: 0 }
+      const accountEntitlements = evaluateAccountEntitlements(acc, planDoc, now, seatUsage)
+
+      return {
+        id: acc._id.toString(),
+        accountId: acc.accountId,
+        companyName: acc.companyName,
+        displayName: acc.displayName,
+        adminUserId: acc.adminUserId ? acc.adminUserId.toString() : "",
+        adminName: acc.adminName,
+        adminEmail: acc.adminEmail,
+        contactNumber: acc.contactNumber || "",
+        status: acc.status,
+        slug: acc.slug || "",
+        customDomain: acc.customDomain || "",
+        domainStatus: acc.domainStatus || "unconfigured",
+        logoUrl: acc.logoUrl || "",
+        primaryColor: acc.primaryColor || "#4f46e5",
+        pageTitle: acc.pageTitle || "",
+        portalUrl: `/portal/login?tenant=${acc.accountId}`,
+        planId: accountEntitlements.planId,
+        planSlug: accountEntitlements.planSlug,
+        planName: accountEntitlements.planName,
+        planType: accountEntitlements.planType,
+        subscriptionStatus: accountEntitlements.subscriptionStatus,
+        trialStartsAt: acc.trialStartsAt || null,
+        trialEndsAt: acc.trialEndsAt || null,
+        planLimits: {
+          maxUsers: accountEntitlements.maxUsers,
+          maxAdmins: accountEntitlements.limits.maxAdmins,
+          maxStaff: accountEntitlements.limits.maxStaff,
+        },
+        planFeatures: accountEntitlements.features,
+        seatUsage: {
+          activeAdmins: seatUsage.activeAdmins,
+          activeStaff: seatUsage.activeStaff,
+        },
+        accountEntitlements,
+        createdAt: acc.createdAt,
+        updatedAt: acc.updatedAt,
+      }
+    })
 
     res.status(200).json({
       success: true,
@@ -315,12 +401,12 @@ const getAccountStats = async (_req, res) => {
   }
 }
 
-// GET /api/super-admin/accounts/:id - Get account details
+// GET /api/super-admin/accounts/:id - Get account details (supports Mongo _id or accountId/tenantId)
 const getAccountById = async (req, res) => {
   try {
-    const { id } = req.params
+    const cleanId = String(req.params.id || "").trim()
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!cleanId) {
       res.status(400).json({
         success: false,
         error: "Invalid account ID format",
@@ -328,7 +414,11 @@ const getAccountById = async (req, res) => {
       return
     }
 
-    const account = await Account.findById(id).lean()
+    const accountQuery = mongoose.Types.ObjectId.isValid(cleanId)
+      ? { $or: [{ _id: cleanId }, { accountId: cleanId }] }
+      : { accountId: cleanId }
+
+    const account = await Account.findOne(accountQuery).lean()
     if (!account) {
       res.status(404).json({
         success: false,
@@ -337,24 +427,51 @@ const getAccountById = async (req, res) => {
       return
     }
 
-    const admin = await User.findById(account.adminUserId).lean()
+    const [admin, planDoc, seatUsage] = await Promise.all([
+      account.adminUserId ? User.findById(account.adminUserId).lean() : Promise.resolve(null),
+      resolveSubscriptionPlanForAccount(account),
+      getTenantSeatUsage(account.accountId),
+    ])
+
+    const accountEntitlements = evaluateAccountEntitlements(account, planDoc, new Date(), seatUsage)
+
+    const enrichedAccount = {
+      ...account,
+      id: account._id.toString(),
+      portalUrl: `/portal/login?tenant=${account.accountId}`,
+      planId: accountEntitlements.planId,
+      planSlug: accountEntitlements.planSlug,
+      planName: accountEntitlements.planName,
+      planType: accountEntitlements.planType,
+      subscriptionStatus: accountEntitlements.subscriptionStatus,
+      planLimits: {
+        maxUsers: accountEntitlements.maxUsers,
+        maxAdmins: accountEntitlements.limits.maxAdmins,
+        maxStaff: accountEntitlements.limits.maxStaff,
+      },
+      planFeatures: accountEntitlements.features,
+      seatUsage: {
+        activeAdmins: seatUsage.activeAdmins,
+        activeStaff: seatUsage.activeStaff,
+      },
+      accountEntitlements,
+      adminDetails: admin
+        ? {
+            id: admin._id.toString(),
+            name: admin.name,
+            email: admin.email,
+            role: admin.role,
+            status: admin.status,
+            contactNumber: admin.contactNumber,
+          }
+        : null,
+    }
 
     res.status(200).json({
       success: true,
       data: {
-        ...account,
-        id: account._id.toString(),
-        portalUrl: `/portal/login?tenant=${account.accountId}`,
-        adminDetails: admin
-          ? {
-              id: admin._id.toString(),
-              name: admin.name,
-              email: admin.email,
-              role: admin.role,
-              status: admin.status,
-              contactNumber: admin.contactNumber,
-            }
-          : null,
+        ...enrichedAccount,
+        account: enrichedAccount,
       },
     })
   } catch (error) {
@@ -364,6 +481,22 @@ const getAccountById = async (req, res) => {
       error: "Failed to retrieve account details",
     })
   }
+}
+
+const parseOptionalSeatQuotaInput = (rawValue, fieldLabel) => {
+  if (rawValue === undefined) {
+    return { provided: false, value: undefined }
+  }
+  if (rawValue === null || rawValue === "") {
+    return { provided: true, value: null }
+  }
+  const num = Number(rawValue)
+  if (!Number.isInteger(num) || num < 0) {
+    return {
+      error: `${fieldLabel} must be a non-negative integer (or null for unlimited)`,
+    }
+  }
+  return { provided: true, value: num }
 }
 
 // POST /api/super-admin/accounts - Add Leads Account with associated Account Admin
@@ -381,7 +514,22 @@ const createAccount = async (req, res) => {
     primaryColor = "#4f46e5",
     pageTitle = "",
     countryCode = "",
+    planId = undefined,
+    planSlug = undefined,
+    maxAdmins = undefined,
+    maxStaff = undefined,
   } = req.body
+
+  const parsedMaxAdmins = parseOptionalSeatQuotaInput(maxAdmins, "maxAdmins")
+  if (parsedMaxAdmins.error) {
+    res.status(400).json({ success: false, error: parsedMaxAdmins.error })
+    return
+  }
+  const parsedMaxStaff = parseOptionalSeatQuotaInput(maxStaff, "maxStaff")
+  if (parsedMaxStaff.error) {
+    res.status(400).json({ success: false, error: parsedMaxStaff.error })
+    return
+  }
 
   // Validation
   if (!companyName || typeof companyName !== "string" || !companyName.trim()) {
@@ -499,6 +647,60 @@ const createAccount = async (req, res) => {
   }
 
   const normalizedStatus = status === "suspended" ? "suspended" : "active"
+
+  // Resolve optional SubscriptionPlan (defaults to Custom when seeded and omitted)
+  let selectedPlanDoc = null
+  const hasExplicitPlanId = planId !== undefined && planId !== null && String(planId).trim() !== ""
+  const hasExplicitPlanSlug = typeof planSlug === "string" && planSlug.trim() !== ""
+
+  if (hasExplicitPlanId) {
+    const cleanPlanId = String(planId).trim()
+    if (!mongoose.Types.ObjectId.isValid(cleanPlanId)) {
+      res.status(400).json({ success: false, error: "Invalid subscription planId format" })
+      return
+    }
+    selectedPlanDoc = await SubscriptionPlan.findById(cleanPlanId).lean()
+    if (!selectedPlanDoc) {
+      res.status(400).json({ success: false, error: `Subscription plan '${cleanPlanId}' not found` })
+      return
+    }
+  } else if (hasExplicitPlanSlug) {
+    const cleanPlanSlug = planSlug.trim().toLowerCase()
+    selectedPlanDoc = await SubscriptionPlan.findOne({ slug: cleanPlanSlug }).lean()
+    if (!selectedPlanDoc) {
+      res.status(400).json({ success: false, error: `Subscription plan '${cleanPlanSlug}' not found` })
+      return
+    }
+  } else {
+    selectedPlanDoc = await SubscriptionPlan.findOne({ slug: "custom" }).lean().catch(() => null)
+  }
+
+  const isQuotaManagedAccount = Boolean(
+    hasExplicitPlanId || hasExplicitPlanSlug || parsedMaxAdmins.provided || parsedMaxStaff.provided,
+  )
+  const resolvedMaxAdmins = parsedMaxAdmins.provided
+    ? parsedMaxAdmins.value
+    : isQuotaManagedAccount
+      ? 1
+      : null
+  const resolvedMaxStaff = parsedMaxStaff.provided ? parsedMaxStaff.value : null
+
+  const resolvedPlanFeatures = selectedPlanDoc?.features
+    ? {
+        callRecording: Boolean(selectedPlanDoc.features.callRecording),
+        aiCallSummary: Boolean(selectedPlanDoc.features.aiCallSummary),
+        subProjects: Boolean(selectedPlanDoc.features.subProjects),
+        inventoryManagement: Boolean(selectedPlanDoc.features.inventoryManagement),
+        supportTickets: selectedPlanDoc.features.supportTickets !== false,
+      }
+    : {
+        callRecording: true,
+        aiCallSummary: true,
+        subProjects: true,
+        inventoryManagement: true,
+        supportTickets: true,
+      }
+
   const accountId = await generateUniqueAccountId()
   const slug = await generateSafeSlug(companyName || displayName)
 
@@ -541,6 +743,16 @@ const createAccount = async (req, res) => {
       logoUrl: typeof logoUrl === "string" ? logoUrl.trim() : "",
       primaryColor: typeof primaryColor === "string" && primaryColor.trim() ? primaryColor.trim() : "#4f46e5",
       pageTitle: typeof pageTitle === "string" ? pageTitle.trim() : "",
+      planId: selectedPlanDoc?._id || null,
+      planSlug: selectedPlanDoc?.slug || null,
+      planType: "active",
+      subscriptionStatus: normalizedStatus === "suspended" ? "suspended" : "active",
+      planLimits: {
+        maxUsers: 0,
+        maxAdmins: resolvedMaxAdmins,
+        maxStaff: resolvedMaxStaff,
+      },
+      planFeatures: resolvedPlanFeatures,
     })
     await createdAccount.save()
     await ensureTenantRoles(createdAccount.accountId)
@@ -565,6 +777,12 @@ const createAccount = async (req, res) => {
           primaryColor: createdAccount.primaryColor,
           pageTitle: createdAccount.pageTitle,
           portalUrl: `/portal/login?tenant=${createdAccount.accountId}`,
+          planId: createdAccount.planId,
+          planSlug: createdAccount.planSlug,
+          planType: createdAccount.planType,
+          subscriptionStatus: createdAccount.subscriptionStatus,
+          planLimits: createdAccount.planLimits,
+          planFeatures: createdAccount.planFeatures,
           createdAt: createdAccount.createdAt,
         },
       },
@@ -1281,6 +1499,204 @@ const verifyAccountDomain = async (req, res) => {
   }
 }
 
+/**
+ * PATCH /api/super-admin/accounts/:tenantId/trial-status
+ * Super Admin controls to activate a trial account or extend its trial period.
+ */
+const updateAccountTrialStatus = async (req, res) => {
+  try {
+    const cleanTenantId = String(req.params.tenantId || "").trim()
+    if (!cleanTenantId) {
+      return res.status(400).json({
+        success: false,
+        error: "Tenant identifier is required",
+      })
+    }
+
+    const query = mongoose.Types.ObjectId.isValid(cleanTenantId)
+      ? { $or: [{ accountId: cleanTenantId }, { _id: cleanTenantId }] }
+      : { accountId: cleanTenantId }
+
+    const account = await Account.findOne(query)
+    if (!account) {
+      return res.status(404).json({
+        success: false,
+        error: `Leads Account '${cleanTenantId}' not found`,
+      })
+    }
+
+    const { action, extendDays = 15, notes } = req.body || {}
+    if (!["activate", "extend_trial"].includes(action)) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid action. Expected 'activate' or 'extend_trial'.",
+      })
+    }
+
+    const now = new Date()
+    const DAY_MS = 24 * 60 * 60 * 1000
+    let appliedExtendDays = null
+
+    if (action === "activate") {
+      const wasActiveBefore = account.planType === "active"
+      const customPlan = await SubscriptionPlan.findOne({ slug: "custom" }).lean().catch(() => null)
+      account.planType = "active"
+      account.subscriptionStatus = "active"
+      account.status = "active"
+      if (account.planSlug === "trial" || !account.planSlug) {
+        account.planSlug = customPlan?.slug || "custom"
+      }
+      if (!account.planId && customPlan?._id) {
+        account.planId = customPlan._id
+      }
+      account.planLimits = {
+        maxUsers: req.body.maxUsers !== undefined ? Math.max(0, Number(req.body.maxUsers) || 0) : 0,
+        maxAdmins:
+          req.body.maxAdmins !== undefined
+            ? normalizeNullableSeatLimit(req.body.maxAdmins)
+            : wasActiveBefore && account.planLimits?.maxAdmins !== undefined && account.planSlug !== "custom"
+              ? normalizeNullableSeatLimit(account.planLimits.maxAdmins)
+              : null,
+        maxStaff:
+          req.body.maxStaff !== undefined
+            ? normalizeNullableSeatLimit(req.body.maxStaff)
+            : wasActiveBefore && account.planLimits?.maxStaff !== undefined && account.planSlug !== "custom"
+              ? normalizeNullableSeatLimit(account.planLimits.maxStaff)
+              : null,
+      }
+      account.planFeatures = {
+        callRecording: req.body.callRecording !== undefined ? Boolean(req.body.callRecording) : true,
+        aiCallSummary: req.body.aiCallSummary !== undefined ? Boolean(req.body.aiCallSummary) : true,
+        subProjects: req.body.subProjects !== undefined ? Boolean(req.body.subProjects) : true,
+        inventoryManagement:
+          req.body.inventoryManagement !== undefined ? Boolean(req.body.inventoryManagement) : true,
+        supportTickets: req.body.supportTickets !== undefined ? Boolean(req.body.supportTickets) : true,
+      }
+      account.planFeatureOverrides = {}
+      account.markModified("planFeatureOverrides")
+      account.activatedAt = now
+      if (req.user?.id && mongoose.Types.ObjectId.isValid(req.user.id)) {
+        account.activatedBy = req.user.id
+      }
+    } else {
+      const parsedDays = Number(extendDays)
+      if (!Number.isFinite(parsedDays) || parsedDays < 1 || parsedDays > 365) {
+        return res.status(400).json({
+          success: false,
+          error: "extendDays must be a valid number between 1 and 365.",
+        })
+      }
+      appliedExtendDays = Math.round(parsedDays)
+      const currentEndsAt = account.trialEndsAt ? new Date(account.trialEndsAt) : null
+      const baseDate =
+        currentEndsAt && !Number.isNaN(currentEndsAt.getTime()) && currentEndsAt.getTime() > now.getTime()
+          ? currentEndsAt
+          : now
+
+      account.planId = null
+      account.planSlug = "trial"
+      account.planType = "trial"
+      account.subscriptionStatus = "trialing"
+      account.status = "active"
+      if (!account.trialStartsAt) {
+        account.trialStartsAt = now
+      }
+      account.trialEndsAt = new Date(baseDate.getTime() + appliedExtendDays * DAY_MS)
+      account.planLimits = {
+        maxUsers: 1,
+        maxAdmins: 1,
+        maxStaff: 0,
+      }
+      account.planFeatures = {
+        callRecording: true,
+        aiCallSummary: false,
+        subProjects: false,
+        inventoryManagement: false,
+        supportTickets: true,
+      }
+      account.planFeatureOverrides = {}
+      account.markModified("planFeatureOverrides")
+    }
+
+    if (typeof notes === "string") {
+      account.trialNotes = notes.trim()
+    }
+
+    await account.save()
+    invalidateCustomDomainCache()
+
+    if (action === "activate" && account.adminUserId) {
+      await User.findByIdAndUpdate(account.adminUserId, { status: "active", isActive: true }).catch(() => {})
+    }
+
+    const [planDoc, seatUsage] = await Promise.all([
+      resolveSubscriptionPlanForAccount(account),
+      getTenantSeatUsage(account.accountId),
+    ])
+    const accountEntitlements = evaluateAccountEntitlements(account, planDoc, now, seatUsage)
+
+    await audit
+      .log({
+        tenantId: account.accountId,
+        actor: req.user,
+        action: action === "activate" ? audit.AUDIT_ACTIONS.TRIAL_ACTIVATE : audit.AUDIT_ACTIONS.TRIAL_EXTEND,
+        entity: "account",
+        entityId: account._id,
+        summary:
+          action === "activate"
+            ? `Super Admin activated subscription for ${account.companyName} (${account.accountId})`
+            : `Super Admin extended trial by ${appliedExtendDays} days for ${account.companyName} (${account.accountId})`,
+        details: {
+          action,
+          extendDays: appliedExtendDays,
+          planType: account.planType,
+          subscriptionStatus: account.subscriptionStatus,
+          trialEndsAt: account.trialEndsAt,
+          planLimits: account.planLimits,
+          planFeatures: account.planFeatures,
+          notes: account.trialNotes,
+        },
+        req,
+      })
+      .catch(() => {})
+
+    return res.status(200).json({
+      success: true,
+      message:
+        action === "activate"
+          ? `Account '${account.companyName}' activated successfully`
+          : `Trial extended by ${appliedExtendDays} days for '${account.companyName}'`,
+      data: {
+        account: {
+          id: account._id.toString(),
+          accountId: account.accountId,
+          companyName: account.companyName,
+          displayName: account.displayName,
+          status: account.status,
+          planId: account.planId,
+          planSlug: account.planSlug,
+          planType: account.planType,
+          subscriptionStatus: account.subscriptionStatus,
+          trialStartsAt: account.trialStartsAt,
+          trialEndsAt: account.trialEndsAt,
+          planLimits: account.planLimits,
+          planFeatures: account.planFeatures,
+          activatedAt: account.activatedAt,
+          activatedBy: account.activatedBy,
+          trialNotes: account.trialNotes,
+        },
+        accountEntitlements,
+      },
+    })
+  } catch (error) {
+    console.error("updateAccountTrialStatus error:", error)
+    return res.status(500).json({
+      success: false,
+      error: error.message || "Failed to update account trial status",
+    })
+  }
+}
+
 module.exports = {
   getAccounts,
   getAccountStats,
@@ -1288,6 +1704,7 @@ module.exports = {
   createAccount,
   updateAccount,
   updateAccountStatus,
+  updateAccountTrialStatus,
   switchTenantContext,
   deleteAccount,
   verifyAccountDomain,

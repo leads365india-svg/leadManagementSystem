@@ -8,6 +8,8 @@ import { resolveCallRecordingUIState, isCallRecordingPlayable } from "@/lib/reco
 import { toast } from "react-hot-toast"
 import Breadcrumb from "@/components/breadcrumb"
 import { ScrollableTabs } from "@/components/ui/scrollable-tabs"
+import { useAuth } from "@/lib/auth-context"
+import TrialUpgradeModal from "@/components/trial-upgrade-modal"
 
 const LeadDetailDrawer = dynamic(() => import("@/components/lead-detail-drawer"), {
   ssr: false,
@@ -45,6 +47,7 @@ import {
   Activity,
   BarChart3,
   SlidersHorizontal,
+  Lock,
 } from "lucide-react"
 
 function CallRecordingStatusCell({ call, isPlaying, onTogglePlay }) {
@@ -146,6 +149,33 @@ export default function CallReportsPage() {
 }
 
 function CallReportsClient() {
+  const { user, accountEntitlements } = useAuth()
+  const isAiLockedForTrial = Boolean(
+    user?.role !== "super_admin" && accountEntitlements?.features?.aiCallSummary === false
+  )
+  const isCallRecordingLocked = Boolean(
+    user?.role !== "super_admin" && accountEntitlements?.features?.callRecording === false
+  )
+  const currentPlanLabel =
+    accountEntitlements?.planName ||
+    (accountEntitlements?.isTrial ? "15-Day Free Trial" : "Standard Plan")
+  const [upgradeModal, setUpgradeModal] = useState({
+    open: false,
+    title: "Upgrade to Professional Plan",
+    subtitle: "Unlock AI Call Summaries, Call Recording & Mobile APK Sync.",
+    reason: "Upgrade to Professional Plan",
+    targetPlan: "Professional Plan",
+  })
+  const openUpgradeModal = (opts = {}) => {
+    setUpgradeModal({
+      open: true,
+      title: opts.title || "Upgrade to Professional Plan",
+      subtitle: opts.subtitle || "Unlock AI Call Summaries, Call Recording & Mobile APK Sync.",
+      reason: opts.reason || "Upgrade to Professional Plan",
+      targetPlan: opts.targetPlan || "Professional Plan",
+    })
+  }
+
   // Navigation tabs: "logs" | "devices"
   const [activeTab, setActiveTab] = useState("logs")
 
@@ -461,6 +491,50 @@ function CallReportsClient() {
           </div>
         </div>
       </div>
+
+      {(isAiLockedForTrial || isCallRecordingLocked) && (
+        <div className="p-3.5 rounded-xl bg-indigo-50/80 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-start gap-2.5 text-xs text-indigo-950">
+            <Lock className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+            <span>
+              {isCallRecordingLocked && isAiLockedForTrial ? (
+                <>
+                  <strong>Call Recording &amp; AI Call Summary require the Professional Plan</strong> — Your current {currentPlanLabel} supports call logging only. Upgrade to unlock mobile APK recording sync and AI insights.
+                </>
+              ) : isCallRecordingLocked ? (
+                <>
+                  <strong>Call Recording &amp; Mobile APK Sync require the Professional Plan</strong> — Upgrade your {currentPlanLabel} to capture and play call recordings.
+                </>
+              ) : (
+                <>
+                  <strong>AI Call Summary is not included in your {currentPlanLabel}</strong> — Call recording audio playback remains active below. Upgrade to the Professional Plan for AI summaries.
+                </>
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              openUpgradeModal({
+                title: isCallRecordingLocked
+                  ? "Unlock Call Recording & AI Summary"
+                  : "Unlock AI Call Summary",
+                subtitle: isCallRecordingLocked
+                  ? "Upgrade to the Professional Plan to unlock Android APK Call Sync, Cloud Recordings, and AI Call Intelligence."
+                  : "Upgrade to the Professional Plan to unlock AI Call Transcription, Sentiment Analysis, and Executive Summaries.",
+                reason: isCallRecordingLocked
+                  ? "Unlock Call Recording & AI Summary"
+                  : "Unlock AI Call Summary",
+                targetPlan: "Professional Plan",
+              })
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shrink-0 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Upgrade to Professional</span>
+          </button>
+        </div>
+      )}
 
       {/* Navigation Tabs */}
       <ScrollableTabs
@@ -802,15 +876,35 @@ function CallReportsClient() {
 
                           {/* Recording */}
                           <td className="px-5 py-4 whitespace-nowrap">
-                            <CallRecordingStatusCell
-                              call={call}
-                              isPlaying={activePlayingCall?._id === (call._id || call.id)}
-                              onTogglePlay={() =>
-                                setActivePlayingCall(
-                                  activePlayingCall?._id === (call._id || call.id) ? null : call,
-                                )
-                              }
-                            />
+                            {isCallRecordingLocked && !isCallRecordingPlayable(call) ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openUpgradeModal({
+                                    title: "Unlock Call Recording & APK Sync",
+                                    subtitle:
+                                      "Cloud Call Recording and Android APK Recording Sync are available on the Professional Plan.",
+                                    reason: "Unlock Call Recording",
+                                    targetPlan: "Professional Plan",
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg transition cursor-pointer"
+                                title="Call Recording requires the Professional Plan"
+                              >
+                                <Lock className="w-3 h-3" />
+                                <span>Pro Plan Only</span>
+                              </button>
+                            ) : (
+                              <CallRecordingStatusCell
+                                call={call}
+                                isPlaying={activePlayingCall?._id === (call._id || call.id)}
+                                onTogglePlay={() =>
+                                  setActivePlayingCall(
+                                    activePlayingCall?._id === (call._id || call.id) ? null : call,
+                                  )
+                                }
+                              />
+                            )}
                           </td>
 
                           {/* Started At */}
@@ -822,13 +916,33 @@ function CallReportsClient() {
                           <td className="px-5 py-4 whitespace-nowrap text-right">
                             <div className="flex items-center justify-end space-x-1">
                               {isCallRecordingPlayable(call) && (
-                                <Link
-                                  href={`/dashboard/ai-call-intelligence?callId=${call._id || call.id}`}
-                                  className="p-1.5 text-indigo-500 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg transition"
-                                  title="AI Call Intelligence & Report"
-                                >
-                                  <Sparkles className="w-3.5 h-3.5" />
-                                </Link>
+                                isAiLockedForTrial ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openUpgradeModal({
+                                        title: "Unlock AI Call Summary",
+                                        subtitle:
+                                          "AI Call Transcription and Executive Summaries require the Professional Plan.",
+                                        reason: "Unlock AI Call Summary",
+                                        targetPlan: "Professional Plan",
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition cursor-pointer"
+                                    title={`AI Call Summary requires Professional Plan (${currentPlanLabel})`}
+                                  >
+                                    <Lock className="w-3 h-3" />
+                                    <span>AI Locked</span>
+                                  </button>
+                                ) : (
+                                  <Link
+                                    href={`/dashboard/ai-call-intelligence?callId=${call._id || call.id}`}
+                                    className="p-1.5 text-indigo-500 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg transition"
+                                    title="AI Call Intelligence & Report"
+                                  >
+                                    <Sparkles className="w-3.5 h-3.5" />
+                                  </Link>
+                                )
                               )}
                               <button
                                 type="button"
@@ -882,13 +996,52 @@ function CallReportsClient() {
       {/* TAB 2: MOBILE DEVICES */}
       {activeTab === "devices" && (
         <div className="space-y-6">
+          {isCallRecordingLocked && (
+            <div className="bg-gradient-to-r from-indigo-50 via-white to-violet-50 border border-indigo-200 rounded-2xl p-6 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3.5">
+                <div className="w-11 h-11 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Android APK Call Sync &amp; Call Recording
+                    </h3>
+                    <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 border border-indigo-200">
+                      Professional Plan
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 max-w-2xl leading-relaxed">
+                    Your current <strong>{currentPlanLabel}</strong> does not include Android APK call recording capture or field hardware recording sync. Upgrade to the <strong>Professional Plan</strong> to enable seamless APK recording sync and cloud playback.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  openUpgradeModal({
+                    title: "Upgrade to Professional Plan",
+                    subtitle:
+                      "Unlock Android APK Call Recording Sync, Cloud Playback, and AI Call Intelligence.",
+                    reason: "Unlock Mobile APK Call Sync & Recordings",
+                    targetPlan: "Professional Plan",
+                  })
+                }
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition-colors shrink-0 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Upgrade to Professional</span>
+              </button>
+            </div>
+          )}
+
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs space-y-2">
             <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <Smartphone className="w-4 h-4 text-indigo-600" />
               <span>Registered Field Hardware</span>
             </h2>
             <p className="text-xs text-slate-500">
-              Mobile phones utilized by sales agents to conduct client calls. Call interactions and recording events sync automatically when devices are marked active.
+              Mobile phones utilized by sales agents to conduct client calls. Call interactions and recording events sync automatically when devices are marked active and supported on your plan.
             </p>
           </div>
 
@@ -1202,6 +1355,15 @@ function CallReportsClient() {
           />
         </div>
       )}
+
+      <TrialUpgradeModal
+        open={upgradeModal.open}
+        onClose={() => setUpgradeModal((prev) => ({ ...prev, open: false }))}
+        title={upgradeModal.title}
+        subtitle={upgradeModal.subtitle}
+        reason={upgradeModal.reason}
+        targetPlan={upgradeModal.targetPlan}
+      />
     </div>
   )
 }

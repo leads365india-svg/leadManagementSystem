@@ -4,12 +4,14 @@ import React, { useEffect, useState } from "react"
 import { usePathname, useRouter } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
 import { isWhiteLabelDomain, buildPortalLoginRedirectUrl } from "@/lib/domain"
+import TrialExpiredWall from "@/components/trial-expired-wall"
 
 const PUBLIC_EXACT_ROUTES = new Set([
   "/",
   "/portal/login",
   "/super-admin/login",
   "/login",
+  "/trial-welcome",
   "/support",
 ])
 
@@ -21,6 +23,7 @@ function isExemptRoute(pathname) {
 
   // Public login & customer support portal routes
   if (PUBLIC_EXACT_ROUTES.has(pathname)) return true
+  if (pathname.startsWith("/trial-welcome")) return true
   if (pathname.startsWith("/support/")) return true
   if (pathname.startsWith("/portal/login")) return true
   if (pathname.startsWith("/super-admin/login")) return true
@@ -35,7 +38,7 @@ function isExemptRoute(pathname) {
 export default function AuthGuard({ children }) {
   const pathname = usePathname()
   const router = useRouter()
-  const { user, status, loading, activeTenant } = useAuth()
+  const { user, accountEntitlements, status, loading, activeTenant } = useAuth()
   const [urlTenant, setUrlTenant] = useState(null)
 
   useEffect(() => {
@@ -123,6 +126,10 @@ export default function AuthGuard({ children }) {
         <div className="w-8 h-8 border-3 border-indigo-600 border-t-transparent rounded-full animate-spin" />
       </div>
     )
+  }
+
+  if (status === "authenticated" && user?.role !== "super_admin" && accountEntitlements?.isTrialExpired) {
+    return <TrialExpiredWall />
   }
 
   // Authenticated Client CRM user (e.g. account_admin)

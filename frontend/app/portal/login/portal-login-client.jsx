@@ -820,13 +820,24 @@ export default function PortalLoginClient({
             </div>
 
             {!isWhiteLabel && (
-              <div className="flex items-center justify-center text-xs pt-2">
-                <Link
-                  href="/"
-                  className="text-slate-400 hover:text-slate-600 transition-colors text-[11px]"
-                >
-                  Home
-                </Link>
+              <div className="pt-2 space-y-2 text-center">
+                <p className="text-xs text-slate-600">
+                  New to Leads365?{" "}
+                  <a
+                    href={`${(process.env.NEXT_PUBLIC_WEBSITE_URL || "https://leads365.in").replace(/\/+$/, "")}/free-trial.html`}
+                    className="font-semibold text-indigo-600 hover:text-indigo-700 underline underline-offset-2"
+                  >
+                    Start 15-Day Free Trial
+                  </a>
+                </p>
+                <div className="flex items-center justify-center text-xs">
+                  <Link
+                    href="/"
+                    className="text-slate-400 hover:text-slate-600 transition-colors text-[11px]"
+                  >
+                    Home
+                  </Link>
+                </div>
               </div>
             )}
           </div>

@@ -20,7 +20,7 @@ const {
   mobileHeartbeat,
   mobileDiagnostics,
 } = mobileController
-const { authenticate } = require("../middleware/authMiddleware")
+const { authenticate, requireTenantFeature } = require("../middleware/authMiddleware")
 const { authenticateRecordingUpload } = require("../middleware/recordingAuthMiddleware")
 const {
   authenticateDevice,
@@ -128,7 +128,7 @@ router.get("/leads", authenticateAnyMobile, (req, res, next) => {
 // ----------------------------------------------------
 // Phase 6: Call Reporting & History
 // ----------------------------------------------------
-router.post("/calls", authenticateAnyMobile, (req, res, next) => {
+router.post("/calls", authenticateAnyMobile, requireTenantFeature("callRecording"), (req, res, next) => {
   if (req.device && typeof mobileController.reportCall === "function") {
     return mobileController.reportCall(req, res, next)
   }
@@ -138,7 +138,7 @@ router.patch("/calls/:callId/link-lead", authenticateAnyMobile, linkCallToLead)
 router.get("/calls", authenticateAnyMobile, getMobileCalls)
 
 // Phase 15: Recording Ticket
-router.post("/calls/:id/recording-ticket", authenticateAnyMobile, (req, res, next) => {
+router.post("/calls/:id/recording-ticket", authenticateAnyMobile, requireTenantFeature("callRecording"), (req, res, next) => {
   if (typeof mobileController.getRecordingTicket === "function") {
     return mobileController.getRecordingTicket(req, res, next)
   }
@@ -148,8 +148,19 @@ router.post("/calls/:id/recording-ticket", authenticateAnyMobile, (req, res, nex
 // ----------------------------------------------------
 // Phase 8: Call Recording Streaming Upload & Playback
 // ----------------------------------------------------
-router.post("/calls/:callId/recording-status", authenticateAnyMobile, updateMobileRecordingStatus)
-router.put("/calls/:callId/recording", recordingUploadLimiter, authenticateRecordingUpload, uploadMobileRecording)
+router.post(
+  "/calls/:callId/recording-status",
+  authenticateAnyMobile,
+  requireTenantFeature("callRecording"),
+  updateMobileRecordingStatus,
+)
+router.put(
+  "/calls/:callId/recording",
+  recordingUploadLimiter,
+  authenticateRecordingUpload,
+  requireTenantFeature("callRecording"),
+  uploadMobileRecording,
+)
 router.get("/calls/:callId/recording", authenticateAnyMobile, streamCallRecording)
 
 // ----------------------------------------------------

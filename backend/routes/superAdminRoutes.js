@@ -7,10 +7,16 @@ const {
   createAccount,
   updateAccount,
   updateAccountStatus,
+  updateAccountTrialStatus,
   switchTenantContext,
   deleteAccount,
   verifyAccountDomain,
 } = require("../controllers/accountController")
+const {
+  getSuperAdminPlans,
+  assignAccountPlan,
+  updateAccountQuotas,
+} = require("../controllers/subscriptionPlanController")
 const { getPermissions, updatePermissions } = require("../controllers/permissionController")
 
 const router = Router()
@@ -25,6 +31,10 @@ router.get("/accounts/:id", getAccountById)
 router.post("/accounts", createAccount)
 router.put("/accounts/:id", updateAccount)
 router.patch("/accounts/:id/status", updateAccountStatus)
+router.patch("/accounts/:tenantId/trial-status", updateAccountTrialStatus)
+router.patch("/accounts/:tenantId/assign-plan", assignAccountPlan)
+router.patch("/accounts/:tenantId/quotas", updateAccountQuotas)
+router.get("/plans", getSuperAdminPlans)
 router.delete("/accounts/:id", deleteAccount)
 router.post("/switch-tenant", switchTenantContext)
 router.post("/accounts/:id/verify-domain", verifyAccountDomain)

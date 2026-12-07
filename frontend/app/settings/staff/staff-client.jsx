@@ -4,6 +4,8 @@ import React, { useState, useEffect, useCallback } from "react"
 import Link from "next/link"
 import { toast } from "react-hot-toast"
 import { apiClient } from "@/lib/api"
+import { useAuth } from "@/lib/auth-context"
+import TrialUpgradeModal from "@/components/trial-upgrade-modal"
 import {
   Users,
   UserPlus,
@@ -31,10 +33,19 @@ import {
   Eye,
   EyeOff,
   Lock,
+  Sparkles,
 } from "lucide-react"
 
+const isAdminRoleSlug = (roleValue = "") => {
+  const norm = String(roleValue || "").trim().toLowerCase()
+  return norm === "account_admin" || norm === "admin" || norm === "account admin"
+}
+
 export default function StaffClient() {
+  const { user, accountEntitlements, refreshEntitlements } = useAuth()
   const [loading, setLoading] = useState(true)
+  const [upgradeModalOpen, setUpgradeModalOpen] = useState(false)
+  const [upgradeReason, setUpgradeReason] = useState("Add Team Seats")
   const [staff, setStaff] = useState([])
   const [teams, setTeams] = useState([])
   const [availableRoles, setAvailableRoles] = useState([])
@@ -140,6 +151,45 @@ export default function StaffClient() {
     return () => clearTimeout(timer)
   }, [fetchStaffData])
 
+  const isSuperAdmin = user?.role === "super_admin"
+  const limits = accountEntitlements?.limits || {}
+  const usage = accountEntitlements?.usage || {}
+
+  const maxAdmins =
+    limits.maxAdmins !== undefined
+      ? limits.maxAdmins === null
+        ? null
+        : Number(limits.maxAdmins)
+      : accountEntitlements?.isTrial && Number(accountEntitlements?.maxUsers ?? 1) === 1
+      ? 1
+      : null
+
+  const maxStaff =
+    limits.maxStaff !== undefined
+      ? limits.maxStaff === null
+        ? null
+        : Number(limits.maxStaff)
+      : accountEntitlements?.isTrial && Number(accountEntitlements?.maxUsers ?? 1) === 1
+      ? 0
+      : null
+
+  const activeAdmins = Number(
+    usage.activeAdmins ?? staff.filter((s) => s.isActive && isAdminRoleSlug(s.role)).length
+  )
+  const activeStaff = Number(
+    usage.activeStaff ?? staff.filter((s) => s.isActive && !isAdminRoleSlug(s.role)).length
+  )
+
+  const isAdminSeatLimitReached = Boolean(
+    !isSuperAdmin && maxAdmins !== null && activeAdmins >= maxAdmins
+  )
+  const isStaffSeatLimitReached = Boolean(
+    !isSuperAdmin && maxStaff !== null && activeStaff >= maxStaff
+  )
+  const isAllSeatsLimitReached = Boolean(
+    !isSuperAdmin && isAdminSeatLimitReached && isStaffSeatLimitReached
+  )
+
   // Handle Create Staff
   const handleCreateStaff = async (e) => {
     e.preventDefault()
@@ -153,6 +203,20 @@ export default function StaffClient() {
     }
     if (formData.confirmPassword && formData.password !== formData.confirmPassword) {
       toast.error("Passwords do not match")
+      return
+    }
+
+    const creatingAdmin = isAdminRoleSlug(formData.role)
+    if (creatingAdmin && isAdminSeatLimitReached) {
+      toast.error(`Admin seat limit reached (${activeAdmins}/${maxAdmins}). Contact us to add more admin seats.`)
+      setUpgradeReason("Admin Seat Quota Upgrade")
+      setUpgradeModalOpen(true)
+      return
+    }
+    if (!creatingAdmin && isStaffSeatLimitReached) {
+      toast.error(`Staff seat limit reached (${activeStaff}/${maxStaff}). Contact us to add more seats.`)
+      setUpgradeReason("Staff Seat Quota Upgrade")
+      setUpgradeModalOpen(true)
       return
     }
 
@@ -175,16 +239,24 @@ export default function StaffClient() {
           name: "",
           email: "",
           phone: "",
-          role: "agent",
+          role: !isStaffSeatLimitReached ? "agent" : "account_admin",
           teamId: "",
           maxOpenLeads: 50,
           password: "",
           confirmPassword: "",
         })
         fetchStaffData()
+        refreshEntitlements?.()
       }
     } catch (err) {
       toast.error(err.message || "Failed to create staff member")
+      if (err?.code === "ADMIN_SEAT_LIMIT_REACHED" || err?.code === "STAFF_SEAT_LIMIT_REACHED") {
+        setUpgradeReason(
+          err.code === "ADMIN_SEAT_LIMIT_REACHED" ? "Admin Seat Quota Upgrade" : "Staff Seat Quota Upgrade"
+        )
+        setUpgradeModalOpen(true)
+        refreshEntitlements?.()
+      }
     } finally {
       setSubmitting(false)
     }
@@ -210,9 +282,17 @@ export default function StaffClient() {
         setIsEditModalOpen(false)
         setSelectedStaff(null)
         fetchStaffData()
+        refreshEntitlements?.()
       }
     } catch (err) {
       toast.error(err.message || "Failed to update staff member")
+      if (err?.code === "ADMIN_SEAT_LIMIT_REACHED" || err?.code === "STAFF_SEAT_LIMIT_REACHED") {
+        setUpgradeReason(
+          err.code === "ADMIN_SEAT_LIMIT_REACHED" ? "Admin Seat Quota Upgrade" : "Staff Seat Quota Upgrade"
+        )
+        setUpgradeModalOpen(true)
+        refreshEntitlements?.()
+      }
     } finally {
       setSubmitting(false)
     }
@@ -220,6 +300,20 @@ export default function StaffClient() {
 
   // Toggle Deactivate / Reactivate
   const handleToggleStatus = async (member) => {
+    const memberIsAdmin = isAdminRoleSlug(member.role)
+    const bucketLimitHit = memberIsAdmin ? isAdminSeatLimitReached : isStaffSeatLimitReached
+
+    if (!member.isActive && bucketLimitHit) {
+      toast.error(
+        memberIsAdmin
+          ? `Admin seat limit reached (${activeAdmins}/${maxAdmins}). Contact us to add more admin seats.`
+          : `Staff seat limit reached (${activeStaff}/${maxStaff}). Contact us to add more seats.`
+      )
+      setUpgradeReason(memberIsAdmin ? "Admin Seat Quota Upgrade" : "Staff Seat Quota Upgrade")
+      setUpgradeModalOpen(true)
+      return
+    }
+
     const actionName = member.isActive ? "deactivate" : "reactivate"
     if (!confirm(`Are you sure you want to ${actionName} ${member.name}?`)) return
 
@@ -228,9 +322,17 @@ export default function StaffClient() {
       if (res.success) {
         toast.success(res.message)
         fetchStaffData()
+        refreshEntitlements?.()
       }
     } catch (err) {
       toast.error(err.message || `Failed to ${actionName} staff member`)
+      if (err?.code === "ADMIN_SEAT_LIMIT_REACHED" || err?.code === "STAFF_SEAT_LIMIT_REACHED") {
+        setUpgradeReason(
+          err.code === "ADMIN_SEAT_LIMIT_REACHED" ? "Admin Seat Quota Upgrade" : "Staff Seat Quota Upgrade"
+        )
+        setUpgradeModalOpen(true)
+        refreshEntitlements?.()
+      }
     }
   }
 
@@ -310,6 +412,30 @@ export default function StaffClient() {
             <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 font-semibold border border-indigo-200 dark:border-indigo-800">
               Phase 4 Core
             </span>
+            {accountEntitlements && (
+              <>
+                <span
+                  className={`inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full font-semibold border ${
+                    isAdminSeatLimitReached
+                      ? "bg-amber-50 text-amber-800 border-amber-200"
+                      : "bg-indigo-50 text-indigo-700 border-indigo-200"
+                  }`}
+                >
+                  {isAdminSeatLimitReached ? <Lock className="w-3 h-3" /> : <Shield className="w-3 h-3" />}
+                  Admin Seats: {activeAdmins} / {maxAdmins === null ? "Unlimited" : maxAdmins}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full font-semibold border ${
+                    isStaffSeatLimitReached
+                      ? "bg-amber-50 text-amber-800 border-amber-200"
+                      : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                  }`}
+                >
+                  {isStaffSeatLimitReached ? <Lock className="w-3 h-3" /> : <Users className="w-3 h-3" />}
+                  Staff Seats: {activeStaff} / {maxStaff === null ? "Unlimited" : maxStaff}
+                </span>
+              </>
+            )}
           </div>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
             Manage sales reps, team leads, department structures, and lead assignment capacity.
@@ -334,25 +460,86 @@ export default function StaffClient() {
           </button>
 
           <button
+            type="button"
+            disabled={isAllSeatsLimitReached}
+            title={
+              isAllSeatsLimitReached
+                ? `All Admin (${activeAdmins}/${maxAdmins}) and Staff (${activeStaff}/${maxStaff}) seats are in use.`
+                : isStaffSeatLimitReached
+                ? `Staff seats full (${activeStaff}/${maxStaff}). You can still add Admin seats.`
+                : "Add Staff Member"
+            }
             onClick={() => {
+              if (isAllSeatsLimitReached) {
+                setUpgradeReason("Add Team Seats")
+                setUpgradeModalOpen(true)
+                return
+              }
               setGeneratedInvite(null)
               setFormData({
                 name: "",
                 email: "",
                 phone: "",
-                role: "agent",
+                role: !isStaffSeatLimitReached ? "agent" : "account_admin",
                 teamId: "",
                 maxOpenLeads: 50,
+                password: "",
+                confirmPassword: "",
               })
               setIsAddModalOpen(true)
             }}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-sm transition-colors"
+            className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white rounded-lg shadow-sm transition-colors ${
+              isAllSeatsLimitReached
+                ? "bg-slate-400 cursor-not-allowed opacity-70"
+                : "bg-indigo-600 hover:bg-indigo-700 cursor-pointer"
+            }`}
           >
-            <UserPlus className="w-4 h-4" />
+            {isAllSeatsLimitReached ? <Lock className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
             Add Staff Member
           </button>
         </div>
       </div>
+
+      {(isStaffSeatLimitReached || isAdminSeatLimitReached) && (
+        <div className="p-4 rounded-xl bg-amber-50/90 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-lg bg-amber-100 text-amber-700 shrink-0">
+              <Sparkles className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-amber-950">
+                {accountEntitlements?.isTrial
+                  ? `15-Day Free Trial Seat Quota: ${activeAdmins}/${maxAdmins ?? 1} Admin • ${activeStaff}/${maxStaff ?? 0} Staff`
+                  : isStaffSeatLimitReached && isAdminSeatLimitReached
+                  ? `Admin (${activeAdmins}/${maxAdmins}) and Staff (${activeStaff}/${maxStaff}) seat limits reached`
+                  : isStaffSeatLimitReached
+                  ? `Staff seat limit reached (${activeStaff}/${maxStaff}). Contact us to add more seats.`
+                  : `Admin seat limit reached (${activeAdmins}/${maxAdmins}). Contact us to add more admin seats.`}
+              </p>
+              <p className="text-xs text-amber-800 mt-0.5">
+                {isAllSeatsLimitReached
+                  ? "Adding or reactivating team members requires additional seat allocation or a plan upgrade."
+                  : isStaffSeatLimitReached
+                  ? "You can still manage roles, teams, or open Admin seats within your plan quota. Upgrade or request extra staff seats anytime."
+                  : "Staff seats remain available within your quota. Contact our team to increase your Admin seat limit."}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setUpgradeReason(
+                isStaffSeatLimitReached ? "Staff Seat Quota Upgrade" : "Admin Seat Quota Upgrade"
+              )
+              setUpgradeModalOpen(true)
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors shrink-0 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Request More Seats</span>
+          </button>
+        </div>
+      )}
 
       {/* Metric Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -617,17 +804,38 @@ export default function StaffClient() {
                             <Key className="w-4 h-4" />
                           </button>
 
-                          <button
-                            onClick={() => handleToggleStatus(member)}
-                            title={member.isActive ? "Deactivate Account" : "Reactivate Account"}
-                            className={`p-1.5 rounded-md transition-colors ${
-                              member.isActive
-                                ? "text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                                : "text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                            }`}
-                          >
-                            {member.isActive ? <UserX className="w-4 h-4" /> : <UserCheck className="w-4 h-4" />}
-                          </button>
+                          {(() => {
+                            const memberIsAdmin = isAdminRoleSlug(member.role)
+                            const reactivateBlocked = Boolean(
+                              !member.isActive &&
+                                (memberIsAdmin ? isAdminSeatLimitReached : isStaffSeatLimitReached)
+                            )
+                            return (
+                              <button
+                                type="button"
+                                disabled={reactivateBlocked}
+                                onClick={() => handleToggleStatus(member)}
+                                title={
+                                  reactivateBlocked
+                                    ? memberIsAdmin
+                                      ? `Admin seat limit reached (${activeAdmins}/${maxAdmins}).`
+                                      : `Staff seat limit reached (${activeStaff}/${maxStaff}).`
+                                    : member.isActive
+                                    ? "Deactivate Account"
+                                    : "Reactivate Account"
+                                }
+                                className={`p-1.5 rounded-md transition-colors ${
+                                  reactivateBlocked
+                                    ? "text-slate-300 cursor-not-allowed opacity-60"
+                                    : member.isActive
+                                    ? "text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                                    : "text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                                }`}
+                              >
+                                {member.isActive ? <UserX className="w-4 h-4" /> : <UserCheck className="w-4 h-4" />}
+                              </button>
+                            )
+                          })()}
                         </div>
                       </td>
                     </tr>
@@ -752,23 +960,49 @@ export default function StaffClient() {
                     className="w-full text-sm bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   >
                     {availableRoles.length > 0 ? (
-                      availableRoles.map((r) => (
-                        <option key={r.slug} value={r.slug}>
-                          {r.name} {r.isSystem ? `(${r.slug === "account_admin" ? "Admin" : r.slug})` : "(Custom)"}
-                        </option>
-                      ))
+                      availableRoles.map((r) => {
+                        const rIsAdmin = isAdminRoleSlug(r.slug) || isAdminRoleSlug(r.name)
+                        const optLocked = rIsAdmin ? isAdminSeatLimitReached : isStaffSeatLimitReached
+                        return (
+                          <option key={r.slug} value={r.slug} disabled={optLocked}>
+                            {r.name} {r.isSystem ? `(${r.slug === "account_admin" ? "Admin" : r.slug})` : "(Custom)"}
+                            {optLocked ? (rIsAdmin ? " - Admin Quota Full" : " - Staff Quota Full") : ""}
+                          </option>
+                        )
+                      })
                     ) : (
                       <>
-                        <option value="sales_executive">Sales Executive</option>
-                        <option value="telecaller">Telecaller</option>
-                        <option value="marketing">Marketing</option>
-                        <option value="manager">Manager (Team Lead)</option>
-                        <option value="agent">Agent (Sales Rep)</option>
-                        <option value="viewer">Viewer (Read Only)</option>
-                        <option value="account_admin">Account Admin</option>
+                        <option value="sales_executive" disabled={isStaffSeatLimitReached}>
+                          Sales Executive{isStaffSeatLimitReached ? " - Staff Quota Full" : ""}
+                        </option>
+                        <option value="telecaller" disabled={isStaffSeatLimitReached}>
+                          Telecaller{isStaffSeatLimitReached ? " - Staff Quota Full" : ""}
+                        </option>
+                        <option value="marketing" disabled={isStaffSeatLimitReached}>
+                          Marketing{isStaffSeatLimitReached ? " - Staff Quota Full" : ""}
+                        </option>
+                        <option value="manager" disabled={isStaffSeatLimitReached}>
+                          Manager (Team Lead){isStaffSeatLimitReached ? " - Staff Quota Full" : ""}
+                        </option>
+                        <option value="agent" disabled={isStaffSeatLimitReached}>
+                          Agent (Sales Rep){isStaffSeatLimitReached ? " - Staff Quota Full" : ""}
+                        </option>
+                        <option value="viewer" disabled={isStaffSeatLimitReached}>
+                          Viewer (Read Only){isStaffSeatLimitReached ? " - Staff Quota Full" : ""}
+                        </option>
+                        <option value="account_admin" disabled={isAdminSeatLimitReached}>
+                          Account Admin{isAdminSeatLimitReached ? " - Admin Quota Full" : ""}
+                        </option>
                       </>
                     )}
                   </select>
+                  {(isStaffSeatLimitReached || isAdminSeatLimitReached) && (
+                    <p className="text-[11px] text-amber-700 mt-1">
+                      {isStaffSeatLimitReached
+                        ? `Staff quota reached (${activeStaff}/${maxStaff}).`
+                        : `Admin quota reached (${activeAdmins}/${maxAdmins}).`}
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -894,20 +1128,48 @@ export default function StaffClient() {
                     className="w-full text-sm bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   >
                     {availableRoles.length > 0 ? (
-                      availableRoles.map((r) => (
-                        <option key={r.slug} value={r.slug}>
-                          {r.name} {r.isSystem ? `(${r.slug === "account_admin" ? "Admin" : r.slug})` : "(Custom)"}
-                        </option>
-                      ))
+                      availableRoles.map((r) => {
+                        const rIsAdmin = isAdminRoleSlug(r.slug) || isAdminRoleSlug(r.name)
+                        const currentlyAdmin = isAdminRoleSlug(selectedStaff?.role)
+                        const editOptLocked = Boolean(
+                          !isSuperAdmin &&
+                            selectedStaff?.isActive &&
+                            ((rIsAdmin && !currentlyAdmin && isAdminSeatLimitReached) ||
+                              (!rIsAdmin && currentlyAdmin && isStaffSeatLimitReached))
+                        )
+                        return (
+                          <option key={r.slug} value={r.slug} disabled={editOptLocked}>
+                            {r.name} {r.isSystem ? `(${r.slug === "account_admin" ? "Admin" : r.slug})` : "(Custom)"}
+                            {editOptLocked ? (rIsAdmin ? " - Admin Quota Full" : " - Staff Quota Full") : ""}
+                          </option>
+                        )
+                      })
                     ) : (
                       <>
-                        <option value="sales_executive">Sales Executive</option>
-                        <option value="telecaller">Telecaller</option>
-                        <option value="marketing">Marketing</option>
-                        <option value="manager">Manager</option>
-                        <option value="agent">Agent</option>
-                        <option value="viewer">Viewer</option>
-                        <option value="account_admin">Account Admin</option>
+                        {[
+                          { value: "sales_executive", label: "Sales Executive" },
+                          { value: "telecaller", label: "Telecaller" },
+                          { value: "marketing", label: "Marketing" },
+                          { value: "manager", label: "Manager" },
+                          { value: "agent", label: "Agent" },
+                          { value: "viewer", label: "Viewer" },
+                          { value: "account_admin", label: "Account Admin" },
+                        ].map((opt) => {
+                          const rIsAdmin = isAdminRoleSlug(opt.value)
+                          const currentlyAdmin = isAdminRoleSlug(selectedStaff?.role)
+                          const editOptLocked = Boolean(
+                            !isSuperAdmin &&
+                              selectedStaff?.isActive &&
+                              ((rIsAdmin && !currentlyAdmin && isAdminSeatLimitReached) ||
+                                (!rIsAdmin && currentlyAdmin && isStaffSeatLimitReached))
+                          )
+                          return (
+                            <option key={opt.value} value={opt.value} disabled={editOptLocked}>
+                              {opt.label}
+                              {editOptLocked ? (rIsAdmin ? " - Admin Quota Full" : " - Staff Quota Full") : ""}
+                            </option>
+                          )
+                        })}
                       </>
                     )}
                   </select>
@@ -1122,6 +1384,15 @@ export default function StaffClient() {
           </div>
         </div>
       )}
+
+      <TrialUpgradeModal
+        open={upgradeModalOpen}
+        onClose={() => setUpgradeModalOpen(false)}
+        title="Expand Your Leads365 Team Seats"
+        subtitle="Request additional Admin or Staff seats or upgrade your subscription plan."
+        reason={upgradeReason}
+        targetPlan={accountEntitlements?.isTrial ? "Standard or Professional Plan" : "Seat Expansion / Upgrade"}
+      />
     </div>
   )
 }

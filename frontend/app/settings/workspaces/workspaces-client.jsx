@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation"
 import { apiClient } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
 import { toast } from "react-hot-toast"
+import TrialUpgradeModal from "@/components/trial-upgrade-modal"
 import {
   Building2,
   Users,
@@ -30,11 +31,19 @@ import {
   Globe,
   Copy,
   ExternalLink,
+  Sparkles,
 } from "lucide-react"
 
 export default function WorkspacesClient() {
   const router = useRouter()
-  const { user, isMultiWorkspaceEnabled, reloadWorkspaces } = useAuth()
+  const { user, isMultiWorkspaceEnabled, reloadWorkspaces, accountEntitlements } = useAuth()
+  const [upgradeModalOpen, setUpgradeModalOpen] = useState(false)
+  const isSubProjectsLocked = Boolean(
+    user?.role !== "super_admin" && accountEntitlements?.features?.subProjects === false
+  )
+  const currentPlanLabel =
+    accountEntitlements?.planName ||
+    (accountEntitlements?.isTrial ? "15-Day Free Trial" : "Standard Plan")
 
   // State
   const [loading, setLoading] = useState(true)
@@ -118,6 +127,11 @@ export default function WorkspacesClient() {
 
   // Toggle multi-workspace mode
   const handleToggleMode = async (enable) => {
+    if (enable && isSubProjectsLocked) {
+      toast.error(`Multi-Workspace / Sub-Projects are available on the Professional Plan.`)
+      setUpgradeModalOpen(true)
+      return
+    }
     try {
       setTogglingMode(true)
       const res = await apiClient.toggleWorkspaceMode(enable)
@@ -131,6 +145,9 @@ export default function WorkspacesClient() {
       }
     } catch (err) {
       toast.error(err.message || "Failed to toggle mode")
+      if (err?.code === "FEATURE_LOCKED_PLAN") {
+        setUpgradeModalOpen(true)
+      }
     } finally {
       setTogglingMode(false)
     }
@@ -138,6 +155,11 @@ export default function WorkspacesClient() {
 
   // Open create modal
   const openCreateModal = () => {
+    if (isSubProjectsLocked) {
+      toast.error("Creating sub-project workspaces requires the Professional Plan.")
+      setUpgradeModalOpen(true)
+      return
+    }
     setFormData({
       name: "",
       slug: "",
@@ -206,6 +228,9 @@ export default function WorkspacesClient() {
       }
     } catch (err) {
       toast.error(err.message || "Operation failed")
+      if (err?.code === "FEATURE_LOCKED_PLAN") {
+        setUpgradeModalOpen(true)
+      }
     } finally {
       setSubmitting(false)
     }
@@ -452,17 +477,55 @@ export default function WorkspacesClient() {
             <span>Refresh</span>
           </button>
 
-          {isModeEnabled && (
+          {isSubProjectsLocked ? (
             <button
-              onClick={openCreateModal}
-              className="inline-flex items-center space-x-1.5 px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-sm shadow-indigo-100 transition-colors cursor-pointer"
+              type="button"
+              onClick={() => setUpgradeModalOpen(true)}
+              title="Sub-projects available on Professional Plan"
+              className="inline-flex items-center space-x-1.5 px-4 py-2 text-xs font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition-colors cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
-              <span>Create Workspace</span>
+              <Lock className="w-3.5 h-3.5 text-amber-600" />
+              <span>Create Workspace (Pro)</span>
             </button>
+          ) : (
+            isModeEnabled && (
+              <button
+                onClick={openCreateModal}
+                className="inline-flex items-center space-x-1.5 px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-sm shadow-indigo-100 transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Create Workspace</span>
+              </button>
+            )
           )}
         </div>
       </div>
+
+      {isSubProjectsLocked && (
+        <div className="p-4 rounded-2xl bg-indigo-50/90 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-xl bg-indigo-600 text-white shrink-0">
+              <Lock className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-indigo-950">
+                Sub-projects &amp; Multi-Workspace Mode are available on the Professional Plan
+              </p>
+              <p className="text-xs text-indigo-800 mt-0.5">
+                Your current {currentPlanLabel} runs in single-workspace mode. Upgrade to the Professional Plan to create unlimited sub-projects, assign project-scoped teams, and connect custom domains.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setUpgradeModalOpen(true)}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors shrink-0 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Upgrade to Professional</span>
+          </button>
+        </div>
+      )}
 
       {/* Multi-Workspace SaaS Mode Status Banner */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200/90 shadow-2xs">
@@ -488,18 +551,37 @@ export default function WorkspacesClient() {
           </div>
 
           <button
-            onClick={() => handleToggleMode(!isModeEnabled)}
-            disabled={togglingMode}
-            className={`inline-flex items-center space-x-2 px-4 py-2 text-xs font-semibold rounded-xl border transition-colors cursor-pointer shrink-0 ${
-              isModeEnabled
-                ? "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
-                : "bg-indigo-600 text-white border-transparent hover:bg-indigo-700 shadow-sm"
+            type="button"
+            onClick={() => {
+              if (!isModeEnabled && isSubProjectsLocked) {
+                setUpgradeModalOpen(true)
+                return
+              }
+              handleToggleMode(!isModeEnabled)
+            }}
+            disabled={togglingMode || (!isModeEnabled && isSubProjectsLocked)}
+            title={
+              !isModeEnabled && isSubProjectsLocked
+                ? "Sub-projects available on Professional Plan"
+                : undefined
+            }
+            className={`inline-flex items-center space-x-2 px-4 py-2 text-xs font-semibold rounded-xl border transition-colors shrink-0 ${
+              !isModeEnabled && isSubProjectsLocked
+                ? "bg-slate-100 text-slate-500 border-slate-200 cursor-not-allowed opacity-80"
+                : isModeEnabled
+                ? "bg-white text-slate-700 border-slate-200 hover:bg-slate-50 cursor-pointer"
+                : "bg-indigo-600 text-white border-transparent hover:bg-indigo-700 shadow-sm cursor-pointer"
             }`}
           >
             {isModeEnabled ? (
               <>
                 <ToggleRight className="w-4 h-4 text-emerald-600" />
                 <span>Disable Multi-Workspace</span>
+              </>
+            ) : isSubProjectsLocked ? (
+              <>
+                <Lock className="w-4 h-4 text-amber-600" />
+                <span>Multi-Workspace Locked (Pro)</span>
               </>
             ) : (
               <>
@@ -1118,6 +1200,15 @@ export default function WorkspacesClient() {
           </div>
         </div>
       )}
+
+      <TrialUpgradeModal
+        open={upgradeModalOpen}
+        onClose={() => setUpgradeModalOpen(false)}
+        title="Unlock Multi-Workspace & Sub-Projects"
+        subtitle="Sub-projects, branch isolation, and custom workspace domains are included in the Professional Plan."
+        reason="Unlock Sub-Projects / Multi-Workspace"
+        targetPlan="Professional Plan"
+      />
     </div>
   )
 }

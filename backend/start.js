@@ -68,6 +68,7 @@ const {
 
 // CORS configuration supporting comma-separated FRONTEND_URL or local defaults
 const configuredFrontendUrls = parseAllowedOrigins(process.env.FRONTEND_URL || "")
+const configuredPublicWebsiteOrigins = parseAllowedOrigins(process.env.PUBLIC_WEBSITE_ORIGINS || "")
 
 const defaultLocalOrigins = [
   "http://localhost:3000",
@@ -142,6 +143,27 @@ const webhookCors = cors({
 })
 app.use("/api/integrations/leads/website", webhookCors)
 app.options("/api/integrations/leads/website", webhookCors)
+
+// Public CORS for external static marketing website trial signup (no credentials required)
+const publicTrialSignupCors = cors({
+  origin:
+    configuredPublicWebsiteOrigins.length > 0
+      ? (origin, callback) => {
+          if (!origin) return callback(null, true)
+          if (isOriginAllowed(origin, [...configuredPublicWebsiteOrigins, ...allowedOrigins], isDevelopment)) {
+            return callback(null, true)
+          }
+          return callback(null, false)
+        }
+      : "*",
+  methods: ["POST", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Accept", "Origin"],
+  credentials: false,
+  maxAge: 86400,
+  optionsSuccessStatus: 204,
+})
+app.options("/api/auth/trial-signup", publicTrialSignupCors)
+app.post("/api/auth/trial-signup", publicTrialSignupCors)
 
 const isDevelopment = process.env.NODE_ENV !== "production"
 
@@ -225,8 +247,18 @@ const corsOptionsDelegate = (req, callback) => {
 }
 
 // Apply CORS middleware - MUST RUN FIRST before any auth, CSRF, rate-limit, or redirect middleware
-app.options("*", cors(corsOptionsDelegate))
-app.use(cors(corsOptionsDelegate))
+const globalCorsMiddleware = cors(corsOptionsDelegate)
+const isPublicCustomCorsPath = (reqPath) =>
+  reqPath === "/api/auth/trial-signup" || reqPath === "/api/integrations/leads/website"
+
+app.options("*", (req, res, next) => {
+  if (isPublicCustomCorsPath(req.path)) return next()
+  return globalCorsMiddleware(req, res, next)
+})
+app.use((req, res, next) => {
+  if (isPublicCustomCorsPath(req.path)) return next()
+  return globalCorsMiddleware(req, res, next)
+})
 
 // Enforce HTTPS in production behind reverse proxies / balancers
 if (process.env.NODE_ENV === "production") {
@@ -312,6 +344,7 @@ app.use("/api", tenantContextMiddleware)
 // API routes
 app.use("/api/auth", authRoutes)
 app.use("/api/super-admin", superAdminRoutes)
+app.use("/api/superadmin", superAdminRoutes)
 app.use("/api/leads/import", leadImportRoutes)
 app.use("/api/leads", leadRoutes)
 app.use("/api/follow-ups", followUpRoutes)
@@ -345,13 +378,20 @@ const {
   streamCallRecording,
   streamRecordingByPath,
 } = require("./controllers/mobileController")
-const { authenticate } = require("./middleware/authMiddleware")
+const { authenticate, requireTenantFeature } = require("./middleware/authMiddleware")
 const { authenticateRecordingUpload } = require("./middleware/recordingAuthMiddleware")
 
 // Strictly authenticated recording access — prevents unauthenticated streaming or cross-tenant exposure
 app.get("/uploads/recordings/:tenantId/:fileName", checkDbConnection, authenticate, streamRecordingByPath)
 app.get("/api/calls/:callId/recording", checkDbConnection, authenticate, streamCallRecording)
-app.put("/api/calls/:callId/recording", checkDbConnection, recordingUploadLimiter, authenticateRecordingUpload, uploadMobileRecording)
+app.put(
+  "/api/calls/:callId/recording",
+  checkDbConnection,
+  recordingUploadLimiter,
+  authenticateRecordingUpload,
+  requireTenantFeature("callRecording"),
+  uploadMobileRecording,
+)
 app.post("/api/auth/refresh", mobileRefreshToken)
 
 app.use("/api/calls", callRoutes)
@@ -460,6 +500,19 @@ const startServer = async () => {
     console.log("⏳ Connecting to database before starting HTTP server...")
     await connectDB()
     console.log("✅ Database connected successfully.")
+
+    // Seed canonical subscription plans and migrate legacy active tenants onto Custom plan
+    try {
+      const { ensureDefaultSubscriptionPlansAndMigrateTenants } = require("./services/subscriptionPlanSeedService")
+      const planSyncRes = await ensureDefaultSubscriptionPlansAndMigrateTenants()
+      if (!planSyncRes?.skipped) {
+        console.log(
+          `✅ Subscription plans ready (${planSyncRes.plansCount} tier(s)); migrated ${planSyncRes.migratedCount} legacy active account(s).`,
+        )
+      }
+    } catch (planErr) {
+      console.warn("⚠️ Non-blocking subscription plan seed/migration notice:", planErr.message)
+    }
 
     // Pre-warm tenant custom domain CORS cache before listening
     try {

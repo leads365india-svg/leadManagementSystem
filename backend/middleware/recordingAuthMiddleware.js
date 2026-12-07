@@ -102,6 +102,9 @@ const authenticateRecordingUpload = async (req, res, next) => {
           code: "ACCOUNT_SUSPENDED",
         })
       }
+      if (account) {
+        req.tenantAccount = account
+      }
 
       if (decoded.deviceId) {
         const device = await Device.findOne({ _id: decoded.deviceId, tenantId: user.tenantId })
