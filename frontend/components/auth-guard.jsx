@@ -10,6 +10,7 @@ const PUBLIC_EXACT_ROUTES = new Set([
   "/portal/login",
   "/super-admin/login",
   "/login",
+  "/support",
 ])
 
 function isExemptRoute(pathname) {
@@ -18,8 +19,9 @@ function isExemptRoute(pathname) {
   // Root platform router handles its own redirection flow
   if (pathname === "/") return true
 
-  // Public login routes
+  // Public login & customer support portal routes
   if (PUBLIC_EXACT_ROUTES.has(pathname)) return true
+  if (pathname.startsWith("/support/")) return true
   if (pathname.startsWith("/portal/login")) return true
   if (pathname.startsWith("/super-admin/login")) return true
 

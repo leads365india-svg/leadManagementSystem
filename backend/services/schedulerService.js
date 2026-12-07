@@ -15,6 +15,7 @@ const Job = require("../models/Job")
 const schedules = new Map()
 let schedulerTimer = null
 let isRunning = false
+let isTickRunning = false
 
 /**
  * Registers a repeatable job schedule.
@@ -56,41 +57,47 @@ function registerSchedule({
  * Prevents queue flooding by verifying no pending or processing instance already exists.
  */
 async function tick() {
-  const now = Date.now()
+  if (isTickRunning) return
+  isTickRunning = true
+  try {
+    const now = Date.now()
 
-  for (const [id, schedule] of schedules.entries()) {
-    const isDue =
-      !schedule.lastEnqueuedAt ||
-      now - schedule.lastEnqueuedAt.getTime() >= schedule.intervalMs
+    for (const [id, schedule] of schedules.entries()) {
+      const isDue =
+        !schedule.lastEnqueuedAt ||
+        now - schedule.lastEnqueuedAt.getTime() >= schedule.intervalMs
 
-    if (isDue) {
-      try {
-        // Prevent stacking duplicate pending instances of the same recurring job
-        const existingActiveJob = await Job.findOne({
-          name: schedule.name,
-          tenantId: schedule.tenantId,
-          status: { $in: ["pending", "processing"] },
-        })
-
-        if (!existingActiveJob) {
-          const idempotencyKey = `recurring_${schedule.id}_${Math.floor(now / schedule.intervalMs)}`
-
-          await queue.addJob({
+      if (isDue) {
+        try {
+          // Prevent stacking duplicate pending instances of the same recurring job
+          const existingActiveJob = await Job.findOne({
             name: schedule.name,
-            payload: schedule.payload,
             tenantId: schedule.tenantId,
-            idempotencyKey,
-            priority: 0,
-            maxAttempts: 3,
+            status: { $in: ["pending", "processing"] },
           })
 
-          schedule.lastEnqueuedAt = new Date(now)
-          schedule.runsCount++
+          if (!existingActiveJob) {
+            const idempotencyKey = `recurring_${schedule.id}_${Math.floor(now / schedule.intervalMs)}`
+
+            await queue.addJob({
+              name: schedule.name,
+              payload: schedule.payload,
+              tenantId: schedule.tenantId,
+              idempotencyKey,
+              priority: 0,
+              maxAttempts: 3,
+            })
+
+            schedule.lastEnqueuedAt = new Date(now)
+            schedule.runsCount++
+          }
+        } catch (err) {
+          console.error(`Error dispatching scheduled job '${schedule.id}':`, err.message)
         }
-      } catch (err) {
-        console.error(`Error dispatching scheduled job '${schedule.id}':`, err.message)
       }
     }
+  } finally {
+    isTickRunning = false
   }
 }
 
@@ -181,6 +188,14 @@ registerSchedule({
   intervalMs: 60000, // Check every 60 seconds
   payload: { description: "Periodic callback reminder and due-status dispatcher" },
   runImmediately: true,
+})
+
+registerSchedule({
+  id: "ticket-sla-breach-scan",
+  name: "tickets.sla_breach_scan",
+  intervalMs: 15 * 60 * 1000, // Check every 15 minutes
+  payload: { batchSize: 100 },
+  runImmediately: false,
 })
 
 module.exports = {

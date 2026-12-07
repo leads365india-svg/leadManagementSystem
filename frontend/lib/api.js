@@ -1867,6 +1867,114 @@ class ApiClient {
     })
   }
 
+  // Support Tickets
+  async getTicketStats(requestOptions = {}) {
+    return this.request("/tickets/stats", {
+      method: "GET",
+      ...requestOptions,
+    })
+  }
+
+  async getTickets(params = {}, requestOptions = {}) {
+    const query = new URLSearchParams()
+    Object.entries(params || {}).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== "") {
+        query.append(key, String(value))
+      }
+    })
+    const queryString = query.toString()
+    return this.request(`/tickets${queryString ? `?${queryString}` : ""}`, {
+      method: "GET",
+      ...requestOptions,
+    })
+  }
+
+  async createTicket(payload) {
+    return this.request("/tickets", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    })
+  }
+
+  async getTicketById(id, requestOptions = {}) {
+    return this.request(`/tickets/${encodeURIComponent(id)}`, {
+      method: "GET",
+      ...requestOptions,
+    })
+  }
+
+  async updateTicket(id, payload) {
+    return this.request(`/tickets/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    })
+  }
+
+  async addTicketMessage(id, payload) {
+    return this.request(`/tickets/${encodeURIComponent(id)}/messages`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    })
+  }
+
+  async deleteTicket(id) {
+    return this.request(`/tickets/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    })
+  }
+
+  // Public Support Portal (unauthenticated — custom domain or tenantSlug)
+  async getPublicTicketPortalConfig({ tenantSlug = "", workspaceSlug = "" } = {}, requestOptions = {}) {
+    const query = new URLSearchParams()
+    if (tenantSlug && String(tenantSlug).trim()) {
+      query.set("tenant", String(tenantSlug).trim())
+    }
+    if (workspaceSlug && String(workspaceSlug).trim()) {
+      query.set("workspace", String(workspaceSlug).trim())
+    }
+    const qs = query.toString()
+    const response = await fetch(`${API_BASE_URL}/public/tickets/config${qs ? `?${qs}` : ""}`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal: requestOptions?.signal,
+    })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok) {
+      const err = new Error(data?.message || data?.error || "Support portal not found")
+      err.status = response.status
+      throw err
+    }
+    return data
+  }
+
+  async submitPublicTicket(payload) {
+    const response = await fetch(`${API_BASE_URL}/public/tickets`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload || {}),
+    })
+    const data = await response.json().catch(() => ({}))
+    if (response.status === 429) {
+      const retryAfter = response.headers?.get ? response.headers.get("retry-after") : null
+      return {
+        success: false,
+        status: 429,
+        isRateLimit: true,
+        retryAfter: retryAfter || data?.retryAfterSeconds || null,
+        error: data?.message || data?.error || "Too many support requests. Please try again later.",
+      }
+    }
+    if (!response.ok) {
+      const err = new Error(data?.message || data?.error || `HTTP ${response.status}`)
+      err.status = response.status
+      throw err
+    }
+    return data
+  }
+
 }
 
 export const apiClient = new ApiClient()

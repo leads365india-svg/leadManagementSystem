@@ -50,6 +50,7 @@ import {
   Bell,
   FileText,
   Mail,
+  Ticket,
   PanelLeftClose,
   PanelLeftOpen,
   MoreHorizontal,
@@ -89,6 +90,23 @@ const NAV_CATEGORIES = [
         description: "Complete database of sales inquiries",
         icon: Users,
         permission: "leads.view*",
+      },
+    ],
+  },
+  {
+    id: "tickets",
+    label: "Support Tickets",
+    icon: Ticket,
+    href: "/tickets",
+    permission: "tickets.view*",
+    items: [
+      {
+        id: "tickets-manage",
+        label: "Support Tickets",
+        href: "/tickets",
+        description: "Track customer issues and SLAs",
+        icon: Ticket,
+        permission: "tickets.view*",
       },
     ],
   },
@@ -355,6 +373,8 @@ export function isCrmSidebarHiddenPath(pathname) {
   if (!pathname) return false
   return (
     pathname === "/" ||
+    pathname === "/support" ||
+    pathname.startsWith("/support/") ||
     pathname.startsWith("/super-admin") ||
     pathname.startsWith("/portal/login") ||
     pathname === "/login"
@@ -400,6 +420,7 @@ function getCrmPageTitle(pathname, fallback = "CRM") {
   if (pathname === "/leads/new" || pathname === "/portal/leads/new") return "Add New Lead"
   if (pathname.startsWith("/portal/leads")) return "Leads Pipeline"
   if (pathname.startsWith("/leads")) return "Manage Leads"
+  if (pathname.startsWith("/tickets")) return "Support Tickets"
   if (pathname.startsWith("/dashboard/ai-call-intelligence")) return "AI Call Intelligence"
   if (pathname.startsWith("/dashboard/ai-sales-intelligence")) return "AI Sales Intelligence"
 

@@ -67,6 +67,11 @@ const ALLOWED_ACTIVITY_TYPES = [
   "email.failed",
   "deal.amount_updated",
   "deal.closed_won",
+  "ticket.created",
+  "ticket.updated",
+  "ticket.assigned",
+  "ticket.resolved",
+  "ticket.closed",
   // Short aliases for convenience
   "created",
   "status_changed",

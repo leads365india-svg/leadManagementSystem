@@ -19,6 +19,7 @@ const shouldSkipDashboardRateLimit = (req) => {
   const urlPath = normalizeRequestPath(req)
   return (
     urlPath.startsWith("/api/integrations") ||
+    urlPath.startsWith("/api/public/tickets") ||
     urlPath.startsWith("/api/auth") ||
     urlPath.startsWith("/api/health") ||
     urlPath === "/health" ||
@@ -232,12 +233,41 @@ const recordingUploadLimiter = rateLimit({
 })
 recordingUploadLimiter.keyGenerator = recordingUploadKeyGenerator
 
+// 6. Public Support Ticket Limiter: Strict IP-based throttle for unauthenticated submissions
+const PUBLIC_TICKET_WINDOW_MS = 15 * 60 * 1000 // 15 minutes
+const publicTicketKeyGenerator = (req) => `public_tkt_ip_${req.ip || "unknown_ip"}`
+const publicTicketLimiter = rateLimit({
+  windowMs: PUBLIC_TICKET_WINDOW_MS,
+  max: 10,
+  keyGenerator: publicTicketKeyGenerator,
+  skip: (req) => req.method === "OPTIONS",
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res, _next, options) => {
+    const resetTime = req.rateLimit?.resetTime
+    const retryAfterSeconds =
+      resetTime instanceof Date
+        ? Math.max(1, Math.ceil((resetTime.getTime() - Date.now()) / 1000))
+        : Math.max(1, Math.ceil((options?.windowMs || PUBLIC_TICKET_WINDOW_MS) / 1000))
+
+    res.setHeader("Retry-After", String(retryAfterSeconds))
+    return res.status(options?.statusCode || 429).json({
+      success: false,
+      message: "Too many support requests. Please try again later.",
+      code: "PUBLIC_TICKET_RATE_LIMITED",
+      retryAfterSeconds,
+    })
+  },
+})
+publicTicketLimiter.keyGenerator = publicTicketKeyGenerator
+
 module.exports = {
   dashboardLimiter,
   authLimiter,
   integrationLimiter,
   mobileLimiter,
   recordingUploadLimiter,
+  publicTicketLimiter,
   getAuthenticatedRateKey,
   createRateLimitHandler,
 }

@@ -446,12 +446,127 @@ const clearDispatchedHistory = () => {
 
 const isConfigured = () => isFirebaseInitialized
 
+async function dispatchTicketNotification({
+  eventType,
+  title,
+  body,
+  data = {},
+  ticket,
+  agentId,
+  tenantId,
+}) {
+  try {
+    if (!ticket || !agentId || agentId === "unassigned") return null
+
+    let tokens = []
+    if (mongoose.Types.ObjectId.isValid(agentId)) {
+      const query = {
+        userId: agentId,
+        status: "ACTIVE",
+        fcmToken: { $ne: null, $exists: true },
+      }
+      if (tenantId) query.tenantId = tenantId
+
+      const devices = await Device.find(query)
+        .setOptions({ skipTenantFilter: true })
+        .lean()
+      tokens = devices.map((d) => d.fcmToken).filter(Boolean)
+    }
+
+    const ticketIdStr = ticket._id ? ticket._id.toString() : String(ticket.id || "")
+    const payload = {
+      notification: {
+        title,
+        body,
+      },
+      data: {
+        eventType,
+        type: eventType,
+        ticketId: ticketIdStr,
+        ticketNumber: String(ticket.ticketNumber || ""),
+        subject: String(ticket.subject || ""),
+        priority: String(ticket.priority || "medium"),
+        status: String(ticket.status || "open"),
+        timestamp: String(Date.now()),
+        ...data,
+      },
+    }
+
+    const record = {
+      type: eventType,
+      agentId: String(agentId),
+      tenantId: tenantId || ticket.tenantId || null,
+      ticketId: ticketIdStr,
+      ticketNumber: ticket.ticketNumber || "",
+      deviceCount: tokens.length,
+      tokens,
+      payload,
+      timestamp: Date.now(),
+      sentViaFirebase: false,
+    }
+
+    if (isFirebaseInitialized && firebaseAdmin && tokens.length > 0) {
+      try {
+        await firebaseAdmin.messaging().sendEachForMulticast({
+          tokens,
+          notification: payload.notification,
+          data: payload.data,
+        })
+        record.sentViaFirebase = true
+      } catch (err) {
+        record.firebaseError = err.message
+      }
+    }
+
+    dispatchedHistory.push(record)
+    if (dispatchedHistory.length > 100) dispatchedHistory.shift()
+    return record
+  } catch (error) {
+    console.error(`Error sending ticket notification (${eventType}):`, error.message)
+    return null
+  }
+}
+
+const sendTicketAssignedNotification = async ({ ticket, agentId, tenantId, assignedBy = null }) => {
+  if (!ticket) return null
+  const ticketNum = ticket.ticketNumber || ""
+  return dispatchTicketNotification({
+    eventType: "TICKET_ASSIGNED",
+    title: `Ticket #${ticketNum} assigned to you`,
+    body: `${ticket.subject || "Support Ticket"} (${ticket.priority || "medium"})`,
+    data: {
+      assignedBy: assignedBy ? String(assignedBy) : "",
+    },
+    ticket,
+    agentId,
+    tenantId,
+  })
+}
+
+const sendTicketSlaBreachedNotification = async ({ ticket, agentId, tenantId }) => {
+  if (!ticket) return null
+  const ticketNum = ticket.ticketNumber || ""
+  return dispatchTicketNotification({
+    eventType: "TICKET_SLA_BREACHED",
+    title: `SLA Breached: Ticket #${ticketNum}`,
+    body: `Overdue ${ticket.priority || "medium"} ticket: ${ticket.subject || "Support Ticket"}`,
+    data: {
+      slaDueAt: ticket.slaDueAt ? new Date(ticket.slaDueAt).toISOString() : "",
+    },
+    ticket,
+    agentId,
+    tenantId,
+  })
+}
+
 module.exports = {
   sendLeadAssignedNotification,
   sendLeadReassignedAwayNotification,
   sendCallbackScheduledNotification,
   sendCallbackReminderNotification,
   sendCallbackRescheduledNotification,
+  sendTicketAssignedNotification,
+  sendTicketSlaBreachedNotification,
   getDispatchedHistory,
   clearDispatchedHistory,
   isConfigured,

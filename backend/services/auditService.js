@@ -53,6 +53,13 @@ const AUDIT_ACTIONS = {
   RECORDING_LISTEN: "recording.listen",
   RECORDING_DOWNLOAD: "recording.download",
   RECORDING_DELETE: "recording.delete",
+
+  // Support Tickets
+  TICKET_CREATE: "ticket.create",
+  TICKET_UPDATE: "ticket.update",
+  TICKET_ASSIGN: "ticket.assign",
+  TICKET_REPLY: "ticket.reply",
+  TICKET_DELETE: "ticket.delete",
 }
 
 /**

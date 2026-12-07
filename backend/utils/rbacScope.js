@@ -26,6 +26,9 @@ const LEGACY_PERMISSION_MAP = {
   "calls.manage": "calls.log",
   "users.view": "staff.view",
   "users.manage": "staff.manage",
+  "tickets.view": "tickets.view",
+  "tickets.edit": "tickets.edit",
+  "tickets.delete": "tickets.delete",
 }
 
 /**
@@ -176,12 +179,14 @@ const hasPermission = (user, requiredPermission, requiredScope = null) => {
  */
 const getTeamMemberContext = async (user) => {
   if (!user || !user.id) {
-    return { memberIds: [], memberNames: [] }
+    return { memberIds: [], memberNames: [], memberEmails: [], teamIds: [] }
   }
 
   const teamQueries = []
+  const teamIdSet = new Set()
   if (user.teamId && mongoose.Types.ObjectId.isValid(user.teamId)) {
     teamQueries.push({ _id: user.teamId })
+    teamIdSet.add(user.teamId.toString())
   }
   if (mongoose.Types.ObjectId.isValid(user.id)) {
     teamQueries.push({ managerId: user.id })
@@ -191,6 +196,8 @@ const getTeamMemberContext = async (user) => {
     return {
       memberIds: [user.id.toString()],
       memberNames: [user.name || ""].filter(Boolean),
+      memberEmails: [user.email || ""].filter(Boolean),
+      teamIds: [],
     }
   }
 
@@ -203,6 +210,9 @@ const getTeamMemberContext = async (user) => {
 
   const memberIdSet = new Set([user.id.toString()])
   for (const t of teams) {
+    if (t._id) {
+      teamIdSet.add(t._id.toString())
+    }
     if (t.managerId) {
       memberIdSet.add(t.managerId.toString())
     }
@@ -214,6 +224,7 @@ const getTeamMemberContext = async (user) => {
   }
 
   const memberIds = Array.from(memberIdSet)
+  const teamIds = Array.from(teamIdSet)
 
   // Retrieve user names for string-based assignedTo field matching
   const memberUsers = await User.find({
@@ -226,7 +237,7 @@ const getTeamMemberContext = async (user) => {
   const memberNames = memberUsers.map((u) => u.name).filter(Boolean)
   const memberEmails = memberUsers.map((u) => u.email).filter(Boolean)
 
-  return { memberIds, memberNames, memberEmails }
+  return { memberIds, memberNames, memberEmails, teamIds }
 }
 
 /**
@@ -285,6 +296,30 @@ const scopeFilter = async (user, resourceType, action = "view") => {
   const userEmail = user.email || ""
 
   if (scope === "team") {
+    if (resourceType === "tickets") {
+      const { memberIds, teamIds } = await getTeamMemberContext(user)
+      const memberObjIds = memberIds
+        .filter((id) => mongoose.Types.ObjectId.isValid(id))
+        .map((id) => new mongoose.Types.ObjectId(id))
+      if (userObjId && !memberObjIds.some((id) => id.equals(userObjId))) {
+        memberObjIds.push(userObjId)
+      }
+      const teamObjIds = (teamIds || [])
+        .filter((id) => mongoose.Types.ObjectId.isValid(id))
+        .map((id) => new mongoose.Types.ObjectId(id))
+
+      const ticketTeamConditions = []
+      if (memberObjIds.length > 0) {
+        ticketTeamConditions.push({ assignedTo: { $in: memberObjIds } })
+        ticketTeamConditions.push({ createdBy: { $in: memberObjIds } })
+      }
+      if (teamObjIds.length > 0) {
+        ticketTeamConditions.push({ teamId: { $in: teamObjIds } })
+      }
+
+      return ticketTeamConditions.length > 0 ? { $or: ticketTeamConditions } : { _id: null }
+    }
+
     const { memberIds, memberNames, memberEmails } = await getTeamMemberContext(user)
 
     const conditions = []
@@ -322,6 +357,15 @@ const scopeFilter = async (user, resourceType, action = "view") => {
   }
 
   // scope === "own"
+  if (resourceType === "tickets") {
+    if (!userObjId) {
+      return { _id: null }
+    }
+    return {
+      $or: [{ assignedTo: userObjId }, { createdBy: userObjId }],
+    }
+  }
+
   const ownConditions = []
   if (userIdStr) {
     ownConditions.push({ assignedStaffId: userIdStr })
@@ -389,7 +433,11 @@ const checkDirectObjectAccess = async (user, doc, resourceType, action = "view")
 
   // Resolve user scope for this action
   let scope = getUserScope(userPerms || [], resourceType, action)
-  if (!scope && (action === "edit" || action === "delete" || action === "manage")) {
+  if (
+    !scope &&
+    resourceType !== "tickets" &&
+    (action === "edit" || action === "delete" || action === "manage")
+  ) {
     // If no specific edit/delete scope, check if general permission exists
     scope = getUserScope(userPerms || [], resourceType, "view")
   }
@@ -402,12 +450,56 @@ const checkDirectObjectAccess = async (user, doc, resourceType, action = "view")
     return { allowed: true }
   }
 
+  const extractIdString = (val) => {
+    if (!val) return ""
+    if (typeof val === "object" && val._id) return val._id.toString()
+    return val.toString()
+  }
+
   const userIdStr = (user.id || user._id || "").toString()
+
+  if (resourceType === "tickets") {
+    const docAssignedToId = extractIdString(doc.assignedTo)
+    const docCreatedById = extractIdString(doc.createdBy)
+    const docTeamId = extractIdString(doc.teamId)
+
+    const isDirectOwner =
+      (docAssignedToId && docAssignedToId === userIdStr) ||
+      (docCreatedById && docCreatedById === userIdStr)
+
+    if (scope === "own") {
+      if (isDirectOwner) {
+        return { allowed: true }
+      }
+      return { allowed: false, reason: "Access denied. Record is outside your assigned personal scope" }
+    }
+
+    if (scope === "team") {
+      if (isDirectOwner) {
+        return { allowed: true }
+      }
+
+      const { memberIds, teamIds } = await getTeamMemberContext(user)
+      const isTeamRecord =
+        (docAssignedToId && memberIds.includes(docAssignedToId)) ||
+        (docCreatedById && memberIds.includes(docCreatedById)) ||
+        (docTeamId && Array.isArray(teamIds) && teamIds.includes(docTeamId))
+
+      if (isTeamRecord) {
+        return { allowed: true }
+      }
+
+      return { allowed: false, reason: "Access denied. Record is outside your assigned team scope" }
+    }
+
+    return { allowed: false, reason: "Scope verification failed" }
+  }
+
   const docAgentId = (doc.agentId || "").toString()
   const docAssignedStaffId = (doc.assignedStaffId || "").toString()
   const docOwnerId = (doc.ownerId || "").toString()
-  const docAssignedTo = (doc.assignedTo || "").trim().toLowerCase()
-  const docCreatedBy = (doc.createdBy || "").trim().toLowerCase()
+  const docAssignedTo = typeof doc.assignedTo === "string" ? doc.assignedTo.trim().toLowerCase() : ""
+  const docCreatedBy = typeof doc.createdBy === "string" ? doc.createdBy.trim().toLowerCase() : ""
 
   const isDirectOwner =
     (docAgentId && docAgentId === userIdStr) ||

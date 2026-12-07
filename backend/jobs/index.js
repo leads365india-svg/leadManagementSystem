@@ -173,6 +173,18 @@ function registerAllHandlers() {
     const { checkAndDispatchDueReminders } = require("../services/aiCallbackScheduling.service")
     return await checkAndDispatchDueReminders()
   })
+
+  // 9. Support Ticket SLA Breach Scanner Handler
+  queue.registerHandler("tickets.sla_breach_scan", async (job) => {
+    try {
+      const { scanAndNotifyBreachedTickets } = require("../services/ticketSlaMonitor.service")
+      const batchSize = Number(job?.payload?.batchSize) || 100
+      return await scanAndNotifyBreachedTickets({ batchSize })
+    } catch (err) {
+      console.warn("[Jobs] Non-fatal tickets.sla_breach_scan error:", err.message)
+      return { error: err.message, scanned: 0, breachedCount: 0, ticketIds: [] }
+    }
+  })
 }
 
 module.exports = {

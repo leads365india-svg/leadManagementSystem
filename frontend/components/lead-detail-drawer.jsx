@@ -55,7 +55,17 @@ import {
   Download,
   Archive,
   AlertTriangle,
+  Ticket,
 } from "lucide-react"
+import CreateTicketModal from "@/components/create-ticket-modal"
+import TicketDetailDrawer from "@/components/ticket-detail-drawer"
+import {
+  TICKET_STATUS_META,
+  TICKET_PRIORITY_META,
+  getSlaStatusInfo,
+  getEntityId,
+  formatTicketDateTime,
+} from "@/lib/ticket-ui"
 
 // Status styling configuration
 const STATUS_CONFIG = {
@@ -104,6 +114,8 @@ export default function LeadDetailDrawer({
   const canDeleteDocument = typeof hasPermission === "function"
     ? (hasPermission("leads.delete*") || hasPermission("leads.delete") || hasPermission("leads.edit*") || user?.role === "super_admin" || user?.role === "account_admin")
     : true
+  const canViewTickets = typeof hasPermission === "function" ? hasPermission("tickets.view") : false
+  const canCreateTicket = typeof hasPermission === "function" ? hasPermission("tickets.create") : false
 
   const [activeTab, setActiveTab] = useState("timeline") // "timeline" | "notes" | "followups" | "calls" | "details"
   const [lead, setLead] = useState(initialLead || null)
@@ -130,6 +142,77 @@ export default function LeadDetailDrawer({
 
   // Staff Assignment State
   const [staffList, setStaffList] = useState([])
+  const [leadTickets, setLeadTickets] = useState([])
+  const [leadTicketsLoading, setLeadTicketsLoading] = useState(false)
+  const [leadTicketsLoaded, setLeadTicketsLoaded] = useState(false)
+  const [leadTicketsError, setLeadTicketsError] = useState("")
+  const [showCreateTicketModal, setShowCreateTicketModal] = useState(false)
+  const [activeTicketId, setActiveTicketId] = useState(null)
+  const [activeTicketInitial, setActiveTicketInitial] = useState(null)
+  const [defaultCallForTicket, setDefaultCallForTicket] = useState(null)
+  const [defaultWhatsAppForTicket, setDefaultWhatsAppForTicket] = useState(null)
+  const leadTicketsAbortRef = useRef(null)
+
+  const fetchLeadTickets = useCallback(async () => {
+    if (!leadId || !canViewTickets) return
+
+    if (leadTicketsAbortRef.current) {
+      leadTicketsAbortRef.current.abort()
+    }
+    const controller = new AbortController()
+    leadTicketsAbortRef.current = controller
+
+    try {
+      setLeadTicketsLoading(true)
+      setLeadTicketsError("")
+      const res = await apiClient.getTickets(
+        { leadId, limit: 50 },
+        { signal: controller.signal }
+      )
+      if (controller.signal.aborted) return
+      const payload = res?.data || res || {}
+      const list = Array.isArray(payload.tickets)
+        ? payload.tickets
+        : Array.isArray(res?.tickets)
+        ? res.tickets
+        : []
+      setLeadTickets(list)
+      setLeadTicketsLoaded(true)
+    } catch (err) {
+      if (err?.name === "AbortError" || controller.signal.aborted) return
+      setLeadTicketsError(err?.message || "Failed to load tickets for this lead.")
+    } finally {
+      if (!controller.signal.aborted) {
+        setLeadTicketsLoading(false)
+      }
+    }
+  }, [leadId, canViewTickets])
+
+  useEffect(() => {
+    setLeadTickets([])
+    setLeadTicketsLoaded(false)
+    setLeadTicketsError("")
+    setShowCreateTicketModal(false)
+    setActiveTicketId(null)
+    setActiveTicketInitial(null)
+    setDefaultCallForTicket(null)
+    setDefaultWhatsAppForTicket(null)
+    return () => {
+      if (leadTicketsAbortRef.current) {
+        leadTicketsAbortRef.current.abort()
+      }
+    }
+  }, [isOpen, leadId])
+
+  useEffect(() => {
+    if (!isOpen || !leadId || !canViewTickets || activeTab !== "tickets") return
+    fetchLeadTickets()
+    return () => {
+      if (leadTicketsAbortRef.current) {
+        leadTicketsAbortRef.current.abort()
+      }
+    }
+  }, [isOpen, leadId, canViewTickets, activeTab, fetchLeadTickets])
   const [isAssigningStaff, setIsAssigningStaff] = useState(false)
 
   // Document & Quotation State (Phases 1 & 4)
@@ -1386,6 +1469,17 @@ export default function LeadDetailDrawer({
 
               {/* Action buttons on header */}
               <div className="flex items-center space-x-1.5 shrink-0">
+                {canCreateTicket && (lead || initialLead) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateTicketModal(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-semibold transition-colors cursor-pointer"
+                    title="Raise a support ticket for this lead"
+                  >
+                    <Ticket className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">+ Raise Ticket</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={fetchLeadDetails}
@@ -1541,6 +1635,26 @@ export default function LeadDetailDrawer({
                 </span>
               )}
             </button>
+
+            {canViewTickets && (
+              <button
+                type="button"
+                onClick={() => setActiveTab("tickets")}
+                className={`py-2.5 px-2.5 sm:px-3 border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === "tickets"
+                    ? "border-indigo-600 text-indigo-600 font-bold"
+                    : "border-transparent text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <Ticket className="w-3.5 h-3.5 shrink-0" />
+                <span>Tickets</span>
+                {leadTicketsLoaded && leadTickets.length > 0 && (
+                  <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] bg-indigo-50 text-indigo-700 font-bold leading-none">
+                    {leadTickets.length}
+                  </span>
+                )}
+              </button>
+            )}
 
             <button
               type="button"
@@ -2090,6 +2204,35 @@ export default function LeadDetailDrawer({
                               })()}
                               <span>•</span>
                               <span>{c.startedAt ? new Date(c.startedAt).toLocaleString() : "—"}</span>
+                              {canCreateTicket && (c._id || c.id) && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const callPhone = c.number || c.phoneNumber || lead?.phone || ""
+                                    const callDir = c.direction || c.callDirection || ""
+                                    setDefaultWhatsAppForTicket(null)
+                                    setDefaultCallForTicket({
+                                      callId: c._id || c.id,
+                                      subject: `Call follow-up support (${callPhone || lead?.name || "Customer"})`,
+                                      description: [
+                                        `Converted from ${callDir ? `${String(callDir).toLowerCase()} ` : ""}call${callPhone ? ` (${callPhone})` : ""}`,
+                                        c.disposition ? `Disposition: ${c.disposition}` : "",
+                                        c.notes ? `Notes: ${c.notes}` : "",
+                                      ]
+                                        .filter(Boolean)
+                                        .join("\n"),
+                                      customerName: lead?.name || "",
+                                      customerPhone: callPhone,
+                                    })
+                                    setShowCreateTicketModal(true)
+                                  }}
+                                  className="inline-flex items-center gap-1 ml-1 px-2 py-0.5 rounded-md bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 border border-slate-200 hover:border-indigo-200 text-[10px] font-semibold transition-colors cursor-pointer"
+                                  title="Convert call log to support ticket"
+                                >
+                                  <Ticket className="w-3 h-3" />
+                                  <span>Convert to Ticket</span>
+                                </button>
+                              )}
                             </div>
                           </div>
                           {/* Embedded In-Browser Audio Player (Phase 19) */}
@@ -2530,6 +2673,140 @@ export default function LeadDetailDrawer({
               </div>
             )}
 
+            {/* TAB: LINKED SUPPORT TICKETS */}
+            {activeTab === "tickets" && canViewTickets && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-900">
+                      Support Tickets
+                    </h4>
+                    <p className="text-xs text-slate-500">
+                      Tickets linked to this lead
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={fetchLeadTickets}
+                      disabled={leadTicketsLoading}
+                      className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                      title="Refresh linked tickets"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${
+                          leadTicketsLoading ? "animate-spin text-indigo-600" : ""
+                        }`}
+                      />
+                    </button>
+                    {canCreateTicket && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCreateTicketModal(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Ticket className="w-3.5 h-3.5" />
+                        <span>+ Raise Ticket</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {leadTicketsError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center justify-between gap-2">
+                    <span>{leadTicketsError}</span>
+                    <button
+                      type="button"
+                      onClick={fetchLeadTickets}
+                      className="px-2 py-1 rounded bg-white border border-rose-200 font-semibold cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                {leadTicketsLoading && !leadTicketsLoaded ? (
+                  <div className="py-10 text-center text-xs text-slate-500">
+                    Loading linked tickets...
+                  </div>
+                ) : leadTickets.length === 0 ? (
+                  <div className="py-10 px-4 rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 text-center space-y-2.5">
+                    <Ticket className="w-7 h-7 text-slate-300 mx-auto" />
+                    <div className="text-xs font-semibold text-slate-700">
+                      No support tickets linked to this lead yet
+                    </div>
+                    {canCreateTicket && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCreateTicketModal(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Ticket className="w-3.5 h-3.5" />
+                        <span>Raise First Ticket</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {leadTickets.map((tkt) => {
+                      const tid = getEntityId(tkt)
+                      const statusMeta =
+                        TICKET_STATUS_META[tkt.status] || TICKET_STATUS_META.open
+                      const priorityMeta =
+                        TICKET_PRIORITY_META[tkt.priority] ||
+                        TICKET_PRIORITY_META.medium
+                      const sla = getSlaStatusInfo(tkt)
+
+                      return (
+                        <button
+                          key={tid}
+                          type="button"
+                          onClick={() => {
+                            setActiveTicketId(tid)
+                            setActiveTicketInitial(tkt)
+                          }}
+                          className="w-full text-left p-3.5 rounded-xl border border-slate-200 bg-white hover:border-indigo-300 hover:bg-indigo-50/30 transition-all cursor-pointer space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-[11px] font-bold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-100">
+                              #{tkt.ticketNumber}
+                            </span>
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border ${sla.pillClass}`}
+                            >
+                              {sla.label}
+                            </span>
+                          </div>
+                          <div className="text-xs font-bold text-slate-900">
+                            {tkt.subject}
+                          </div>
+                          <div className="flex items-center flex-wrap gap-1.5 text-[11px]">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold border ${statusMeta.badgeClass}`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotClass}`}
+                              />
+                              <span>{statusMeta.label}</span>
+                            </span>
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-full font-semibold border ${priorityMeta.badgeClass}`}
+                            >
+                              {priorityMeta.label}
+                            </span>
+                            <span className="text-slate-500 ml-auto">
+                              {tkt.assignedTo?.name || "Unassigned"} ·{" "}
+                              {formatTicketDateTime(tkt.updatedAt || tkt.createdAt)}
+                            </span>
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* TAB: WHATSAPP MESSAGE MIRROR */}
             {activeTab === "whatsapp" && (
               <div className="flex flex-col h-[580px] max-h-[72vh] bg-slate-50 border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
@@ -2656,6 +2933,40 @@ export default function LeadDetailDrawer({
                                 )}
                               </div>
                             </div>
+                            {canCreateTicket && (msg._id || msg.id) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const rawText = (msg.body || "").trim()
+                                  const compact = rawText.replace(/\s+/g, " ")
+                                  const peerPhone =
+                                    (msg.direction === "inbound"
+                                      ? msg.senderPhone
+                                      : msg.recipientPhone) ||
+                                    msg.normalizedPhone ||
+                                    lead?.phone ||
+                                    ""
+                                  setDefaultCallForTicket(null)
+                                  setDefaultWhatsAppForTicket({
+                                    whatsappMessageId: msg._id || msg.id,
+                                    subject: compact
+                                      ? compact.length > 120
+                                        ? `${compact.slice(0, 117)}...`
+                                        : compact
+                                      : `WhatsApp support (${peerPhone || lead?.name || "Customer"})`,
+                                    description: rawText,
+                                    customerName: lead?.name || "",
+                                    customerPhone: peerPhone,
+                                  })
+                                  setShowCreateTicketModal(true)
+                                }}
+                                className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 border border-transparent hover:border-indigo-200 transition-colors cursor-pointer"
+                                title="Convert WhatsApp message to support ticket"
+                              >
+                                <Ticket className="w-2.5 h-2.5" />
+                                <span>Convert to Ticket</span>
+                              </button>
+                            )}
                           </div>
                         )
                       })}
@@ -3400,6 +3711,71 @@ export default function LeadDetailDrawer({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Create Ticket Modal */}
+      {showCreateTicketModal && (
+        <CreateTicketModal
+          isOpen={showCreateTicketModal}
+          onClose={() => {
+            setShowCreateTicketModal(false)
+            setDefaultCallForTicket(null)
+            setDefaultWhatsAppForTicket(null)
+          }}
+          defaultLead={lead || initialLead}
+          defaultCall={defaultCallForTicket}
+          defaultWhatsAppMessage={defaultWhatsAppForTicket}
+          staffList={staffList}
+          onCreated={(created) => {
+            if (created) {
+              setLeadTickets((prev) => [
+                created,
+                ...prev.filter((t) => getEntityId(t) !== getEntityId(created)),
+              ])
+              setLeadTicketsLoaded(true)
+            }
+            if (canViewTickets) {
+              setActiveTab("tickets")
+            }
+            toast.success(
+              created?.ticketNumber
+                ? `Ticket #${created.ticketNumber} created`
+                : "Support ticket created"
+            )
+            fetchLeadDetails?.()
+          }}
+        />
+      )}
+
+      {/* Linked Ticket Detail Drawer */}
+      {activeTicketId && (
+        <TicketDetailDrawer
+          isOpen={Boolean(activeTicketId)}
+          ticketId={activeTicketId}
+          initialTicket={activeTicketInitial}
+          staffList={staffList}
+          onClose={() => {
+            setActiveTicketId(null)
+            setActiveTicketInitial(null)
+          }}
+          onTicketUpdated={(updated) => {
+            if (!updated) {
+              fetchLeadTickets()
+              return
+            }
+            const updatedId = getEntityId(updated)
+            setLeadTickets((prev) =>
+              prev.map((row) =>
+                getEntityId(row) === updatedId ? updated : row
+              )
+            )
+          }}
+          onTicketDeleted={(deletedId) => {
+            setLeadTickets((prev) =>
+              prev.filter((row) => getEntityId(row) !== deletedId)
+            )
+          }}
+        />
       )}
     </div>
   )

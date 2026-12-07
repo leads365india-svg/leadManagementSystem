@@ -661,6 +661,7 @@ const verifyCSRF = (allowedOrigins = []) => {
       req.originalUrl &&
       (req.originalUrl.includes("/integrations/leads/website") ||
         req.originalUrl.includes("/integrations/webhooks") ||
+        req.originalUrl.includes("/public/tickets") ||
         req.originalUrl.includes("/webhooks/") ||
         req.originalUrl.includes("/auth/login") ||
         req.originalUrl.includes("/super-admin/login"))
