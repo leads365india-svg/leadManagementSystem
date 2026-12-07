@@ -185,6 +185,18 @@ function registerAllHandlers() {
       return { error: err.message, scanned: 0, breachedCount: 0, ticketIds: [] }
     }
   })
+
+  // 10. Inventory Low-Stock Alert Scanner Handler
+  queue.registerHandler("inventory.low_stock_scan", async (job) => {
+    try {
+      const { scanAndNotifyLowStockProducts } = require("../services/inventoryStockAlert.service")
+      const batchSize = Number(job?.payload?.batchSize) || 100
+      return await scanAndNotifyLowStockProducts({ batchSize })
+    } catch (err) {
+      console.warn("[Jobs] Non-fatal inventory.low_stock_scan error:", err.message)
+      return { error: err.message, scanned: 0, alertedCount: 0, productIds: [] }
+    }
+  })
 }
 
 module.exports = {

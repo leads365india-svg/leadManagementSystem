@@ -56,9 +56,12 @@ import {
   Archive,
   AlertTriangle,
   Ticket,
+  ShoppingBag,
 } from "lucide-react"
 import CreateTicketModal from "@/components/create-ticket-modal"
 import TicketDetailDrawer from "@/components/ticket-detail-drawer"
+import SalesOrderDrawer from "@/components/inventory/sales-order-drawer"
+import InvoiceDrawer from "@/components/inventory/invoice-drawer"
 import {
   TICKET_STATUS_META,
   TICKET_PRIORITY_META,
@@ -66,6 +69,12 @@ import {
   getEntityId,
   formatTicketDateTime,
 } from "@/lib/ticket-ui"
+import {
+  formatINR,
+  formatInventoryDate,
+  SO_STATUS_META,
+  INVOICE_STATUS_META,
+} from "@/lib/inventory-ui"
 
 // Status styling configuration
 const STATUS_CONFIG = {
@@ -116,6 +125,9 @@ export default function LeadDetailDrawer({
     : true
   const canViewTickets = typeof hasPermission === "function" ? hasPermission("tickets.view") : false
   const canCreateTicket = typeof hasPermission === "function" ? hasPermission("tickets.create") : false
+  const canViewInventory = typeof hasPermission === "function" ? hasPermission("inventory.view") : false
+  const canManageSalesOrders = typeof hasPermission === "function" ? hasPermission("inventory.sales_orders.manage") : false
+  const canManageInvoices = typeof hasPermission === "function" ? hasPermission("inventory.invoices.manage") : false
 
   const [activeTab, setActiveTab] = useState("timeline") // "timeline" | "notes" | "followups" | "calls" | "details"
   const [lead, setLead] = useState(initialLead || null)
@@ -152,6 +164,98 @@ export default function LeadDetailDrawer({
   const [defaultCallForTicket, setDefaultCallForTicket] = useState(null)
   const [defaultWhatsAppForTicket, setDefaultWhatsAppForTicket] = useState(null)
   const leadTicketsAbortRef = useRef(null)
+
+  // Linked Sales Orders & GST Invoices state (lazy-loaded on "orders" tab)
+  const [leadOrders, setLeadOrders] = useState([])
+  const [leadInvoices, setLeadInvoices] = useState([])
+  const [leadInventoryLoading, setLeadInventoryLoading] = useState(false)
+  const [leadInventoryLoaded, setLeadInventoryLoaded] = useState(false)
+  const [leadInventoryError, setLeadInventoryError] = useState("")
+  const [generatingInvSoId, setGeneratingInvSoId] = useState("")
+  const [downloadingInvPdfId, setDownloadingInvPdfId] = useState("")
+  const [leadSoDrawer, setLeadSoDrawer] = useState({
+    isOpen: false,
+    mode: "view",
+    soId: null,
+    initialSo: null,
+  })
+  const [leadInvDrawer, setLeadInvDrawer] = useState({
+    isOpen: false,
+    mode: "view",
+    invoiceId: null,
+    initialInvoice: null,
+  })
+  const leadInventoryAbortRef = useRef(null)
+
+  const fetchLeadOrdersAndInvoices = useCallback(async () => {
+    if (!leadId || !canViewInventory) return
+
+    if (leadInventoryAbortRef.current) {
+      leadInventoryAbortRef.current.abort()
+    }
+    const controller = new AbortController()
+    leadInventoryAbortRef.current = controller
+
+    try {
+      setLeadInventoryLoading(true)
+      setLeadInventoryError("")
+      const [soRes, invRes] = await Promise.all([
+        apiClient.getSalesOrders({ leadId, limit: 25 }, { signal: controller.signal }),
+        apiClient.getInvoices({ leadId, limit: 25 }, { signal: controller.signal }),
+      ])
+      if (controller.signal.aborted) return
+
+      const soPayload = soRes?.data || soRes || {}
+      const invPayload = invRes?.data || invRes || {}
+      const soList = Array.isArray(soPayload.salesOrders)
+        ? soPayload.salesOrders
+        : Array.isArray(soPayload.items)
+        ? soPayload.items
+        : []
+      const invList = Array.isArray(invPayload.invoices)
+        ? invPayload.invoices
+        : Array.isArray(invPayload.items)
+        ? invPayload.items
+        : []
+
+      setLeadOrders(soList)
+      setLeadInvoices(invList)
+      setLeadInventoryLoaded(true)
+    } catch (err) {
+      if (err?.name === "AbortError" || controller.signal.aborted) return
+      setLeadInventoryError(
+        err?.message || "Failed to load orders and invoices for this lead."
+      )
+    } finally {
+      if (!controller.signal.aborted) {
+        setLeadInventoryLoading(false)
+      }
+    }
+  }, [leadId, canViewInventory])
+
+  useEffect(() => {
+    setLeadOrders([])
+    setLeadInvoices([])
+    setLeadInventoryLoaded(false)
+    setLeadInventoryError("")
+    setLeadSoDrawer({ isOpen: false, mode: "view", soId: null, initialSo: null })
+    setLeadInvDrawer({ isOpen: false, mode: "view", invoiceId: null, initialInvoice: null })
+    return () => {
+      if (leadInventoryAbortRef.current) {
+        leadInventoryAbortRef.current.abort()
+      }
+    }
+  }, [isOpen, leadId])
+
+  useEffect(() => {
+    if (!isOpen || !leadId || !canViewInventory || activeTab !== "orders") return
+    fetchLeadOrdersAndInvoices()
+    return () => {
+      if (leadInventoryAbortRef.current) {
+        leadInventoryAbortRef.current.abort()
+      }
+    }
+  }, [isOpen, leadId, canViewInventory, activeTab, fetchLeadOrdersAndInvoices])
 
   const fetchLeadTickets = useCallback(async () => {
     if (!leadId || !canViewTickets) return
@@ -1656,6 +1760,27 @@ export default function LeadDetailDrawer({
               </button>
             )}
 
+            {canViewInventory && (
+              <button
+                type="button"
+                onClick={() => setActiveTab("orders")}
+                className={`py-2.5 px-2.5 sm:px-3 border-b-2 flex items-center space-x-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === "orders"
+                    ? "border-indigo-600 text-indigo-600 font-bold"
+                    : "border-transparent text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+                <span>Orders & Invoices</span>
+                {leadInventoryLoaded &&
+                  leadOrders.length + leadInvoices.length > 0 && (
+                    <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] bg-indigo-50 text-indigo-700 font-bold leading-none">
+                      {leadOrders.length + leadInvoices.length}
+                    </span>
+                  )}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setActiveTab("details")}
@@ -2807,6 +2932,266 @@ export default function LeadDetailDrawer({
               </div>
             )}
 
+            {/* TAB: ORDERS & GST INVOICES */}
+            {activeTab === "orders" && canViewInventory && (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-900">
+                      Orders & GST Invoices
+                    </h4>
+                    <p className="text-xs text-slate-500">
+                      Sales orders and tax invoices linked to this lead
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={fetchLeadOrdersAndInvoices}
+                      disabled={leadInventoryLoading}
+                      className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                      title="Refresh orders & invoices"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${
+                          leadInventoryLoading ? "animate-spin text-indigo-600" : ""
+                        }`}
+                      />
+                    </button>
+                    {canManageSalesOrders && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLeadSoDrawer({
+                            isOpen: true,
+                            mode: "create",
+                            soId: null,
+                            initialSo: null,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>New Sales Order</span>
+                      </button>
+                    )}
+                    {canManageInvoices && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLeadInvDrawer({
+                            isOpen: true,
+                            mode: "create",
+                            invoiceId: null,
+                            initialInvoice: null,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>New Invoice</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {leadInventoryError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center justify-between gap-2">
+                    <span>{leadInventoryError}</span>
+                    <button
+                      type="button"
+                      onClick={fetchLeadOrdersAndInvoices}
+                      className="px-2 py-1 rounded bg-white border border-rose-200 font-semibold cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                {leadInventoryLoading && !leadInventoryLoaded ? (
+                  <div className="py-10 text-center text-xs text-slate-500">
+                    Loading orders & invoices...
+                  </div>
+                ) : (
+                  <>
+                    {/* Sales Orders Section */}
+                    <div className="space-y-2.5">
+                      <div className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                        Sales Orders ({leadOrders.length})
+                      </div>
+                      {leadOrders.length === 0 ? (
+                        <div className="py-6 px-4 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 text-center text-xs text-slate-500">
+                          No sales orders created for this lead yet.
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {leadOrders.map((so) => {
+                            const sid = getEntityId(so)
+                            const meta = SO_STATUS_META[so.status] || SO_STATUS_META.draft
+                            const isGenerating = generatingInvSoId === sid
+                            return (
+                              <div
+                                key={sid}
+                                onClick={() =>
+                                  setLeadSoDrawer({
+                                    isOpen: true,
+                                    mode: "view",
+                                    soId: sid,
+                                    initialSo: so,
+                                  })
+                                }
+                                className="p-3.5 rounded-xl border border-slate-200 bg-white hover:border-indigo-300 hover:bg-indigo-50/30 transition-all cursor-pointer space-y-2"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-mono text-xs font-bold text-indigo-700">
+                                    {so.soNumber}
+                                  </span>
+                                  <span className="text-xs font-bold text-slate-900">
+                                    {formatINR(so.grandTotal)}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2 flex-wrap text-[11px]">
+                                  <div className="flex items-center gap-1.5">
+                                    <span
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold border ${meta.badgeClass}`}
+                                    >
+                                      <span className={`w-1.5 h-1.5 rounded-full ${meta.dotClass}`} />
+                                      {meta.label}
+                                    </span>
+                                    <span className="text-slate-400">
+                                      {formatInventoryDate(so.orderDate)}
+                                    </span>
+                                  </div>
+                                  {canManageInvoices && !so.invoiceId && so.status !== "cancelled" && (
+                                    <button
+                                      type="button"
+                                      disabled={isGenerating}
+                                      onClick={async (e) => {
+                                        e.stopPropagation()
+                                        try {
+                                          setGeneratingInvSoId(sid)
+                                          const res = await apiClient.createInvoiceFromSalesOrder(sid, {})
+                                          const inv = res?.data || res
+                                          toast.success(`Invoice ${inv?.invoiceNumber || ""} generated`)
+                                          fetchLeadOrdersAndInvoices()
+                                          if (inv) {
+                                            setLeadInvDrawer({
+                                              isOpen: true,
+                                              mode: "view",
+                                              invoiceId: getEntityId(inv),
+                                              initialInvoice: inv,
+                                            })
+                                          }
+                                        } catch (err) {
+                                          toast.error(err?.message || "Failed to generate invoice")
+                                        } finally {
+                                          setGeneratingInvSoId("")
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                    >
+                                      <Receipt className="w-3 h-3" />
+                                      <span>{isGenerating ? "Generating..." : "Generate Invoice"}</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Invoices Section */}
+                    <div className="space-y-2.5">
+                      <div className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                        GST Invoices ({leadInvoices.length})
+                      </div>
+                      {leadInvoices.length === 0 ? (
+                        <div className="py-6 px-4 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 text-center text-xs text-slate-500">
+                          No GST invoices issued for this lead yet.
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {leadInvoices.map((inv) => {
+                            const iid = getEntityId(inv)
+                            const meta =
+                              INVOICE_STATUS_META[inv.status] || INVOICE_STATUS_META.issued
+                            const isDownloading = downloadingInvPdfId === iid
+                            return (
+                              <div
+                                key={iid}
+                                onClick={() =>
+                                  setLeadInvDrawer({
+                                    isOpen: true,
+                                    mode: "view",
+                                    invoiceId: iid,
+                                    initialInvoice: inv,
+                                  })
+                                }
+                                className="p-3.5 rounded-xl border border-slate-200 bg-white hover:border-indigo-300 hover:bg-indigo-50/30 transition-all cursor-pointer space-y-2"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-mono text-xs font-bold text-indigo-700">
+                                    {inv.invoiceNumber}
+                                  </span>
+                                  <div className="text-right">
+                                    <span className="text-xs font-bold text-slate-900">
+                                      {formatINR(inv.grandTotal)}
+                                    </span>
+                                    {inv.balanceDue > 0 && (
+                                      <span className="ml-2 text-[11px] font-semibold text-rose-600">
+                                        Due: {formatINR(inv.balanceDue)}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="flex items-center justify-between gap-2 flex-wrap text-[11px]">
+                                  <div className="flex items-center gap-1.5">
+                                    <span
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold border ${meta.badgeClass}`}
+                                    >
+                                      <span className={`w-1.5 h-1.5 rounded-full ${meta.dotClass}`} />
+                                      {meta.label}
+                                    </span>
+                                    <span className="text-slate-400">
+                                      {formatInventoryDate(inv.invoiceDate)}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={isDownloading}
+                                    onClick={async (e) => {
+                                      e.stopPropagation()
+                                      try {
+                                        setDownloadingInvPdfId(iid)
+                                        await apiClient.downloadInvoicePdf(iid, {
+                                          triggerDownload: true,
+                                          filename: `${inv.invoiceNumber || "Invoice"}.pdf`,
+                                        })
+                                      } catch (err) {
+                                        toast.error(err?.message || "Failed to download PDF")
+                                      } finally {
+                                        setDownloadingInvPdfId("")
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Download className="w-3 h-3" />
+                                    <span>{isDownloading ? "Downloading..." : "Download PDF"}</span>
+                                  </button>
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
             {/* TAB: WHATSAPP MESSAGE MIRROR */}
             {activeTab === "whatsapp" && (
               <div className="flex flex-col h-[580px] max-h-[72vh] bg-slate-50 border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
@@ -3777,6 +4162,67 @@ export default function LeadDetailDrawer({
           }}
         />
       )}
+
+      {/* Linked Sales Order Drawer */}
+      <SalesOrderDrawer
+        isOpen={leadSoDrawer.isOpen}
+        mode={leadSoDrawer.mode}
+        soId={leadSoDrawer.soId}
+        initialSo={leadSoDrawer.initialSo}
+        defaultLead={
+          lead || initialLead
+            ? {
+                ...(lead || initialLead),
+                _id: leadId,
+              }
+            : null
+        }
+        canManage={canManageSalesOrders}
+        canManageInvoices={canManageInvoices}
+        onClose={() =>
+          setLeadSoDrawer((s) => ({ ...s, isOpen: false }))
+        }
+        onSaved={() => {
+          fetchLeadOrdersAndInvoices()
+          fetchLeadDetails?.()
+        }}
+        onInvoiceGenerated={(generatedInv) => {
+          setLeadSoDrawer((s) => ({ ...s, isOpen: false }))
+          fetchLeadOrdersAndInvoices()
+          if (generatedInv) {
+            setLeadInvDrawer({
+              isOpen: true,
+              mode: "view",
+              invoiceId: getEntityId(generatedInv),
+              initialInvoice: generatedInv,
+            })
+          }
+        }}
+      />
+
+      {/* Linked GST Invoice Drawer */}
+      <InvoiceDrawer
+        isOpen={leadInvDrawer.isOpen}
+        mode={leadInvDrawer.mode}
+        invoiceId={leadInvDrawer.invoiceId}
+        initialInvoice={leadInvDrawer.initialInvoice}
+        defaultLead={
+          lead || initialLead
+            ? {
+                ...(lead || initialLead),
+                _id: leadId,
+              }
+            : null
+        }
+        canManage={canManageInvoices}
+        onClose={() =>
+          setLeadInvDrawer((s) => ({ ...s, isOpen: false }))
+        }
+        onSaved={() => {
+          fetchLeadOrdersAndInvoices()
+          fetchLeadDetails?.()
+        }}
+      />
     </div>
   )
 }

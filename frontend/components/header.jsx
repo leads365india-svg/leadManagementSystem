@@ -51,6 +51,7 @@ import {
   FileText,
   Mail,
   Ticket,
+  Package,
   PanelLeftClose,
   PanelLeftOpen,
   MoreHorizontal,
@@ -107,6 +108,23 @@ const NAV_CATEGORIES = [
         description: "Track customer issues and SLAs",
         icon: Ticket,
         permission: "tickets.view*",
+      },
+    ],
+  },
+  {
+    id: "inventory",
+    label: "Inventory",
+    icon: Package,
+    href: "/inventory",
+    permission: "inventory.view",
+    items: [
+      {
+        id: "inventory-manage",
+        label: "Inventory & Billing",
+        href: "/inventory",
+        description: "Products, stock ledger, vendors, POs, sales orders & GST invoices",
+        icon: Package,
+        permission: "inventory.view",
       },
     ],
   },
@@ -421,6 +439,7 @@ function getCrmPageTitle(pathname, fallback = "CRM") {
   if (pathname.startsWith("/portal/leads")) return "Leads Pipeline"
   if (pathname.startsWith("/leads")) return "Manage Leads"
   if (pathname.startsWith("/tickets")) return "Support Tickets"
+  if (pathname.startsWith("/inventory")) return "Inventory & Billing"
   if (pathname.startsWith("/dashboard/ai-call-intelligence")) return "AI Call Intelligence"
   if (pathname.startsWith("/dashboard/ai-sales-intelligence")) return "AI Sales Intelligence"
 

@@ -60,6 +60,26 @@ const AUDIT_ACTIONS = {
   TICKET_ASSIGN: "ticket.assign",
   TICKET_REPLY: "ticket.reply",
   TICKET_DELETE: "ticket.delete",
+
+  // Inventory Management
+  INVENTORY_PRODUCT_CREATE: "inventory.product_create",
+  INVENTORY_PRODUCT_UPDATE: "inventory.product_update",
+  INVENTORY_STOCK_ADJUST: "inventory.stock_adjust",
+  INVENTORY_VENDOR_CREATE: "inventory.vendor_create",
+  INVENTORY_VENDOR_UPDATE: "inventory.vendor_update",
+  INVENTORY_VENDOR_DELETE: "inventory.vendor_delete",
+  INVENTORY_PO_CREATE: "inventory.po_create",
+  INVENTORY_PO_UPDATE: "inventory.po_update",
+  INVENTORY_PO_RECEIVE: "inventory.po_receive",
+  INVENTORY_SO_CREATE: "inventory.so_create",
+  INVENTORY_SO_UPDATE: "inventory.so_update",
+  INVENTORY_SO_CONFIRM: "inventory.so_confirm",
+  INVENTORY_SO_CANCEL: "inventory.so_cancel",
+  INVENTORY_SO_DELIVER: "inventory.so_deliver",
+  INVENTORY_INV_CREATE: "inventory.invoice_create",
+  INVENTORY_INV_PAYMENT: "inventory.invoice_payment",
+  INVENTORY_INV_VOID: "inventory.invoice_void",
+  INVENTORY_INV_SENT: "inventory.invoice_sent",
 }
 
 /**

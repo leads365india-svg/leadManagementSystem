@@ -3,6 +3,7 @@ const path = require("path")
 const os = require("os")
 const { spawn } = require("child_process")
 const crypto = require("crypto")
+const mediaStorage = require("./mediaStorage.service")
 
 // Resolve ffmpeg binary path from ffmpeg-static or environment
 let ffmpegPath = null
@@ -365,8 +366,8 @@ function computeAudioChunkPlan({ totalDurationSec = 0, chunkDurationSec = 600, o
 }
 
 /**
- * Downloads a Call recording from GridFS or remote CDN directly to a temporary file on disk
- * without buffering large multi-megabyte recordings completely in Node RAM.
+ * Downloads a Call recording from ImageKit/remote CDN (preferred) or GridFS fallback directly
+ * to a temporary file on disk without buffering large multi-megabyte recordings in Node RAM.
  */
 async function downloadRecordingToTempFile({ call, timeoutMs = 180000 }) {
   if (!call || !call.recording) {
@@ -374,6 +375,7 @@ async function downloadRecordingToTempFile({ call, timeoutMs = 180000 }) {
   }
 
   const rec = call.recording
+  const rawRemoteUrl = rec.imagekitMp3Url || rec.imagekitUrl || rec.url
   const fileId = rec.mp3FileId || rec.fileId
   const tempPath = path.join(os.tmpdir(), `call_rec_${call._id || Date.now()}_${crypto.randomBytes(6).toString("hex")}.audio`)
 
@@ -381,67 +383,6 @@ async function downloadRecordingToTempFile({ call, timeoutMs = 180000 }) {
     try {
       if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath)
     } catch (_) {}
-  }
-
-  if (fileId) {
-    const recordingStorage = require("./recordingStorage")
-    const mongoose = require("mongoose")
-    return new Promise((resolve, reject) => {
-      let settled = false
-      let writeStream = null
-      let downloadStream = null
-      let timer = null
-
-      const fail = (err) => {
-        if (settled) return
-        settled = true
-        if (timer) clearTimeout(timer)
-        try { downloadStream?.destroy() } catch (_) {}
-        try { writeStream?.destroy() } catch (_) {}
-        safeCleanup()
-        reject(err)
-      }
-
-      try {
-        const bucket = recordingStorage.getBucket()
-        const objectId = typeof fileId === "string" ? new mongoose.Types.ObjectId(fileId) : fileId
-        downloadStream = bucket.openDownloadStream(objectId)
-        writeStream = fs.createWriteStream(tempPath)
-        let sizeBytes = 0
-
-        downloadStream.on("data", (chunk) => {
-          sizeBytes += chunk.length
-        })
-
-        downloadStream.on("error", (err) => {
-          fail(new Error(`Failed to retrieve recording from GridFS: ${err.message}`))
-        })
-
-        writeStream.on("error", (err) => {
-          fail(new Error(`Failed writing temp recording file: ${err.message}`))
-        })
-
-        writeStream.on("finish", () => {
-          if (settled) return
-          settled = true
-          if (timer) clearTimeout(timer)
-          resolve({
-            filePath: tempPath,
-            sizeBytes,
-            mimeType: rec.mp3FileId ? "audio/mp3" : (rec.mimeType || "audio/mp3"),
-            cleanup: safeCleanup,
-          })
-        })
-
-        timer = setTimeout(() => {
-          fail(new Error(`GridFS audio download timed out after ${Math.round(timeoutMs / 1000)} seconds.`))
-        }, timeoutMs)
-
-        downloadStream.pipe(writeStream)
-      } catch (err) {
-        fail(new Error(`GridFS download initialization error: ${err.message}`))
-      }
-    })
   }
 
   const downloadUrlToTemp = (targetUrl, redirectDepth = 0) => {
@@ -514,12 +455,90 @@ async function downloadRecordingToTempFile({ call, timeoutMs = 180000 }) {
     })
   }
 
-  const remoteUrl = rec.imagekitMp3Url || rec.imagekitUrl || rec.url
-  if (remoteUrl) {
-    return downloadUrlToTemp(remoteUrl)
+  // Prefer ImageKit / remote CDN over GridFS
+  if (rawRemoteUrl) {
+    let targetUrl = rawRemoteUrl
+    if ((rec.imagekitMp3Url || rec.imagekitUrl) && mediaStorage.isImageKitConfigured()) {
+      try {
+        targetUrl = mediaStorage.generatePrivateFileUrl({
+          url: rawRemoteUrl,
+          expireSeconds: 300,
+        })
+      } catch (_) {}
+    }
+
+    try {
+      return await downloadUrlToTemp(targetUrl)
+    } catch (remoteErr) {
+      if (!fileId) throw remoteErr
+      console.warn(
+        `[AudioConverter] Remote ImageKit/CDN download failed (${remoteErr.message}); falling back to GridFS.`,
+      )
+    }
   }
 
-  throw new Error("Call recording has neither a GridFS fileId nor an active remote storage URL.")
+  if (fileId) {
+    const recordingStorage = require("./recordingStorage")
+    const mongoose = require("mongoose")
+    return new Promise((resolve, reject) => {
+      let settled = false
+      let writeStream = null
+      let downloadStream = null
+      let timer = null
+
+      const fail = (err) => {
+        if (settled) return
+        settled = true
+        if (timer) clearTimeout(timer)
+        try { downloadStream?.destroy() } catch (_) {}
+        try { writeStream?.destroy() } catch (_) {}
+        safeCleanup()
+        reject(err)
+      }
+
+      try {
+        const bucket = recordingStorage.getBucket()
+        const objectId = typeof fileId === "string" ? new mongoose.Types.ObjectId(fileId) : fileId
+        downloadStream = bucket.openDownloadStream(objectId)
+        writeStream = fs.createWriteStream(tempPath)
+        let sizeBytes = 0
+
+        downloadStream.on("data", (chunk) => {
+          sizeBytes += chunk.length
+        })
+
+        downloadStream.on("error", (err) => {
+          fail(new Error(`Failed to retrieve recording from GridFS: ${err.message}`))
+        })
+
+        writeStream.on("error", (err) => {
+          fail(new Error(`Failed writing temp recording file: ${err.message}`))
+        })
+
+        writeStream.on("finish", () => {
+          if (settled) return
+          settled = true
+          if (timer) clearTimeout(timer)
+          resolve({
+            filePath: tempPath,
+            sizeBytes,
+            mimeType: rec.mp3FileId ? "audio/mp3" : (rec.mimeType || "audio/mp3"),
+            cleanup: safeCleanup,
+          })
+        })
+
+        timer = setTimeout(() => {
+          fail(new Error(`GridFS audio download timed out after ${Math.round(timeoutMs / 1000)} seconds.`))
+        }, timeoutMs)
+
+        downloadStream.pipe(writeStream)
+      } catch (err) {
+        fail(new Error(`GridFS download initialization error: ${err.message}`))
+      }
+    })
+  }
+
+  throw new Error("Call recording has neither an active remote storage URL nor a GridFS fileId.")
 }
 
 /**

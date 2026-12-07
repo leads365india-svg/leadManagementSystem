@@ -559,6 +559,83 @@ const sendTicketSlaBreachedNotification = async ({ ticket, agentId, tenantId }) 
   })
 }
 
+const sendLowStockAlertNotification = async ({ products = [], agentId, tenantId }) => {
+  try {
+    if (!Array.isArray(products) || products.length === 0 || !agentId) return null
+
+    let tokens = []
+    if (mongoose.Types.ObjectId.isValid(agentId)) {
+      const query = {
+        userId: agentId,
+        status: "ACTIVE",
+        fcmToken: { $ne: null, $exists: true },
+      }
+      if (tenantId) query.tenantId = tenantId
+
+      const devices = await Device.find(query)
+        .setOptions({ skipTenantFilter: true })
+        .lean()
+      tokens = devices.map((d) => d.fcmToken).filter(Boolean)
+    }
+
+    const count = products.length
+    const sampleNames = products
+      .slice(0, 3)
+      .map((p) => `${p.name || "Product"} (${p.stockQty ?? 0})`)
+      .join(", ")
+
+    const title = `Low Stock Alert: ${count} product(s) at or below reorder level`
+    const body =
+      count > 3 ? `${sampleNames} and ${count - 3} more` : sampleNames
+
+    const payload = {
+      notification: {
+        title,
+        body,
+      },
+      data: {
+        eventType: "INVENTORY_LOW_STOCK",
+        type: "INVENTORY_LOW_STOCK",
+        count: String(count),
+        productIds: products.map((p) => String(p._id || p.id || "")).filter(Boolean).join(","),
+        timestamp: String(Date.now()),
+      },
+    }
+
+    const record = {
+      type: "INVENTORY_LOW_STOCK",
+      agentId: String(agentId),
+      tenantId: tenantId || null,
+      count,
+      deviceCount: tokens.length,
+      tokens,
+      payload,
+      timestamp: Date.now(),
+      sentViaFirebase: false,
+    }
+
+    if (isFirebaseInitialized && firebaseAdmin && tokens.length > 0) {
+      try {
+        await firebaseAdmin.messaging().sendEachForMulticast({
+          tokens,
+          notification: payload.notification,
+          data: payload.data,
+        })
+        record.sentViaFirebase = true
+      } catch (err) {
+        record.firebaseError = err.message
+      }
+    }
+
+    dispatchedHistory.push(record)
+    if (dispatchedHistory.length > 100) dispatchedHistory.shift()
+    return record
+  } catch (error) {
+    console.error("Error sending low-stock push notification:", error.message)
+    return null
+  }
+}
+
 module.exports = {
   sendLeadAssignedNotification,
   sendLeadReassignedAwayNotification,
@@ -567,6 +644,7 @@ module.exports = {
   sendCallbackRescheduledNotification,
   sendTicketAssignedNotification,
   sendTicketSlaBreachedNotification,
+  sendLowStockAlertNotification,
   getDispatchedHistory,
   clearDispatchedHistory,
   isConfigured,

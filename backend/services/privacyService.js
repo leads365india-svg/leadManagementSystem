@@ -5,6 +5,7 @@ const Call = require("../models/Call")
 const Account = require("../models/Account")
 const audit = require("./auditService")
 const recordingStorage = require("./recordingStorage")
+const mediaStorage = require("./mediaStorage.service")
 const { normalizePhoneE164 } = require("../utils/phoneNormalizer")
 
 /**
@@ -305,7 +306,7 @@ async function updateLeadPrivacy({ tenantId, leadId, doNotRecord = null, consent
 }
 
 /**
- * Erasure: Immediately purges all audio recordings for a lead from GridFS.
+ * Erasure: Immediately purges all audio recordings for a lead from GridFS & ImageKit.
  * Preserves the Call log metadata while removing the audio binaries per privacy policy.
  */
 async function eraseLeadRecordings({ tenantId, leadId, actor = null }) {
@@ -315,18 +316,53 @@ async function eraseLeadRecordings({ tenantId, leadId, actor = null }) {
   const calls = await Call.find({
     tenantId,
     leadId,
-    "recording.status": "stored",
+    $or: [
+      { "recording.status": "stored" },
+      { "recording.fileId": { $ne: null } },
+      { "recording.mp3FileId": { $ne: null } },
+      { "recording.imagekitFileId": { $nin: ["", null] } },
+      { "recording.imagekitMp3FileId": { $nin: ["", null] } },
+    ],
   }).setOptions({ skipTenantFilter: true })
 
   let erasedCount = 0
+  const ikConfigured = mediaStorage.isImageKitConfigured()
+
   for (const call of calls) {
-    if (call.recording?.fileId) {
-      try {
-        await bucket.delete(call.recording.fileId)
-      } catch (_) {}
+    const gridIds = new Set()
+    if (call.recording?.fileId) gridIds.add(String(call.recording.fileId))
+    if (call.recording?.mp3FileId) gridIds.add(String(call.recording.mp3FileId))
+
+    for (const gid of gridIds) {
+      if (mongoose.Types.ObjectId.isValid(gid)) {
+        try {
+          await bucket.delete(new mongoose.Types.ObjectId(gid))
+        } catch (_) {}
+      }
     }
+
+    if (ikConfigured) {
+      const ikIds = new Set()
+      if (call.recording?.imagekitFileId) ikIds.add(String(call.recording.imagekitFileId))
+      if (call.recording?.imagekitMp3FileId) ikIds.add(String(call.recording.imagekitMp3FileId))
+
+      for (const ikId of ikIds) {
+        try {
+          await mediaStorage.deleteFile(ikId, tenantId)
+        } catch (_) {}
+      }
+    }
+
+    call.hasRecording = false
     call.recording.status = "expired"
     call.recording.fileId = null
+    call.recording.mp3FileId = null
+    call.recording.imagekitFileId = null
+    call.recording.imagekitUrl = null
+    call.recording.imagekitMp3FileId = null
+    call.recording.imagekitMp3Url = null
+    call.recording.imagekitPath = null
+    call.markModified("recording")
     await call.save()
     erasedCount++
   }

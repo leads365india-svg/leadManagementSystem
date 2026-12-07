@@ -6,6 +6,7 @@ const https = require("https")
 const mongoose = require("mongoose")
 const recordingStorage = require("./recordingStorage")
 const audioConverter = require("./audioConverter")
+const mediaStorage = require("./mediaStorage.service")
 const { sanitizeErrorMessage, resolveGeminiModel, makeHttpsRequest } = require("./aiProvider.service")
 
 /**
@@ -259,7 +260,7 @@ async function withTransientRetry(fn, { maxRetries = 1, retryDelayMs = 1500 } = 
 }
 
 /**
- * Downloads audio stream from GridFS or remote URL into an in-memory Buffer.
+ * Downloads audio stream from ImageKit/remote CDN (preferred) or GridFS fallback into an in-memory Buffer.
  */
 async function fetchAudioBuffer({ call, timeoutMs = 30000 }) {
   if (!call || !call.recording) {
@@ -267,9 +268,80 @@ async function fetchAudioBuffer({ call, timeoutMs = 30000 }) {
   }
 
   const rec = call.recording
+  const rawRemoteUrl = rec.imagekitMp3Url || rec.imagekitUrl || rec.url
   const fileId = rec.mp3FileId || rec.fileId
 
-  // Case 1: GridFS Audio Storage
+  const fetchFromRemoteUrl = (targetUrl, redirectDepth = 0) => {
+    if (redirectDepth > 5) {
+      return Promise.reject(new Error("Too many redirects while fetching remote recording."))
+    }
+    return new Promise((resolve, reject) => {
+      try {
+        const parsed = new URL(targetUrl)
+        const client = parsed.protocol === "https:" ? https : require("http")
+
+        const req = client.get(targetUrl, (res) => {
+          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+            res.resume()
+            return resolve(fetchFromRemoteUrl(res.headers.location, redirectDepth + 1))
+          }
+
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            res.resume()
+            return reject(new Error(`HTTP ${res.statusCode} while fetching remote recording from CDN.`))
+          }
+
+          const chunks = []
+          let totalBytes = 0
+
+          res.on("data", (chunk) => {
+            chunks.push(chunk)
+            totalBytes += chunk.length
+            if (totalBytes > MAX_INLINE_AUDIO_BYTES) {
+              res.destroy(new Error("Remote audio size exceeds 25MB limit."))
+            }
+          })
+
+          res.on("end", () => {
+            resolve({
+              buffer: Buffer.concat(chunks),
+              mimeType: res.headers["content-type"] || "audio/mp3",
+              sizeBytes: totalBytes,
+            })
+          })
+        })
+
+        req.on("error", (err) => reject(new Error(`Remote audio request error: ${sanitizeErrorMessage(err.message)}`)))
+        req.setTimeout(timeoutMs, () => req.destroy(new Error("Remote audio download timed out.")))
+      } catch (err) {
+        reject(new Error(`Invalid remote audio URL: ${sanitizeErrorMessage(err.message)}`))
+      }
+    })
+  }
+
+  // Case 1: Prefer ImageKit / Remote URL when available
+  if (rawRemoteUrl) {
+    let targetUrl = rawRemoteUrl
+    if ((rec.imagekitMp3Url || rec.imagekitUrl) && mediaStorage.isImageKitConfigured()) {
+      try {
+        targetUrl = mediaStorage.generatePrivateFileUrl({
+          url: rawRemoteUrl,
+          expireSeconds: 300,
+        })
+      } catch (_) {}
+    }
+
+    try {
+      return await fetchFromRemoteUrl(targetUrl)
+    } catch (remoteErr) {
+      if (!fileId) throw remoteErr
+      console.warn(
+        `⚠️ [STT] Remote ImageKit/CDN fetch failed (${sanitizeErrorMessage(remoteErr.message)}); falling back to GridFS.`,
+      )
+    }
+  }
+
+  // Case 2: GridFS Audio Storage fallback
   if (fileId) {
     return new Promise((resolve, reject) => {
       try {
@@ -311,52 +383,7 @@ async function fetchAudioBuffer({ call, timeoutMs = 30000 }) {
     })
   }
 
-  // Case 2: Remote URL (e.g. ImageKit or CDN)
-  const remoteUrl = rec.imagekitMp3Url || rec.imagekitUrl || rec.url
-  if (remoteUrl) {
-    return new Promise((resolve, reject) => {
-      try {
-        const parsed = new URL(remoteUrl)
-        const client = parsed.protocol === "https:" ? https : require("http")
-
-        const req = client.get(remoteUrl, (res) => {
-          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-            return resolve(fetchAudioBuffer({ call: { recording: { url: res.headers.location } }, timeoutMs }))
-          }
-
-          if (res.statusCode < 200 || res.statusCode >= 300) {
-            return reject(new Error(`HTTP ${res.statusCode} while fetching remote recording from CDN.`))
-          }
-
-          const chunks = []
-          let totalBytes = 0
-
-          res.on("data", (chunk) => {
-            chunks.push(chunk)
-            totalBytes += chunk.length
-            if (totalBytes > MAX_INLINE_AUDIO_BYTES) {
-              res.destroy(new Error("Remote audio size exceeds 25MB limit."))
-            }
-          })
-
-          res.on("end", () => {
-            resolve({
-              buffer: Buffer.concat(chunks),
-              mimeType: res.headers["content-type"] || "audio/mp3",
-              sizeBytes: totalBytes,
-            })
-          })
-        })
-
-        req.on("error", (err) => reject(new Error(`Remote audio request error: ${sanitizeErrorMessage(err.message)}`)))
-        req.setTimeout(timeoutMs, () => req.destroy(new Error("Remote audio download timed out.")))
-      } catch (err) {
-        reject(new Error(`Invalid remote audio URL: ${sanitizeErrorMessage(err.message)}`))
-      }
-    })
-  }
-
-  throw new Error("Call recording has neither a GridFS fileId nor an active remote storage URL.")
+  throw new Error("Call recording has neither an active remote storage URL nor a GridFS fileId.")
 }
 
 /**

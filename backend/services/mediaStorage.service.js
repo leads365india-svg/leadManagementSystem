@@ -219,6 +219,20 @@ function validateFile({ mimeType, sizeBytes, category = "general" }) {
  * @param {number} [options.maxRetries=2] - Number of retries on transient errors
  * @returns {Promise<Object>} ImageKit upload response
  */
+let customMetadataSupported = true
+
+function createRetryableFileInput(originalFile) {
+  if (
+    originalFile &&
+    typeof originalFile.path === "string" &&
+    originalFile.readableEnded &&
+    fs.existsSync(originalFile.path)
+  ) {
+    return fs.createReadStream(originalFile.path)
+  }
+  return originalFile
+}
+
 async function uploadFile({
   file,
   fileName,
@@ -251,25 +265,31 @@ async function uploadFile({
   const folder = buildTenantFolderPath(safeTenantId, category)
   const safeFileName = generateSafeFileName(fileName)
 
-  const uploadOptions = {
-    file,
-    fileName: safeFileName,
-    folder,
-    tags: [safeTenantId, category, ...tags],
-    useUniqueFileName,
-    customMetadata: {
-      tenantId: safeTenantId,
-      category,
-      uploadedAt: new Date().toISOString(),
-      ...customMetadata,
-    },
+  const buildUploadOptions = (fileInput, includeCustomMetadata = true) => {
+    const opts = {
+      file: fileInput,
+      fileName: safeFileName,
+      folder,
+      tags: [safeTenantId, category, ...tags],
+      useUniqueFileName,
+    }
+    if (includeCustomMetadata && customMetadataSupported) {
+      opts.customMetadata = {
+        tenantId: safeTenantId,
+        category,
+        uploadedAt: new Date().toISOString(),
+        ...customMetadata,
+      }
+    }
+    return opts
   }
 
-  // 2. Upload with retry on transient network errors
+  // 2. Upload with retry on transient network errors & fallback if ImageKit account lacks customMetadata schema
   let lastError = null
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const currentFile = attempt === 0 ? file : createRetryableFileInput(file)
     try {
-      const response = await client.upload(uploadOptions)
+      const response = await client.upload(buildUploadOptions(currentFile, true))
       return {
         success: true,
         provider: "imagekit",
@@ -288,21 +308,49 @@ async function uploadFile({
       }
     } catch (err) {
       lastError = err
-      const statusCode = err?.statusCode || err?.$ResponseMetadata?.statusCode
+      const msg = err?.message || ""
+      if (/invalid custom metadata/i.test(msg)) {
+        customMetadataSupported = false
+        console.warn("[MediaStorage] ImageKit rejected unregistered customMetadata; retrying without customMetadata.")
+        const fallbackFile = createRetryableFileInput(file)
+        if (Buffer.isBuffer(fallbackFile) || typeof fallbackFile === "string" || typeof fallbackFile?.path === "string") {
+          try {
+            const response = await client.upload(buildUploadOptions(fallbackFile, false))
+            return {
+              success: true,
+              provider: "imagekit",
+              fileId: response.fileId,
+              fileName: response.name,
+              filePath: response.filePath,
+              url: response.url,
+              thumbnailUrl: response.thumbnailUrl || null,
+              sizeBytes: response.size,
+              fileType: response.fileType,
+              mimeType: mimeType || (response.fileType === "image" ? "image/jpeg" : "application/octet-stream"),
+              height: response.height || null,
+              width: response.width || null,
+              tags: response.tags || [],
+              customMetadata: response.customMetadata || {},
+            }
+          } catch (fallbackErr) {
+            lastError = fallbackErr
+          }
+        }
+      }
+
+      const statusCode = lastError?.statusCode || lastError?.$ResponseMetadata?.statusCode
       const isPayloadLimit =
         statusCode === 413 ||
-        statusCode === 400 ||
-        err?.code === "FILE_TOO_LARGE" ||
-        /too large|exceed|payload|entity too large|size limit/i.test(err?.message || "")
+        lastError?.code === "FILE_TOO_LARGE" ||
+        /too large|exceed|payload entity too large|size limit/i.test(lastError?.message || "")
       if (isPayloadLimit && !lastError.statusCode) {
         lastError.statusCode = 413
       }
-      console.warn(`[MediaStorage] ImageKit upload attempt ${attempt + 1} failed:`, err.message)
+      console.warn(`[MediaStorage] ImageKit upload attempt ${attempt + 1} failed:`, lastError.message)
       if (isPayloadLimit) {
         break
       }
       if (attempt < maxRetries) {
-        // Wait exponential backoff before retry (200ms, 400ms)
         await new Promise((res) => setTimeout(res, (attempt + 1) * 200))
       }
     }

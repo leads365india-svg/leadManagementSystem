@@ -112,6 +112,75 @@ const businessProductSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    // Single-warehouse inventory management fields (Phase 1 Inventory)
+    sku: {
+      type: String,
+      trim: true,
+      uppercase: true,
+      default: "",
+    },
+    hsnCode: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    gstRate: {
+      type: Number,
+      default: 18,
+      min: [0, "GST rate cannot be negative"],
+      max: [100, "GST rate cannot exceed 100"],
+    },
+    unit: {
+      type: String,
+      trim: true,
+      default: "pcs",
+    },
+    purchasePrice: {
+      type: Number,
+      default: 0,
+      min: [0, "Purchase price cannot be negative"],
+    },
+    trackInventory: {
+      type: Boolean,
+      default: true,
+    },
+    stockQty: {
+      type: Number,
+      default: 0,
+    },
+    reservedQty: {
+      type: Number,
+      default: 0,
+      min: [0, "Reserved quantity cannot be negative"],
+    },
+    reorderLevel: {
+      type: Number,
+      default: 5,
+      min: [0, "Reorder level cannot be negative"],
+    },
+    preferredVendorId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Vendor",
+      default: null,
+    },
+    lastLowStockAlertAt: {
+      type: Date,
+      default: null,
+    },
+    isDeleted: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    deletedAt: {
+      type: Date,
+      default: null,
+    },
+    deletedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -120,11 +189,22 @@ const businessProductSchema = new mongoose.Schema(
 
 // Compound index for unique product name per tenant among non-archived items
 businessProductSchema.index({ tenantId: 1, name: 1, isArchived: 1 })
+// Partial unique SKU per tenant (allows multiple legacy products with empty sku)
+businessProductSchema.index(
+  { tenantId: 1, sku: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { sku: { $type: "string", $gt: "" } },
+  }
+)
+// Low-stock queries
+businessProductSchema.index({ tenantId: 1, trackInventory: 1, stockQty: 1, reorderLevel: 1 })
 
 // Apply multi-tenant isolation plugin
 businessProductSchema.plugin(tenantIsolationPlugin)
 
-const BusinessProduct = mongoose.model("BusinessProduct", businessProductSchema)
+const BusinessProduct =
+  mongoose.models.BusinessProduct || mongoose.model("BusinessProduct", businessProductSchema)
 
 module.exports = BusinessProduct
 

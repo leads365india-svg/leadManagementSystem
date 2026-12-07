@@ -12,6 +12,12 @@ const ImageKit = require("imagekit")
 
 let mockClient = null
 
+function resolveImageKitUrlEndpoint() {
+  const raw =
+    process.env.IMAGEKIT_URL_ENDPOINT || process.env.IMAGEKIT_URL_ENDPOINTS || ""
+  return typeof raw === "string" ? raw.trim() : ""
+}
+
 /**
  * Checks whether ImageKit environment variables are fully configured.
  * @returns {boolean}
@@ -21,7 +27,7 @@ function isImageKitConfigured() {
 
   const publicKey = process.env.IMAGEKIT_PUBLIC_KEY
   const privateKey = process.env.IMAGEKIT_PRIVATE_KEY
-  const urlEndpoint = process.env.IMAGEKIT_URL_ENDPOINT
+  const urlEndpoint = resolveImageKitUrlEndpoint()
 
   return Boolean(
     publicKey &&
@@ -29,7 +35,7 @@ function isImageKitConfigured() {
     urlEndpoint &&
     publicKey.trim().length > 0 &&
     privateKey.trim().length > 0 &&
-    urlEndpoint.trim().length > 0 &&
+    urlEndpoint.length > 0 &&
     !publicKey.includes("your-imagekit") &&
     !privateKey.includes("your-imagekit")
   )
@@ -57,7 +63,7 @@ function getImageKitClient() {
   return new ImageKit({
     publicKey: process.env.IMAGEKIT_PUBLIC_KEY.trim(),
     privateKey: process.env.IMAGEKIT_PRIVATE_KEY.trim(),
-    urlEndpoint: process.env.IMAGEKIT_URL_ENDPOINT.trim(),
+    urlEndpoint: resolveImageKitUrlEndpoint(),
   })
 }
 

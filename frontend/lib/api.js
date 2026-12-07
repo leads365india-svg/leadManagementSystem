@@ -18,17 +18,18 @@ class ApiClient {
     this.inFlightRequests = new Map()
   }
 
-  async request(endpoint, options = {}) {
-    const cleanEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`
-    const finalEndpoint = cleanEndpoint.startsWith("/api/") ? cleanEndpoint.slice(4) : cleanEndpoint
-    const url = `${API_BASE_URL}${finalEndpoint}`
-    const method = (options.method || "GET").toUpperCase()
+  _buildQueryString(params = {}) {
+    const query = new URLSearchParams()
+    Object.entries(params || {}).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== "") {
+        query.append(key, String(value))
+      }
+    })
+    const qs = query.toString()
+    return qs ? `?${qs}` : ""
+  }
 
-    // Deduplicate simultaneous in-flight GET requests (skip when caller passes AbortSignal)
-    const isGet = method === "GET"
-    const shouldDeduplicateGet = isGet && !options.signal
-
-    // Resolve tenant & workspace context headers BEFORE deduplicating GET requests
+  _resolveContextHeaders(options = {}) {
     const precomputedHeaders = {
       ...options.headers,
     }
@@ -72,6 +73,22 @@ class ApiClient {
         }
       } catch (_) {}
     }
+
+    return precomputedHeaders
+  }
+
+  async request(endpoint, options = {}) {
+    const cleanEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`
+    const finalEndpoint = cleanEndpoint.startsWith("/api/") ? cleanEndpoint.slice(4) : cleanEndpoint
+    const url = `${API_BASE_URL}${finalEndpoint}`
+    const method = (options.method || "GET").toUpperCase()
+
+    // Deduplicate simultaneous in-flight GET requests (skip when caller passes AbortSignal)
+    const isGet = method === "GET"
+    const shouldDeduplicateGet = isGet && !options.signal
+
+    // Resolve tenant & workspace context headers BEFORE deduplicating GET requests
+    const precomputedHeaders = this._resolveContextHeaders(options)
 
     const reqKey = shouldDeduplicateGet
       ? `${url}:${precomputedHeaders["x-tenant-id"] || ""}:${precomputedHeaders["x-workspace-id"] || ""}:${typeof window !== "undefined" ? localStorage.getItem("leadflow_session_tenant") || "" : ""}`
@@ -1973,6 +1990,252 @@ class ApiClient {
       throw err
     }
     return data
+  }
+
+  // Inventory Management, Purchase Orders, Sales Orders & GST Invoices
+  async getInventoryStats(requestOptions = {}) {
+    return this.request("/inventory/stats", {
+      method: "GET",
+      ...requestOptions,
+    })
+  }
+
+  async getInventoryProducts(params = {}, requestOptions = {}) {
+    const qs = this._buildQueryString(params)
+    return this.request(`/inventory/products${qs}`, {
+      method: "GET",
+      ...requestOptions,
+    })
+  }
+
+  async createInventoryProduct(payload) {
+    return this.request("/inventory/products", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async updateInventoryProduct(id, payload) {
+    return this.request(`/inventory/products/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async adjustInventoryProductStock(id, payload) {
+    return this.request(`/inventory/products/${encodeURIComponent(id)}/adjust-stock`, {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async getInventoryProductLedger(id, params = {}, requestOptions = {}) {
+    const qs = this._buildQueryString(params)
+    return this.request(`/inventory/products/${encodeURIComponent(id)}/ledger${qs}`, {
+      method: "GET",
+      ...requestOptions,
+    })
+  }
+
+  async getInventoryVendors(params = {}, requestOptions = {}) {
+    const qs = this._buildQueryString(params)
+    return this.request(`/inventory/vendors${qs}`, {
+      method: "GET",
+      ...requestOptions,
+    })
+  }
+
+  async createInventoryVendor(payload) {
+    return this.request("/inventory/vendors", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async updateInventoryVendor(id, payload) {
+    return this.request(`/inventory/vendors/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async deleteInventoryVendor(id) {
+    return this.request(`/inventory/vendors/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    })
+  }
+
+  async getPurchaseOrders(params = {}, requestOptions = {}) {
+    const qs = this._buildQueryString(params)
+    return this.request(`/inventory/purchase-orders${qs}`, {
+      method: "GET",
+      ...requestOptions,
+    })
+  }
+
+  async getPurchaseOrderById(id, requestOptions = {}) {
+    return this.request(`/inventory/purchase-orders/${encodeURIComponent(id)}`, {
+      method: "GET",
+      ...requestOptions,
+    })
+  }
+
+  async createPurchaseOrder(payload) {
+    return this.request("/inventory/purchase-orders", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async updatePurchaseOrder(id, payload) {
+    return this.request(`/inventory/purchase-orders/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async receivePurchaseOrder(id, payload) {
+    return this.request(`/inventory/purchase-orders/${encodeURIComponent(id)}/receive`, {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async getSalesOrders(params = {}, requestOptions = {}) {
+    const qs = this._buildQueryString(params)
+    return this.request(`/inventory/sales-orders${qs}`, {
+      method: "GET",
+      ...requestOptions,
+    })
+  }
+
+  async getSalesOrderById(id, requestOptions = {}) {
+    return this.request(`/inventory/sales-orders/${encodeURIComponent(id)}`, {
+      method: "GET",
+      ...requestOptions,
+    })
+  }
+
+  async createSalesOrder(payload) {
+    return this.request("/inventory/sales-orders", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async convertQuotationToSalesOrder(quotationId, payload = {}) {
+    return this.request(`/inventory/sales-orders/from-quotation/${encodeURIComponent(quotationId)}`, {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async updateSalesOrder(id, payload) {
+    return this.request(`/inventory/sales-orders/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async getInvoices(params = {}, requestOptions = {}) {
+    const qs = this._buildQueryString(params)
+    return this.request(`/inventory/invoices${qs}`, {
+      method: "GET",
+      ...requestOptions,
+    })
+  }
+
+  async getInvoiceById(id, requestOptions = {}) {
+    return this.request(`/inventory/invoices/${encodeURIComponent(id)}`, {
+      method: "GET",
+      ...requestOptions,
+    })
+  }
+
+  async createInvoice(payload) {
+    return this.request("/inventory/invoices", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async createInvoiceFromSalesOrder(salesOrderId, payload = {}) {
+    return this.request(`/inventory/invoices/from-sales-order/${encodeURIComponent(salesOrderId)}`, {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async downloadInvoicePdf(id, { triggerDownload = true, filename = null } = {}) {
+    const headers = this._resolveContextHeaders({})
+    if (!headers.Authorization && !headers.authorization && typeof window !== "undefined") {
+      try {
+        const storedToken = localStorage.getItem("leadflow_token")
+        if (storedToken) {
+          headers["Authorization"] = `Bearer ${storedToken}`
+        }
+      } catch (_) {}
+    }
+    if (!headers["x-tenant-domain"] && typeof window !== "undefined" && window.location?.hostname) {
+      headers["x-tenant-domain"] = window.location.hostname
+    }
+
+    const url = `${API_BASE_URL}/inventory/invoices/${encodeURIComponent(id)}/pdf`
+    const response = await fetch(url, {
+      method: "GET",
+      credentials: "include",
+      headers,
+    })
+
+    if (!response.ok) {
+      const errJson = await response.json().catch(() => ({}))
+      const err = new Error(errJson?.error || `Failed to download invoice PDF (HTTP ${response.status})`)
+      err.status = response.status
+      throw err
+    }
+
+    const blob = await response.blob()
+    const contentDisposition = response.headers?.get ? response.headers.get("content-disposition") || "" : ""
+    const match = contentDisposition.match(/filename="?([^"]+)"?/i)
+    const resolvedFilename = filename || (match && match[1]) || `Invoice-${id}.pdf`
+    const objectUrl = typeof URL !== "undefined" ? URL.createObjectURL(blob) : ""
+
+    if (triggerDownload && typeof document !== "undefined" && objectUrl) {
+      const link = document.createElement("a")
+      link.href = objectUrl
+      link.download = resolvedFilename
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      setTimeout(() => {
+        try {
+          URL.revokeObjectURL(objectUrl)
+        } catch (_) {}
+      }, 15000)
+    }
+
+    return { blob, objectUrl, filename: resolvedFilename }
+  }
+
+  async recordInvoicePayment(id, payload) {
+    return this.request(`/inventory/invoices/${encodeURIComponent(id)}/payments`, {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async voidInvoice(id, reason = "") {
+    return this.request(`/inventory/invoices/${encodeURIComponent(id)}/void`, {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    })
+  }
+
+  async sendInvoice(id, channel = "email", extra = {}) {
+    return this.request(`/inventory/invoices/${encodeURIComponent(id)}/send`, {
+      method: "POST",
+      body: JSON.stringify({ channel, ...(extra || {}) }),
+    })
   }
 
 }

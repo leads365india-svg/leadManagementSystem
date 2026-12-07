@@ -15,6 +15,17 @@ const SCOPE_RANKS = {
   all: 3,
 }
 
+const INVENTORY_PERMISSIONS = [
+  "inventory.view",
+  "inventory.products.manage",
+  "inventory.vendors.manage",
+  "inventory.purchase_orders.manage",
+  "inventory.sales_orders.manage",
+  "inventory.invoices.manage",
+  "inventory.stock.adjust",
+  "inventory.delete",
+]
+
 // Maps legacy permission strings to modern action keys
 const LEGACY_PERMISSION_MAP = {
   "leads.view": "leads.view",
@@ -94,7 +105,7 @@ const getUserScope = (permissions = [], resource, action) => {
   const permSet = new Set(permissions)
   const prefix = `${resource}.${action}`
 
-  if (permSet.has(`${prefix}.all`) || permSet.has(`${resource}.*.all`)) {
+  if (permSet.has(`${prefix}.all`) || permSet.has(`${resource}.*.all`) || permSet.has(`${resource}.*`)) {
     return "all"
   }
   if (permSet.has(`${prefix}.team`) || permSet.has(`${resource}.*.team`)) {
@@ -133,7 +144,7 @@ const hasPermission = (user, requiredPermission, requiredScope = null) => {
   const permSet = new Set(userPerms)
 
   // Direct match
-  if (permSet.has(requiredPermission)) return true
+  if (permSet.has(requiredPermission) || permSet.has(`${requiredPermission.split(".")[0]}.*`)) return true
 
   // Check legacy alias
   if (LEGACY_PERMISSION_MAP[requiredPermission] && permSet.has(LEGACY_PERMISSION_MAP[requiredPermission])) {
@@ -541,6 +552,7 @@ const checkDirectObjectAccess = async (user, doc, resourceType, action = "view")
 
 module.exports = {
   SCOPE_RANKS,
+  INVENTORY_PERMISSIONS,
   LEGACY_PERMISSION_MAP,
   isPermissionCoveredByCeiling,
   getUserScope,

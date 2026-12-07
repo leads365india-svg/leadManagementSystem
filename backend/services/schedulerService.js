@@ -198,6 +198,14 @@ registerSchedule({
   runImmediately: false,
 })
 
+registerSchedule({
+  id: "inventory-low-stock-scan",
+  name: "inventory.low_stock_scan",
+  intervalMs: 60 * 60 * 1000, // Hourly
+  payload: { batchSize: 100 },
+  runImmediately: false,
+})
+
 module.exports = {
   registerSchedule,
   startScheduler,

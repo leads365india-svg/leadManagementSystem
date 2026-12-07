@@ -464,7 +464,11 @@ async function processAndConvertGridFSRecording({
       }
     }
 
-    call.recording.provider = (imagekitOrigSuccess || imagekitMp3Success) ? "imagekit" : "gridfs"
+    const hasImageKitSuccess = Boolean(
+      (imagekitOrigSuccess || imagekitMp3Success) &&
+      (call.recording.imagekitUrl || call.recording.imagekitMp3Url)
+    )
+    call.recording.provider = hasImageKitSuccess ? "imagekit" : "gridfs"
 
     // 4. Update compatible metadata for frontend
     call.metadata = call.metadata || {}
@@ -481,10 +485,35 @@ async function processAndConvertGridFSRecording({
     call.markModified("recording")
     await persistCallRecordingUpdate(call)
 
+    // Auto-delete temporary GridFS files once ImageKit upload & URLs are durably persisted on Call
+    if (hasImageKitSuccess) {
+      const gridIdsToDelete = new Set()
+      if (originalFileId) gridIdsToDelete.add(String(originalFileId))
+      if (call.recording?.mp3FileId) gridIdsToDelete.add(String(call.recording.mp3FileId))
+
+      for (const gridIdStr of gridIdsToDelete) {
+        if (mongoose.Types.ObjectId.isValid(gridIdStr)) {
+          await bucket.delete(new mongoose.Types.ObjectId(gridIdStr)).catch((delErr) => {
+            console.warn(
+              `[RecordingStorage] Non-fatal GridFS temp cleanup notice for ${gridIdStr}:`,
+              delErr.message
+            )
+          })
+        }
+      }
+
+      call.recording.fileId = null
+      call.recording.mp3FileId = null
+      call.markModified("recording")
+      await persistCallRecordingUpdate(call)
+    }
+
     return {
       conversionStatus: call.recording.conversionStatus,
       duration: call.recording.duration,
-      mp3FileId: call.recording.mp3FileId,
+      mp3FileId: call.recording.mp3FileId || null,
+      imagekitUrl: call.recording.imagekitUrl || null,
+      imagekitMp3Url: call.recording.imagekitMp3Url || null,
       sizeBytes: call.recording.mp3SizeBytes || bytesWritten,
     }
   } finally {
@@ -542,20 +571,26 @@ async function streamUpload({
   }
 
   // Idempotency: If this call already has a stored recording, return existing without duplication (unless allowOverwrite is requested)
-  if (!allowOverwrite && call.recording && call.recording.status === "stored" && call.recording.fileId) {
-    const bucket = getBucket()
-    const existingFile = await bucket.find({ _id: call.recording.fileId, "metadata.tenantId": tenantId }).next()
-    if (existingFile) {
+  if (!allowOverwrite && call.recording && call.recording.status === "stored") {
+    const existingFile = call.recording.fileId
+      ? await getBucket().find({ _id: call.recording.fileId, "metadata.tenantId": tenantId }).next()
+      : null
+    const existingOnImageKit = Boolean(
+      call.recording.provider === "imagekit" &&
+      (call.recording.imagekitUrl || call.recording.imagekitMp3Url || call.recording.imagekitFileId)
+    )
+    if (existingFile || existingOnImageKit) {
       if (!expectedSha256 || expectedSha256.toLowerCase() === (call.recording.sha256 || "").toLowerCase()) {
         return {
           success: true,
           message: "Recording already uploaded (idempotent submission)",
-          fileId: existingFile._id,
-          sizeBytes: call.recording.mp3SizeBytes || existingFile.length,
-          sha256: call.recording.mp3Sha256 || existingFile.metadata?.sha256 || call.recording.sha256,
+          fileId: existingFile ? existingFile._id : null,
+          imagekitFileId: call.recording.imagekitMp3FileId || call.recording.imagekitFileId || null,
+          sizeBytes: call.recording.mp3SizeBytes || existingFile?.length || call.recording.sizeBytes || 0,
+          sha256: call.recording.mp3Sha256 || existingFile?.metadata?.sha256 || call.recording.sha256,
           status: "stored",
           duration: call.recording.duration || 0,
-          expiresAt: existingFile.metadata?.expiresAt || call.recording.expiresAt,
+          expiresAt: existingFile?.metadata?.expiresAt || call.recording.expiresAt,
           isDuplicate: true,
         }
       }
