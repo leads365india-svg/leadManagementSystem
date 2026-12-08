@@ -45,6 +45,74 @@ function matchesPlanFilter(account, filterValue) {
   return account?.planSlug === filterValue
 }
 
+const PLAN_FILTER_TABS = [
+  { value: "all", label: "All" },
+  { value: "trial", label: "Trial" },
+  { value: "standard", label: "Standard" },
+  { value: "professional", label: "Professional" },
+  { value: "custom", label: "Custom" },
+]
+
+function getOrgInitials(name) {
+  const clean = String(name || "L").trim()
+  if (!clean) return "L"
+  const parts = clean.split(/\s+/).filter(Boolean)
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return `${parts[0][0] || ""}${parts[1][0] || ""}`.toUpperCase()
+}
+
+function getOrgMonogramClass(account) {
+  if (account?.planType === "trial") {
+    return "bg-violet-50 text-[#7C3AED] border-violet-200/80"
+  }
+  const slug = account?.planSlug || "custom"
+  if (slug === "standard") return "bg-blue-50 text-[#2563EB] border-blue-200/80"
+  if (slug === "professional") return "bg-indigo-50 text-[#4F46E5] border-indigo-200/80"
+  return "bg-purple-50 text-[#7C3AED] border-purple-200/80"
+}
+
+const PLAN_CARD_THEMES = {
+  standard: {
+    topBar: "bg-gradient-to-r from-[#2563EB] to-[#38BDF8]",
+    surface: "bg-gradient-to-br from-white via-sky-50/35 to-blue-50/55",
+    inactiveBorder:
+      "border-blue-200/80 hover:border-blue-400 hover:shadow-[0_12px_28px_-10px_rgba(37,99,235,0.24)]",
+    activeBorder:
+      "ring-2 ring-[#2563EB] border-[#2563EB] shadow-[0_12px_28px_-10px_rgba(37,99,235,0.28)]",
+    priceText: "text-[#2563EB] font-bold",
+    filteredPill: "bg-blue-600 text-white",
+    tierBadge: null,
+  },
+  professional: {
+    topBar: "bg-gradient-to-r from-[#2563EB] via-[#4F46E5] to-[#6366F1]",
+    surface: "bg-gradient-to-br from-white via-indigo-50/45 to-blue-50/65",
+    inactiveBorder:
+      "border-indigo-200/90 hover:border-indigo-400 hover:shadow-[0_12px_28px_-10px_rgba(79,70,229,0.26)]",
+    activeBorder:
+      "ring-2 ring-[#4F46E5] border-[#4F46E5] shadow-[0_12px_28px_-10px_rgba(79,70,229,0.3)]",
+    priceText: "text-[#4F46E5] font-bold",
+    filteredPill: "bg-[#4F46E5] text-white",
+    tierBadge: {
+      label: "PRO SUITE",
+      className: "bg-indigo-100 text-[#4F46E5] border border-indigo-200",
+    },
+  },
+  custom: {
+    topBar: "bg-gradient-to-r from-[#4F46E5] via-[#7C3AED] to-[#9333EA]",
+    surface: "bg-gradient-to-br from-white via-purple-50/45 to-indigo-50/65",
+    inactiveBorder:
+      "border-purple-200/90 hover:border-purple-400 hover:shadow-[0_12px_28px_-10px_rgba(124,58,237,0.26)]",
+    activeBorder:
+      "ring-2 ring-[#7C3AED] border-[#7C3AED] shadow-[0_12px_28px_-10px_rgba(124,58,237,0.3)]",
+    priceText: "text-[#7C3AED] font-bold",
+    filteredPill: "bg-[#7C3AED] text-white",
+    tierBadge: {
+      label: "ENTERPRISE",
+      className: "bg-purple-100 text-[#7C3AED] border border-purple-200",
+    },
+  },
+}
+
 export default function SuperAdminDashboardPage() {
   const router = useRouter()
   const { setActiveTenant, checkAuth, user, status } = useAuth()
@@ -1199,57 +1267,65 @@ Please sign in at the URL above to access your dedicated CRM pipeline.`
 
       {/* 4 Compact Summary Cards (Full Dataset Metrics) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Card 1: Total Accounts */}
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs flex items-center justify-between">
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              Total Accounts
-            </p>
-            <h3 className="text-xl font-bold text-slate-900 mt-1">{stats.totalAccounts}</h3>
+        {[
+          {
+            label: "Total Accounts",
+            value: stats.totalAccounts,
+            valueClass: "text-slate-900",
+            surfaceClass: "from-white via-blue-50/40 to-indigo-50/50 border-blue-100",
+            topBarClass: "from-[#2563EB] to-[#4F46E5]",
+            badgeClass: "from-[#2563EB] to-[#3B82F6]",
+            Icon: Building2,
+          },
+          {
+            label: "Active Accounts",
+            value: stats.activeAccounts,
+            valueClass: "text-emerald-600",
+            surfaceClass: "from-white via-emerald-50/40 to-teal-50/40 border-emerald-100",
+            topBarClass: "from-emerald-500 to-teal-500",
+            badgeClass: "from-emerald-500 to-emerald-600",
+            Icon: CheckCircle2,
+          },
+          {
+            label: "Suspended Accounts",
+            value: stats.suspendedAccounts,
+            valueClass: "text-amber-600",
+            surfaceClass: "from-white via-amber-50/40 to-orange-50/40 border-amber-100",
+            topBarClass: "from-amber-500 to-orange-500",
+            badgeClass: "from-amber-500 to-orange-500",
+            Icon: AlertTriangle,
+          },
+          {
+            label: "Account Admins",
+            value: stats.totalAdmins,
+            valueClass: "text-slate-900",
+            surfaceClass: "from-white via-purple-50/40 to-indigo-50/50 border-purple-100",
+            topBarClass: "from-[#4F46E5] to-[#7C3AED]",
+            badgeClass: "from-[#6366F1] to-[#7C3AED]",
+            Icon: Users,
+          },
+        ].map(({ label, value, valueClass, surfaceClass, topBarClass, badgeClass, Icon }) => (
+          <div
+            key={label}
+            className={`relative overflow-hidden rounded-2xl border bg-gradient-to-br p-4 pt-5 shadow-2xs flex items-center justify-between transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg ${surfaceClass}`}
+          >
+            <span
+              aria-hidden="true"
+              className={`absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r ${topBarClass}`}
+            />
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                {label}
+              </p>
+              <h3 className={`text-xl font-bold mt-1 ${valueClass}`}>{value}</h3>
+            </div>
+            <div
+              className={`w-10 h-10 rounded-xl bg-gradient-to-br ${badgeClass} text-white flex items-center justify-center shadow-xs shrink-0`}
+            >
+              <Icon className="w-5 h-5" />
+            </div>
           </div>
-          <div className="w-10 h-10 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
-            <Building2 className="w-5 h-5" />
-          </div>
-        </div>
-
-        {/* Card 2: Active Accounts */}
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs flex items-center justify-between">
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              Active Accounts
-            </p>
-            <h3 className="text-xl font-bold text-emerald-600 mt-1">{stats.activeAccounts}</h3>
-          </div>
-          <div className="w-10 h-10 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
-            <CheckCircle2 className="w-5 h-5" />
-          </div>
-        </div>
-
-        {/* Card 3: Suspended Accounts */}
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs flex items-center justify-between">
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              Suspended Accounts
-            </p>
-            <h3 className="text-xl font-bold text-amber-600 mt-1">{stats.suspendedAccounts}</h3>
-          </div>
-          <div className="w-10 h-10 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
-            <AlertTriangle className="w-5 h-5" />
-          </div>
-        </div>
-
-        {/* Card 4: Account Admins */}
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs flex items-center justify-between">
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              Account Admins
-            </p>
-            <h3 className="text-xl font-bold text-slate-900 mt-1">{stats.totalAdmins}</h3>
-          </div>
-          <div className="w-10 h-10 rounded-lg bg-purple-50 text-purple-600 flex items-center justify-center">
-            <Users className="w-5 h-5" />
-          </div>
-        </div>
+        ))}
       </div>
 
       {/* Subscription Plan Overview Cards */}
@@ -1257,6 +1333,7 @@ Please sign in at the URL above to access your dedicated CRM pipeline.`
         {summaryPlans.map((plan) => {
           const isFilterActive = planFilter === plan.slug
           const featurePills = FEATURE_META.filter((f) => Boolean(plan.features?.[f.key]))
+          const theme = PLAN_CARD_THEMES[plan.slug] || PLAN_CARD_THEMES.standard
           return (
             <button
               key={plan.slug}
@@ -1265,30 +1342,41 @@ Please sign in at the URL above to access your dedicated CRM pipeline.`
                 setPlanFilter((prev) => (prev === plan.slug ? "all" : plan.slug))
                 setPage(1)
               }}
-              className={`text-left bg-white p-4 rounded-xl border transition-all cursor-pointer shadow-2xs ${
-                isFilterActive
-                  ? "border-indigo-600 ring-2 ring-indigo-600/20"
-                  : "border-slate-200 hover:border-slate-300"
+              className={`relative overflow-hidden text-left p-4 pt-5 rounded-2xl border transition-all duration-200 hover:-translate-y-0.5 cursor-pointer shadow-2xs ${theme.surface} ${
+                isFilterActive ? theme.activeBorder : theme.inactiveBorder
               }`}
             >
+              <span
+                aria-hidden="true"
+                className={`absolute inset-x-0 top-0 h-[3px] ${theme.topBar}`}
+              />
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center flex-wrap gap-1.5">
                     <h3 className="text-sm font-bold text-slate-900">{plan.name}</h3>
+                    {theme.tierBadge && (
+                      <span
+                        className={`text-[10px] font-bold tracking-wider uppercase px-2 py-0.5 rounded-full ${theme.tierBadge.className}`}
+                      >
+                        {theme.tierBadge.label}
+                      </span>
+                    )}
                     {isFilterActive && (
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      <span
+                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${theme.filteredPill}`}
+                      >
                         Filtered
                       </span>
                     )}
                   </div>
-                  <p className="text-xs font-semibold text-indigo-700 mt-0.5">
+                  <p className={`text-xs mt-1 ${theme.priceText}`}>
                     {plan.priceMonthly !== null &&
                     plan.priceMonthly !== undefined &&
                     Number(plan.priceMonthly) > 0
                       ? `₹${Number(plan.priceMonthly).toLocaleString("en-IN")}/user`
                       : "Custom Pricing"}
                     {plan.billingNote ? (
-                      <span className="text-slate-400 font-normal"> • {plan.billingNote}</span>
+                      <span className="text-slate-500 font-normal"> • {plan.billingNote}</span>
                     ) : null}
                   </p>
                 </div>
@@ -1303,14 +1391,14 @@ Please sign in at the URL above to access your dedicated CRM pipeline.`
                 {featurePills.slice(0, 4).map((feat) => (
                   <span
                     key={feat.key}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-50 border border-slate-200/80 text-[10px] font-medium text-slate-700"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/85 border border-slate-200/80 text-[10px] font-medium text-slate-700"
                   >
                     <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
                     <span>{feat.label}</span>
                   </span>
                 ))}
                 {featurePills.length > 4 && (
-                  <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[10px] font-semibold">
+                  <span className="px-2 py-0.5 rounded-md bg-white/85 border border-slate-200/80 text-indigo-700 text-[10px] font-semibold">
                     +{featurePills.length - 4} more
                   </span>
                 )}
@@ -1320,106 +1408,121 @@ Please sign in at the URL above to access your dedicated CRM pipeline.`
         })}
       </div>
 
-      {/* Filter and Search Bar */}
-      <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs flex flex-col lg:flex-row items-center justify-between gap-3">
-        <div className="relative w-full lg:w-96">
-          {isSearching ? (
-            <RefreshCw className="w-4 h-4 text-indigo-600 animate-spin absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          ) : (
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          )}
-          <input
-            type="text"
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            placeholder="Search by company, ID, admin email, domain..."
-            className="w-full pl-9 pr-8 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:bg-white transition-colors"
-          />
-          {searchInput && (
-            <button
-              type="button"
-              onClick={() => {
-                setSearchInput("")
-                setDebouncedSearch("")
-                setPage(1)
-              }}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 rounded cursor-pointer"
-              aria-label="Clear search"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto justify-end">
-          <div className="flex items-center space-x-2">
-            <Layers className="w-3.5 h-3.5 text-slate-400" />
-            <span className="text-xs text-slate-500 font-medium">Plan:</span>
-            <select
-              value={planFilter}
-              onChange={(e) => {
-                setPlanFilter(e.target.value)
-                setPage(1)
-              }}
-              className="text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-600 cursor-pointer"
-            >
-              <option value="all">All Plans</option>
-              <option value="trial">Trial</option>
-              <option value="standard">Standard</option>
-              <option value="professional">Professional</option>
-              <option value="custom">Custom</option>
-            </select>
+      {/* Unified Search & Filter Control Card */}
+      <div className="rounded-2xl border border-slate-200/90 bg-white shadow-sm overflow-hidden mb-5">
+        <div
+          aria-hidden="true"
+          className="h-[2px] w-full bg-gradient-to-r from-[#2563EB] via-[#4F46E5] to-[#7C3AED]"
+        />
+        <div className="p-3.5 sm:px-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          {/* Search Input (Left) */}
+          <div className="relative w-full lg:max-w-sm">
+            {isSearching ? (
+              <RefreshCw className="w-4 h-4 text-[#2563EB] animate-spin absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            ) : (
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            )}
+            <input
+              type="text"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search company, ID, admin email, domain..."
+              className="w-full lg:max-w-sm rounded-xl border border-slate-200 bg-slate-50/60 pl-9 pr-8 py-2 text-sm text-slate-800 placeholder:text-slate-400 focus:bg-white focus:border-[#2563EB] focus:ring-2 focus:ring-blue-500/15 outline-none transition-all"
+            />
+            {searchInput && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput("")
+                  setDebouncedSearch("")
+                  setPage(1)
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 rounded cursor-pointer"
+                aria-label="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
-          <div className="flex items-center space-x-2">
-            <Filter className="w-3.5 h-3.5 text-slate-400" />
-            <span className="text-xs text-slate-500 font-medium">Status:</span>
-            <select
-              value={statusFilter}
-              onChange={(e) => {
-                setStatusFilter(e.target.value)
-                setPage(1)
-              }}
-              className="text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-600 cursor-pointer"
+          {/* Segmented Plan Tabs + Status Filter (Right) */}
+          <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto justify-start lg:justify-end">
+            <div
+              role="tablist"
+              aria-label="Filter accounts by subscription plan"
+              className="inline-flex flex-wrap items-center rounded-xl bg-slate-100/90 p-1 border border-slate-200/70"
             >
-              <option value="all">All Accounts</option>
-              <option value="active">Active Only</option>
-              <option value="suspended">Suspended Only</option>
-            </select>
+              {PLAN_FILTER_TABS.map((tab) => {
+                const active = planFilter === tab.value
+                return (
+                  <button
+                    key={tab.value}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setPlanFilter(tab.value)
+                      setPage(1)
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-xs transition-all cursor-pointer whitespace-nowrap ${
+                      active
+                        ? "bg-[#2563EB] text-white font-semibold shadow-xs"
+                        : "text-slate-600 hover:text-slate-900 hover:bg-white/60 font-medium"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="inline-flex items-center gap-1.5">
+              <Filter className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <select
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value)
+                  setPage(1)
+                }}
+                aria-label="Filter accounts by status"
+                className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 focus:border-[#2563EB] outline-none cursor-pointer"
+              >
+                <option value="all">All Accounts</option>
+                <option value="active">Active Only</option>
+                <option value="suspended">Suspended Only</option>
+              </select>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Leads Accounts Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
+      {/* Leads Accounts 6-Column Fixed Table Card */}
+      <div className="rounded-2xl border border-slate-200/90 bg-white shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
+          <table className="w-full min-w-[1080px] lg:table-fixed text-left border-collapse text-xs">
             <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[11px]">
-                <th className="py-3 px-4 sm:px-6">Company / Account Name</th>
-                <th className="py-3 px-4">Account ID</th>
-                <th className="py-3 px-4">Account Admin</th>
-                <th className="py-3 px-4">Admin Email</th>
-                <th className="py-3 px-4">Custom Domain / Portal</th>
-                <th className="py-3 px-4">Plan &amp; Seat Quotas</th>
-                <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4">Created Date</th>
-                <th className="py-3 px-4 sm:px-6 text-right">Actions</th>
+              <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[11px]">
+                <th className="py-3 pl-4 pr-3 sm:pl-5 w-[22%]">Organization</th>
+                <th className="py-3 px-3 w-[17%]">Administrator</th>
+                <th className="py-3 px-3 w-[17%]">Portal / Domain</th>
+                <th className="py-3 px-3 w-[14%]">Plan &amp; Seats</th>
+                <th className="py-3 px-3 w-[11%]">Status &amp; Date</th>
+                <th className="py-3 pl-2 pr-5 w-[19%] text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-500">
+                  <td colSpan={6} className="py-12 text-center text-slate-500">
                     <div className="flex flex-col items-center justify-center space-y-2">
-                      <div className="w-6 h-6 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
+                      <div className="w-6 h-6 border-2 border-[#2563EB] border-t-transparent rounded-full animate-spin" />
                       <span>Loading Leads Accounts...</span>
                     </div>
                   </td>
                 </tr>
               ) : accountsLoadError ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-500">
+                  <td colSpan={6} className="py-12 text-center text-slate-500">
                     <div className="flex flex-col items-center justify-center space-y-2">
                       <AlertTriangle className="w-8 h-8 text-rose-500" />
                       <p className="font-bold text-slate-800">Failed to Load Leads Accounts</p>
@@ -1427,7 +1530,7 @@ Please sign in at the URL above to access your dedicated CRM pipeline.`
                       <button
                         type="button"
                         onClick={() => loadAccounts(debouncedSearch, statusFilter, page, true, planFilter)}
-                        className="mt-2 inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 transition-colors cursor-pointer"
+                        className="mt-2 inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-50 text-[#2563EB] hover:bg-blue-100 transition-colors cursor-pointer"
                       >
                         <RefreshCw className="w-3 h-3" />
                         <span>Retry</span>
@@ -1437,7 +1540,7 @@ Please sign in at the URL above to access your dedicated CRM pipeline.`
                 </tr>
               ) : displayedAccounts.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-500">
+                  <td colSpan={6} className="py-12 text-center text-slate-500">
                     <div className="flex flex-col items-center justify-center space-y-2">
                       <Building2 className="w-8 h-8 text-slate-300" />
                       <p className="font-medium text-slate-700">No Leads Accounts Found</p>
@@ -1450,328 +1553,344 @@ Please sign in at the URL above to access your dedicated CRM pipeline.`
                   </td>
                 </tr>
               ) : (
-                displayedAccounts.map((account) => (
-                  <tr key={account.id} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="py-3 px-4 sm:px-6">
-                      <div className="font-semibold text-slate-900">{account.companyName}</div>
-                      <div className="text-[11px] text-slate-400">{account.displayName}</div>
-                    </td>
+                displayedAccounts.map((account) => {
+                  const trialInfo = getAccountTrialInfo(account)
+                  const activeAdmins = Number(account.seatUsage?.activeAdmins ?? 0)
+                  const activeStaff = Number(account.seatUsage?.activeStaff ?? 0)
+                  const rawMaxAdmins = account.planLimits?.maxAdmins
+                  const rawMaxStaff = account.planLimits?.maxStaff
+                  const maxAdminsLabel =
+                    rawMaxAdmins === null || rawMaxAdmins === undefined
+                      ? account.planType === "trial"
+                        ? "1"
+                        : "∞"
+                      : String(rawMaxAdmins)
+                  const maxStaffLabel =
+                    rawMaxStaff === null || rawMaxStaff === undefined
+                      ? account.planType === "trial"
+                        ? "0"
+                        : "∞"
+                      : String(rawMaxStaff)
+                  const showDisplayName =
+                    account.displayName &&
+                    account.displayName.trim() !== (account.companyName || "").trim()
+                  const isSuspended = account.status !== "active"
+                  const statusActionLabel = isSuspended ? "Activate Account" : "Suspend Account"
+                  const planActionLabel = trialInfo.isTrial
+                    ? "Upgrade / Assign Plan"
+                    : "Manage Plan & Seats"
 
-                    <td className="py-3 px-4">
-                      <div className="inline-flex items-center space-x-1.5 font-mono text-[11px] bg-slate-100 px-2 py-0.5 rounded text-slate-700">
-                        <span>{account.accountId}</span>
-                        <button
-                          onClick={() => handleCopy(account.accountId, account.id)}
-                          title="Copy Account ID"
-                          className="text-slate-400 hover:text-indigo-600 cursor-pointer"
-                        >
-                          {copiedKey === account.id ? (
-                            <Check className="w-3 h-3 text-emerald-600" />
-                          ) : (
-                            <Copy className="w-3 h-3" />
-                          )}
-                        </button>
-                      </div>
-                    </td>
+                  return (
+                    <tr key={account.id} className="hover:bg-slate-50/70 transition-colors align-top">
+                      {/* Column 1: Organization */}
+                      <td className="py-3.5 pl-4 pr-3 sm:pl-5">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <div
+                            className={`h-9 w-9 shrink-0 rounded-xl border flex items-center justify-center text-xs font-bold ${getOrgMonogramClass(
+                              account,
+                            )}`}
+                          >
+                            {getOrgInitials(account.companyName || account.displayName)}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div
+                              className="text-sm font-semibold text-slate-900 truncate"
+                              title={account.companyName}
+                            >
+                              {account.companyName}
+                            </div>
+                            {showDisplayName && (
+                              <div
+                                className="text-xs text-slate-500 truncate"
+                                title={account.displayName}
+                              >
+                                {account.displayName}
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(account.accountId, account.id)}
+                              title="Copy Account ID"
+                              className="mt-1 inline-flex items-center gap-1 rounded-md bg-slate-100 hover:bg-blue-50 hover:text-[#2563EB] px-1.5 py-0.5 font-mono text-[11px] text-slate-600 transition-colors cursor-pointer"
+                            >
+                              <span>{account.accountId}</span>
+                              {copiedKey === account.id ? (
+                                <Check className="w-3 h-3 text-emerald-600 shrink-0" />
+                              ) : (
+                                <Copy className="w-3 h-3 shrink-0 opacity-70" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </td>
 
-                    <td className="py-3 px-4 font-medium text-slate-800">
-                      {account.adminName}
-                    </td>
+                      {/* Column 2: Administrator */}
+                      <td className="py-3.5 px-3">
+                        <div className="min-w-0">
+                          <div
+                            className="text-sm font-medium text-slate-800 truncate"
+                            title={account.adminName}
+                          >
+                            {account.adminName}
+                          </div>
+                          <div
+                            className="text-xs text-slate-500 truncate mt-0.5"
+                            title={account.adminEmail}
+                          >
+                            {account.adminEmail}
+                          </div>
+                        </div>
+                      </td>
 
-                    <td className="py-3 px-4 text-slate-600 font-mono text-[11px]">
-                      {account.adminEmail}
-                    </td>
-
-                    <td className="py-3 px-4" onClick={(e) => e.stopPropagation()}>
-                      {account.customDomain ? (
-                        <div className="flex flex-col space-y-1">
-                          {(() => {
-                            const domainUrl = buildCustomDomainUrl(account.customDomain)
-                            const isDomainVerified = account.domainStatus === "verified" || account.domainStatus === "active"
-                            return (
-                              <>
-                                <div className="flex items-center space-x-1">
+                      {/* Column 3: Portal / Domain */}
+                      <td className="py-3.5 px-3" onClick={(e) => e.stopPropagation()}>
+                        <div className="min-w-0 flex flex-col items-start">
+                          {account.customDomain ? (
+                            (() => {
+                              const domainUrl = buildCustomDomainUrl(account.customDomain)
+                              const isDomainVerified =
+                                account.domainStatus === "verified" || account.domainStatus === "active"
+                              return (
+                                <>
                                   {domainUrl ? (
                                     <a
                                       href={domainUrl}
                                       target="_blank"
                                       rel="noopener noreferrer"
                                       onClick={(e) => e.stopPropagation()}
-                                      className="group/domain inline-flex items-center space-x-1 font-mono font-medium text-indigo-600 hover:text-indigo-800 hover:underline text-[11px] truncate max-w-[150px] transition-colors"
+                                      className="text-xs font-medium text-[#2563EB] hover:underline inline-flex items-center gap-1 max-w-full"
                                       title={`Open ${domainUrl} in new tab`}
                                     >
-                                      <Globe className="w-3 h-3 text-indigo-600 shrink-0 group-hover/domain:scale-110 transition-transform" />
+                                      <Globe className="w-3 h-3 text-[#2563EB] shrink-0" />
                                       <span className="truncate">{account.customDomain}</span>
-                                      <ExternalLink className="w-2.5 h-2.5 text-slate-400 group-hover/domain:text-indigo-600 shrink-0" />
+                                      <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-70" />
                                     </a>
                                   ) : (
-                                    <div className="flex items-center space-x-1">
+                                    <div className="inline-flex items-center gap-1 max-w-full text-xs font-medium text-slate-700">
                                       <Globe className="w-3 h-3 text-slate-400 shrink-0" />
-                                      <span className="font-mono font-medium text-slate-800 text-[11px] truncate max-w-[130px]">
-                                        {account.customDomain}
-                                      </span>
+                                      <span className="truncate">{account.customDomain}</span>
                                     </div>
                                   )}
-                                </div>
-                                {isDomainVerified ? (
-                                  <span className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[9px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 w-fit">
-                                    <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
-                                    <span>Verified</span>
-                                  </span>
-                                ) : (
-                                  <div className="flex items-center space-x-1.5 flex-wrap gap-y-1">
-                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-medium bg-amber-50 text-amber-700 border border-amber-200 w-fit">
-                                      Pending DNS
+                                  {isDomainVerified ? (
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200/80 rounded-full px-2 py-0.5 mt-1 w-fit">
+                                      <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                                      <span>Verified</span>
                                     </span>
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation()
-                                        handleVerifyDomain(account.id || account.accountId)
-                                      }}
-                                      disabled={verifyingDomainId === (account.id || account.accountId)}
-                                      className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[9px] font-medium bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition-colors disabled:opacity-50 cursor-pointer"
-                                      title="Re-verify DNS CNAME / A-Record resolution"
-                                    >
-                                      <RefreshCw className={`w-2.5 h-2.5 ${verifyingDomainId === (account.id || account.accountId) ? "animate-spin" : ""}`} />
-                                      <span>Verify DNS</span>
-                                    </button>
-                                  </div>
-                                )}
-                              </>
-                            )
-                          })()}
-                        </div>
-                      ) : (
-                        <div className="flex items-center space-x-1.5">
-                          <Link
-                            href={`/portal/login?tenant=${account.accountId}`}
-                            target="_blank"
-                            onClick={(e) => e.stopPropagation()}
-                            className="inline-flex items-center space-x-1 text-[11px] font-mono text-indigo-600 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100 px-2 py-0.5 rounded border border-indigo-200/80 transition-colors"
-                            title="Open Client Portal in New Tab"
-                          >
-                            <span className="truncate max-w-[90px]">/portal?tenant={account.accountId}</span>
-                            <ExternalLink className="w-3 h-3 shrink-0" />
-                          </Link>
-                        </div>
-                      )}
-                    </td>
-
-                    <td className="py-3 px-4">
-                      {(() => {
-                        const trialInfo = getAccountTrialInfo(account)
-                        const activeAdmins = Number(account.seatUsage?.activeAdmins ?? 0)
-                        const activeStaff = Number(account.seatUsage?.activeStaff ?? 0)
-                        const rawMaxAdmins = account.planLimits?.maxAdmins
-                        const rawMaxStaff = account.planLimits?.maxStaff
-                        const maxAdminsLabel =
-                          rawMaxAdmins === null || rawMaxAdmins === undefined
-                            ? account.planType === "trial"
-                              ? "1"
-                              : "∞"
-                            : String(rawMaxAdmins)
-                        const maxStaffLabel =
-                          rawMaxStaff === null || rawMaxStaff === undefined
-                            ? account.planType === "trial"
-                              ? "0"
-                              : "∞"
-                            : String(rawMaxStaff)
-                        return (
-                          <div className="flex flex-col items-start gap-1">
-                            <span
-                              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold tracking-wide ${trialInfo.badgeClass}`}
+                                  ) : (
+                                    <div className="flex items-center flex-wrap gap-1 mt-1">
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-200">
+                                        Pending DNS
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          handleVerifyDomain(account.id || account.accountId)
+                                        }}
+                                        disabled={verifyingDomainId === (account.id || account.accountId)}
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-indigo-50 hover:bg-indigo-100 text-[#4F46E5] border border-indigo-200 transition-colors disabled:opacity-50 cursor-pointer"
+                                        title="Re-verify DNS CNAME / A-Record resolution"
+                                      >
+                                        <RefreshCw
+                                          className={`w-2.5 h-2.5 ${
+                                            verifyingDomainId === (account.id || account.accountId)
+                                              ? "animate-spin"
+                                              : ""
+                                          }`}
+                                        />
+                                        <span>Verify</span>
+                                      </button>
+                                    </div>
+                                  )}
+                                </>
+                              )
+                            })()
+                          ) : (
+                            <Link
+                              href={`/portal/login?tenant=${account.accountId}`}
+                              target="_blank"
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex items-center gap-1 max-w-full text-[11px] font-mono text-[#2563EB] hover:text-indigo-800 bg-blue-50/70 hover:bg-blue-50 px-2 py-0.5 rounded-md border border-blue-200/70 transition-colors"
+                              title="Open Client Portal in New Tab"
                             >
-                              <span
-                                className={`w-1.5 h-1.5 rounded-full mr-1.5 ${trialInfo.dotClass}`}
-                              />
-                              {trialInfo.label}
-                            </span>
-                            <div className="text-[10px] font-mono text-slate-600 leading-tight space-y-0.5">
-                              <div>
-                                Admins: <strong className="text-slate-800">{activeAdmins}</strong> / {maxAdminsLabel}
-                              </div>
-                              <div>
-                                Staff: <strong className="text-slate-800">{activeStaff}</strong> / {maxStaffLabel}
-                              </div>
+                              <span className="truncate">/portal?tenant={account.accountId}</span>
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                            </Link>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* Column 4: Plan & Seats */}
+                      <td className="py-3.5 px-3">
+                        <div className="flex flex-col items-start">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold tracking-wide ${trialInfo.badgeClass}`}
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${trialInfo.dotClass}`} />
+                            {trialInfo.label}
+                          </span>
+                          <div className="mt-1.5 text-[11px] text-slate-600 leading-tight space-y-0.5">
+                            <div>
+                              Admins: <strong className="text-slate-800">{activeAdmins}</strong>/{maxAdminsLabel}
                             </div>
-                            {trialInfo.isTrial && account.trialEndsAt && (
-                              <span className="text-[10px] text-slate-400">
-                                Ends{" "}
-                                {new Date(account.trialEndsAt).toLocaleDateString(undefined, {
-                                  month: "short",
-                                  day: "numeric",
-                                })}
-                              </span>
-                            )}
+                            <div>
+                              Staff: <strong className="text-slate-800">{activeStaff}</strong>/{maxStaffLabel}
+                            </div>
                           </div>
-                        )
-                      })()}
-                    </td>
+                        </div>
+                      </td>
 
-                    <td className="py-3 px-4">
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold tracking-wide uppercase ${
-                          account.status === "active"
-                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                            : "bg-amber-50 text-amber-700 border border-amber-200"
-                        }`}
-                      >
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full mr-1.5 ${
-                            account.status === "active" ? "bg-emerald-500" : "bg-amber-500"
-                          }`}
-                        />
-                        {account.status}
-                      </span>
-                    </td>
+                      {/* Column 5: Status & Date */}
+                      <td className="py-3.5 px-3">
+                        <div className="flex flex-col items-start">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold tracking-wide uppercase ${
+                              account.status === "active"
+                                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                : "bg-amber-50 text-amber-700 border border-amber-200"
+                            }`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full mr-1.5 ${
+                                account.status === "active" ? "bg-emerald-500" : "bg-amber-500"
+                              }`}
+                            />
+                            {account.status}
+                          </span>
+                          <span className="mt-1.5 text-[11px] text-slate-400 whitespace-nowrap">
+                            {new Date(account.createdAt).toLocaleDateString(undefined, {
+                              year: "numeric",
+                              month: "short",
+                              day: "numeric",
+                            })}
+                          </span>
+                        </div>
+                      </td>
 
-                    <td className="py-3 px-4 text-slate-500 text-[11px]">
-                      {new Date(account.createdAt).toLocaleDateString(undefined, {
-                        year: "numeric",
-                        month: "short",
-                        day: "numeric",
-                      })}
-                    </td>
+                      {/* Column 6: Actions */}
+                      <td className="py-3.5 pl-2 pr-5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-1 whitespace-nowrap">
+                          {account.status === "active" && (
+                            <button
+                              type="button"
+                              onClick={() => handleAccessTenant(account)}
+                              className="h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-all duration-150 hover:-translate-y-0.5 cursor-pointer text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100"
+                              title="Access CRM"
+                              aria-label="Access CRM"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5 text-emerald-600" />
+                            </button>
+                          )}
 
-                    <td className="py-3 px-4 sm:px-6 text-right space-x-1.5 whitespace-nowrap">
-                      {/* Access Tenant CRM */}
-                      {account.status === "active" && (
-                        <button
-                          type="button"
-                          onClick={() => handleAccessTenant(account)}
-                          className="inline-flex items-center space-x-1 px-2.5 py-1 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 transition-colors cursor-pointer"
-                          title="Enter CRM Pipeline for this tenant"
-                        >
-                          <ExternalLink className="w-3 h-3 text-emerald-600" />
-                          <span>Access CRM</span>
-                        </button>
-                      )}
-
-                      {/* Upgrade / Assign Plan & Manage Quotas */}
-                      {(() => {
-                        const trialInfo = getAccountTrialInfo(account)
-                        return (
                           <button
                             type="button"
                             onClick={() => openTrialModal(account, "plan")}
-                            className={`inline-flex items-center space-x-1 px-2.5 py-1 text-xs font-semibold border rounded-md transition-colors cursor-pointer ${
-                              trialInfo.isExpired
-                                ? "text-rose-700 bg-rose-50 border-rose-200 hover:bg-rose-100"
-                                : trialInfo.isTrial
-                                  ? "text-violet-700 bg-violet-50 border-violet-200 hover:bg-violet-100"
-                                  : "text-indigo-700 bg-indigo-50/70 border-indigo-200 hover:bg-indigo-100"
-                            }`}
-                            title={
+                            className={`h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-all duration-150 hover:-translate-y-0.5 cursor-pointer ${
                               trialInfo.isTrial
-                                ? "Upgrade trial or assign subscription plan & seats"
-                                : "Manage subscription plan, seat quotas & feature overrides"
-                            }
+                                ? "text-violet-700 bg-violet-50 border-violet-200 hover:bg-violet-100"
+                                : "text-[#4F46E5] bg-indigo-50/80 border-indigo-200 hover:bg-indigo-100"
+                            }`}
+                            title={planActionLabel}
+                            aria-label={planActionLabel}
                           >
-                            <Sparkles className="w-3 h-3" />
-                            <span>{trialInfo.isTrial ? "Upgrade / Assign Plan" : "Manage Plan & Seats"}</span>
+                            <Sparkles className="w-3.5 h-3.5" />
                           </button>
-                        )
-                      })()}
 
-                      {/* View Details */}
-                      <button
-                        onClick={() => {
-                          setSelectedAccount(account)
-                          setIsDetailsModalOpen(true)
-                        }}
-                        className="inline-flex items-center space-x-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors cursor-pointer"
-                        title="View Account Details & White-Label"
-                      >
-                        <Eye className="w-3 h-3 text-slate-500" />
-                        <span>Details</span>
-                      </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedAccount(account)
+                              setIsDetailsModalOpen(true)
+                            }}
+                            className="h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-all duration-150 hover:-translate-y-0.5 cursor-pointer text-slate-700 bg-white border-slate-200 hover:bg-slate-50"
+                            title="Details"
+                            aria-label="Details"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-slate-500" />
+                          </button>
 
-                      {/* Edit Account & White-Label */}
-                      <button
-                        onClick={() => handleOpenEditModal(account)}
-                        className="inline-flex items-center space-x-1 px-2.5 py-1 text-xs font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-md hover:bg-indigo-100 transition-colors cursor-pointer"
-                        title="Edit Account & Branding"
-                      >
-                        <Edit2 className="w-3 h-3 text-indigo-600" />
-                        <span>Edit</span>
-                      </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditModal(account)}
+                            className="h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-all duration-150 hover:-translate-y-0.5 cursor-pointer text-[#2563EB] bg-blue-50 border-blue-200 hover:bg-blue-100"
+                            title="Edit Account"
+                            aria-label="Edit Account"
+                          >
+                            <Edit2 className="w-3.5 h-3.5 text-[#2563EB]" />
+                          </button>
 
-                      {/* Activate / Suspend with Confirmation */}
-                      {account.status === "active" ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAccountToToggle(account)
-                            setIsConfirmSuspendOpen(true)
-                          }}
-                          className="inline-flex items-center space-x-1 px-2.5 py-1 text-xs font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-md hover:bg-amber-100 transition-colors cursor-pointer"
-                          title="Suspend Tenant Account"
-                        >
-                          <AlertTriangle className="w-3 h-3 text-amber-600" />
-                          <span>Suspend</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAccountToToggle(account)
-                            setIsConfirmSuspendOpen(true)
-                          }}
-                          className="inline-flex items-center space-x-1 px-2.5 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 transition-colors cursor-pointer"
-                          title="Activate Tenant Account"
-                        >
-                          <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                          <span>Activate</span>
-                        </button>
-                      )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAccountToToggle(account)
+                              setIsConfirmSuspendOpen(true)
+                            }}
+                            className={`h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-all duration-150 hover:-translate-y-0.5 cursor-pointer ${
+                              isSuspended
+                                ? "text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100"
+                                : "text-amber-700 bg-amber-50 border-amber-200 hover:bg-amber-100"
+                            }`}
+                            title={statusActionLabel}
+                            aria-label={statusActionLabel}
+                          >
+                            {isSuspended ? (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                            ) : (
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                            )}
+                          </button>
 
-                      {/* Delete Account (Super Admin only) */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAccountToDelete(account)
-                          setDeleteConfirmationInput("")
-                          setIsConfirmDeleteOpen(true)
-                        }}
-                        className="inline-flex items-center space-x-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-md hover:bg-rose-100 transition-colors cursor-pointer"
-                        title="Permanently Delete Tenant Account & Data"
-                      >
-                        <Trash2 className="w-3 h-3 text-rose-600" />
-                        <span>Delete</span>
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAccountToDelete(account)
+                              setDeleteConfirmationInput("")
+                              setIsConfirmDeleteOpen(true)
+                            }}
+                            className="h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-all duration-150 hover:-translate-y-0.5 cursor-pointer text-rose-700 bg-rose-50 border-rose-200 hover:bg-rose-100"
+                            title="Delete Account"
+                            aria-label="Delete Account"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })
               )}
             </tbody>
           </table>
         </div>
 
-        {/* Section 3: Pagination Controls (Max 10 per page) */}
-        <div className="p-3.5 border-t border-slate-200 bg-slate-50/50 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600">
+        {/* Clean Pagination Footer */}
+        <div className="border-t border-slate-100 bg-slate-50/60 px-5 py-3 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-600">
           <div>
-            Showing {startRecord}–{endRecord} of {effectiveTotalCount} accounts
+            Showing <span className="font-semibold text-slate-800">{startRecord}</span>–
+            <span className="font-semibold text-slate-800">{endRecord}</span> of{" "}
+            <span className="font-semibold text-slate-800">{effectiveTotalCount}</span> accounts
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center gap-2">
             <button
+              type="button"
               disabled={page <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="inline-flex items-center space-x-1 px-3 py-1.5 border border-slate-200 rounded-lg bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed font-medium transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-slate-200 bg-white hover:bg-blue-50/60 hover:border-blue-200 hover:text-[#2563EB] disabled:opacity-40 disabled:cursor-not-allowed font-medium transition-colors cursor-pointer"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
               <span>Previous</span>
             </button>
 
-            <span className="px-3 py-1 font-semibold text-slate-800 bg-white border border-slate-200 rounded-lg">
+            <span className="px-3.5 py-1.5 rounded-full font-semibold text-slate-800 bg-white border border-slate-200">
               Page {page} of {effectiveTotalPages}
             </span>
 
             <button
+              type="button"
               disabled={page >= effectiveTotalPages}
               onClick={() => setPage((p) => Math.min(effectiveTotalPages, p + 1))}
-              className="inline-flex items-center space-x-1 px-3 py-1.5 border border-slate-200 rounded-lg bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed font-medium transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-slate-200 bg-white hover:bg-blue-50/60 hover:border-blue-200 hover:text-[#2563EB] disabled:opacity-40 disabled:cursor-not-allowed font-medium transition-colors cursor-pointer"
             >
               <span>Next</span>
               <ChevronRight className="w-3.5 h-3.5" />
