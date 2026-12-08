@@ -190,10 +190,19 @@ export default function LeadFeedsClient() {
   // ==========================================
   const [metaData, setMetaData] = useState({
     configured: false,
+    status: "disconnected",
+    subscribed: false,
+    reconnectNeeded: false,
+    reconnectReason: "",
+    webhookUrl: "",
+    verifyToken: "",
+    pageAccessTokenMasked: "",
+    hasAppSecret: false,
     integration: null,
   })
   const [loadingMeta, setLoadingMeta] = useState(false)
   const [reconcilingMeta, setReconcilingMeta] = useState(false)
+  const [refreshingMetaForms, setRefreshingMetaForms] = useState(false)
   const [showMetaModal, setShowMetaModal] = useState(false)
   const [connectingMeta, setConnectingMeta] = useState(false)
   const [metaForm, setMetaForm] = useState({
@@ -652,9 +661,19 @@ export default function LeadFeedsClient() {
       setLoadingMeta(true)
       const res = await apiClient.getMetaStatus()
       if (res && res.success) {
+        const integ = res.integration || null
+        const settings = integ?.settings || {}
         setMetaData({
           configured: Boolean(res.configured),
-          integration: res.integration || null,
+          status: res.status || integ?.status || (res.configured ? "active" : "disconnected"),
+          subscribed: Boolean(res.subscribed ?? settings.subscribed),
+          reconnectNeeded: Boolean(res.reconnectNeeded ?? settings.reconnectNeeded),
+          reconnectReason: res.reconnectReason || settings.reconnectReason || settings.lastSubscriptionError || "",
+          webhookUrl: res.webhookUrl || `${API_BASE_URL}/integrations/webhooks/meta`,
+          verifyToken: res.verifyToken || "leadflow_meta_verify_token_2026",
+          pageAccessTokenMasked: res.pageAccessTokenMasked || "",
+          hasAppSecret: Boolean(res.hasAppSecret),
+          integration: integ,
         })
       }
     } catch (err) {
@@ -1218,6 +1237,40 @@ export default function LeadFeedsClient() {
     }
   }
 
+  // Meta: Open Connect/Update Modal pre-filling safe non-secret configuration
+  const openMetaModal = () => {
+    const existingSettings = metaData.integration?.settings || {}
+    setMetaForm({
+      pageId: existingSettings.pageId || "",
+      pageName: existingSettings.pageName || "",
+      pageAccessToken: "",
+      appSecret: "",
+      duplicateHandling: existingSettings.duplicateHandling || "update",
+      assignedStaffId: metaData.integration?.assignedStaffId || "unassigned",
+    })
+    setShowMetaModal(true)
+  }
+
+  // Meta: Refresh actual Lead Forms from Graph API
+  const handleRefreshMetaForms = async () => {
+    const integrationId = metaData.integration?._id || metaData.integration?.id
+    if (!integrationId) return
+    try {
+      setRefreshingMetaForms(true)
+      const res = await apiClient.getMetaForms(integrationId)
+      if (res && res.success) {
+        toast.success(`Synced ${res.count || 0} Meta lead form(s) from Page`)
+        loadMetaStatus()
+      } else {
+        toast.error(res?.error || "Failed to fetch Meta lead forms")
+      }
+    } catch (err) {
+      toast.error(err.message || "Failed to fetch Meta lead forms")
+    } finally {
+      setRefreshingMetaForms(false)
+    }
+  }
+
   // Meta: Connect Form Submit
   const handleConnectMetaSubmit = async (e) => {
     e.preventDefault()
@@ -1230,15 +1283,15 @@ export default function LeadFeedsClient() {
       setConnectingMeta(true)
       const res = await apiClient.connectMetaIntegration({
         pageId: metaForm.pageId.trim(),
-        pageName: metaForm.pageName.trim() || `Facebook Page ${metaForm.pageId}`,
+        pageName: metaForm.pageName.trim() || `Facebook Page ${metaForm.pageId.trim()}`,
         pageAccessToken: metaForm.pageAccessToken.trim(),
         appSecret: metaForm.appSecret.trim(),
         duplicateHandling: metaForm.duplicateHandling,
         assignedStaffId: metaForm.assignedStaffId,
       })
 
-      if (res && res.success) {
-        toast.success("Meta Lead Ads connected successfully!")
+      if (res && res.success && res.subscribed !== false) {
+        toast.success(`Meta Lead Ads connected & subscribed (${res.formsCount || 0} form(s) discovered)!`)
         setShowMetaModal(false)
         setMetaForm({
           pageId: "",
@@ -1250,10 +1303,12 @@ export default function LeadFeedsClient() {
         })
         loadMetaStatus()
       } else {
-        toast.error(res?.error || "Failed to connect Meta integration")
+        toast.error(res?.error || "Meta Page subscription failed. Please verify Page Access Token and permissions.")
+        loadMetaStatus()
       }
     } catch (err) {
       toast.error(err.message || "Failed to connect Meta integration")
+      loadMetaStatus()
     } finally {
       setConnectingMeta(false)
     }
@@ -1275,9 +1330,11 @@ export default function LeadFeedsClient() {
         loadMetaStatus()
       } else {
         toast.error(res?.error || "Failed to reconcile Meta leads")
+        loadMetaStatus()
       }
     } catch (err) {
       toast.error(err.message || "Reconciliation failed")
+      loadMetaStatus()
     } finally {
       setReconcilingMeta(false)
     }
@@ -1564,7 +1621,7 @@ export default function LeadFeedsClient() {
             </button>
             <button
               type="button"
-              onClick={() => setShowMetaModal(true)}
+              onClick={openMetaModal}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium shadow-sm transition-all cursor-pointer"
             >
               <Share2 className="w-4 h-4 text-blue-600" />
@@ -1705,8 +1762,18 @@ export default function LeadFeedsClient() {
         >
           <Share2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
           <span>Meta Lead Ads (FB & IG)</span>
-          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${metaData.configured ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-600"}`}>
-            {metaData.configured ? "Connected" : "Disconnected"}
+          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+            !metaData.configured
+              ? "bg-slate-200 text-slate-600"
+              : (metaData.status === "error" || metaData.reconnectNeeded || !metaData.subscribed)
+              ? "bg-amber-100 text-amber-800"
+              : "bg-emerald-100 text-emerald-800"
+          }`}>
+            {!metaData.configured
+              ? "Disconnected"
+              : (metaData.status === "error" || metaData.reconnectNeeded || !metaData.subscribed)
+              ? "Action Needed"
+              : "Connected"}
           </span>
         </button>
 
@@ -2194,9 +2261,17 @@ export default function LeadFeedsClient() {
                       </div>
                     </div>
                     <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                      metaData.configured ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"
+                      !metaData.configured
+                        ? "bg-slate-100 text-slate-600"
+                        : (metaData.status === "error" || metaData.reconnectNeeded || !metaData.subscribed)
+                        ? "bg-amber-100 text-amber-800"
+                        : "bg-emerald-100 text-emerald-800"
                     }`}>
-                      {metaData.configured ? "Connected" : "Disconnected"}
+                      {!metaData.configured
+                        ? "Disconnected"
+                        : (metaData.status === "error" || metaData.reconnectNeeded || !metaData.subscribed)
+                        ? "Reconnect Required"
+                        : "Connected"}
                     </span>
                   </div>
 
@@ -2208,19 +2283,23 @@ export default function LeadFeedsClient() {
                     <div className="flex justify-between">
                       <span className="text-slate-400">Page Subscriptions:</span>
                       <span className="text-slate-700 font-semibold">
-                        {metaData.integration?.metaPages?.length || (metaData.configured ? 1 : 0)} Active
+                        {metaData.configured && metaData.subscribed ? "1 Active" : "0 Active"}
                       </span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-400">Webhook Status:</span>
                       <span className="text-slate-700">
-                        {metaData.configured ? "Subscribed (v21.0)" : "Not registered"}
+                        {!metaData.configured
+                          ? "Not registered"
+                          : metaData.subscribed
+                          ? "Subscribed (v21.0)"
+                          : "Subscription Pending"}
                       </span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-400">Key Vault:</span>
                       <span className="font-mono text-slate-700">
-                        {metaData.configured ? "••••••••••••[VAULT]" : "None"}
+                        {metaData.pageAccessTokenMasked || (metaData.configured ? "••••••••••••[VAULT]" : "None")}
                       </span>
                     </div>
                   </div>
@@ -3448,10 +3527,24 @@ export default function LeadFeedsClient() {
                     <div className="flex items-center gap-2.5">
                       <h2 className="text-base font-bold text-slate-900">Meta (Facebook & IG) Lead Ads</h2>
                       <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                        metaData.configured ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-700"
+                        !metaData.configured
+                          ? "bg-slate-200 text-slate-700"
+                          : (metaData.status === "error" || metaData.reconnectNeeded || !metaData.subscribed)
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-emerald-100 text-emerald-800"
                       }`}>
-                        <span className={`w-1.5 h-1.5 rounded-full ${metaData.configured ? "bg-emerald-500 animate-pulse" : "bg-slate-400"}`} />
-                        {metaData.configured ? "Connected & Active" : "Not Configured"}
+                        <span className={`w-1.5 h-1.5 rounded-full ${
+                          !metaData.configured
+                            ? "bg-slate-400"
+                            : (metaData.status === "error" || metaData.reconnectNeeded || !metaData.subscribed)
+                            ? "bg-amber-500"
+                            : "bg-emerald-500 animate-pulse"
+                        }`} />
+                        {!metaData.configured
+                          ? "Not Configured"
+                          : (metaData.status === "error" || metaData.reconnectNeeded || !metaData.subscribed)
+                          ? "Action Required / Reconnect"
+                          : "Connected & Active"}
                       </span>
                     </div>
                     <p className="text-xs text-slate-600 mt-1">
@@ -3463,7 +3556,7 @@ export default function LeadFeedsClient() {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setShowMetaModal(true)}
+                    onClick={openMetaModal}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition-all cursor-pointer"
                   >
                     <Share2 className="w-3.5 h-3.5" />
@@ -3475,6 +3568,18 @@ export default function LeadFeedsClient() {
               <div className="p-6 space-y-6">
                 {metaData.configured ? (
                   <div className="space-y-4">
+                    {(metaData.reconnectNeeded || metaData.status === "error" || !metaData.subscribed) && (
+                      <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <div className="space-y-1">
+                          <div className="font-bold">Meta Page Connection Needs Attention</div>
+                          <div className="text-amber-800">
+                            {metaData.reconnectReason || "Page is not subscribed to leadgen events. Reconnect using a valid Page Access Token with leads_retrieval and pages_manage_metadata permissions."}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
                       <div>
                         <div className="text-xs font-semibold text-slate-500 uppercase">Connected Page Name</div>
@@ -3485,7 +3590,7 @@ export default function LeadFeedsClient() {
                       <div>
                         <div className="text-xs font-semibold text-slate-500 uppercase">Page ID</div>
                         <div className="text-sm font-mono text-slate-700 mt-0.5">
-                          {metaData.integration?.credentials?.pageId || "Configured"}
+                          {metaData.integration?.settings?.pageId || "Configured"}
                         </div>
                       </div>
                       <div>
@@ -3495,12 +3600,64 @@ export default function LeadFeedsClient() {
                         </div>
                       </div>
                       <div>
-                        <div className="text-xs font-semibold text-slate-500 uppercase">Webhook Handshake</div>
-                        <div className="inline-flex items-center gap-1 text-xs font-bold text-emerald-600 mt-0.5">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Subscribed to leadgen changes</span>
-                        </div>
+                        <div className="text-xs font-semibold text-slate-500 uppercase">Webhook Subscription</div>
+                        {metaData.subscribed ? (
+                          <div className="inline-flex items-center gap-1 text-xs font-bold text-emerald-600 mt-0.5">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Subscribed to leadgen changes</span>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1 text-xs font-bold text-amber-700 mt-0.5">
+                            <AlertCircle className="w-3.5 h-3.5" />
+                            <span>Not subscribed to leadgen</span>
+                          </div>
+                        )}
                       </div>
+                    </div>
+
+                    {/* Connected Meta Lead Forms */}
+                    <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <div className="text-xs font-bold text-slate-900">
+                            Synced Lead Forms ({metaData.integration?.settings?.forms?.length || 0})
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Actual Meta Instant Form IDs fetched from your Facebook Page.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleRefreshMetaForms}
+                          disabled={refreshingMetaForms}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${refreshingMetaForms ? "animate-spin" : ""}`} />
+                          {refreshingMetaForms ? "Syncing..." : "Refresh Forms"}
+                        </button>
+                      </div>
+                      {Array.isArray(metaData.integration?.settings?.formDetails) && metaData.integration.settings.formDetails.length > 0 ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {metaData.integration.settings.formDetails.map((f) => (
+                            <div key={f.id} className="bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs">
+                              <div className="font-semibold text-slate-800 truncate">{f.name || "Lead Form"}</div>
+                              <div className="font-mono text-[11px] text-slate-500 mt-0.5">ID: {f.id}</div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : Array.isArray(metaData.integration?.settings?.forms) && metaData.integration.settings.forms.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {metaData.integration.settings.forms.map((fid) => (
+                            <span key={fid} className="px-2 py-1 bg-white border border-slate-200 rounded-md font-mono text-[11px] text-slate-700">
+                              {fid}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-slate-500">
+                          No lead forms discovered yet. Click &ldquo;Refresh Forms&rdquo; after creating a Lead Ad form on your Page.
+                        </div>
+                      )}
                     </div>
 
                     {/* Backfill / Reconciliation Tool */}
@@ -3548,7 +3705,7 @@ export default function LeadFeedsClient() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => setShowMetaModal(true)}
+                      onClick={openMetaModal}
                       className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md shadow-blue-200 transition-all cursor-pointer"
                     >
                       <Share2 className="w-4 h-4" />
@@ -3572,12 +3729,14 @@ export default function LeadFeedsClient() {
                 <div>
                   <span className="text-slate-400">Callback URL: </span>
                   <span className="font-semibold text-slate-900 select-all">
-                    {typeof window !== "undefined" ? `${window.location.origin}/api/integrations/webhooks/meta` : "/api/integrations/webhooks/meta"}
+                    {metaData.webhookUrl || `${API_BASE_URL}/integrations/webhooks/meta`}
                   </span>
                 </div>
                 <div>
                   <span className="text-slate-400">Verify Token: </span>
-                  <span className="font-semibold text-slate-900 select-all">leads365_meta_verify_token</span>
+                  <span className="font-semibold text-slate-900 select-all">
+                    {metaData.verifyToken || "leadflow_meta_verify_token_2026"}
+                  </span>
                 </div>
                 <div>
                   <span className="text-slate-400">Fields to Subscribe: </span>
@@ -4550,8 +4709,21 @@ export default function LeadFeedsClient() {
                   className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 font-mono text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                 />
                 <p className="text-[10px] text-slate-400 mt-1">
-                  Never-expiring Page Access Token from Graph API Explorer or Meta Business Suite.
+                  Page Access Token for this Page (must not be a User Access Token) with leads_retrieval &amp; pages_manage_metadata permissions.
                 </p>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Meta App Secret (Optional)
+                </label>
+                <input
+                  type="password"
+                  value={metaForm.appSecret}
+                  onChange={(e) => setMetaForm({ ...metaForm, appSecret: e.target.value })}
+                  placeholder="Leave blank to use server META_APP_SECRET"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 font-mono text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                />
               </div>
 
               <div>

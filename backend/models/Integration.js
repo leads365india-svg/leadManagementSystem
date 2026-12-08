@@ -217,6 +217,52 @@ const integrationSchema = new mongoose.Schema(
         type: mongoose.Schema.Types.Mixed,
         default: () => ({}),
       },
+      // Non-secret Meta Lead Ads configuration & health state (credentials remain encrypted in `credentials`)
+      pageId: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+      pageName: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+      formId: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+      forms: {
+        type: [String],
+        default: [],
+      },
+      formDetails: {
+        type: [mongoose.Schema.Types.Mixed],
+        default: [],
+      },
+      subscribed: {
+        type: Boolean,
+        default: false,
+      },
+      subscribedAt: {
+        type: Date,
+        default: null,
+      },
+      lastSubscriptionError: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+      reconnectNeeded: {
+        type: Boolean,
+        default: false,
+      },
+      reconnectReason: {
+        type: String,
+        default: "",
+        trim: true,
+      },
     },
     stats: {
       totalReceived: { type: Number, default: 0 },
