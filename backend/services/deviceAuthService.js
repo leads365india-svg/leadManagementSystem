@@ -7,6 +7,10 @@ const Account = require("../models/Account")
 const { getJwtSecret } = require("../middleware/authMiddleware")
 const cryptoUtils = require("../utils/cryptoUtils")
 const audit = require("./auditService")
+const { getAccountEntitlementsByTenantId } = require("./trialEntitlementService")
+
+const CALL_RECORDING_LOCKED_MESSAGE =
+  "Android APK & Call Recording are available on the Professional plan."
 
 /**
  * Leads-365 CRM - Mobile Device Authentication Service (Phase 15)
@@ -85,14 +89,36 @@ async function loginDevice({
     throw err
   }
 
-  // 4. Verify tenant account status
+  // 4. Verify tenant account status & plan entitlement
   if (user.tenantId && user.role !== "super_admin") {
     const account = await Account.findOne({ accountId: user.tenantId }).lean()
     if (account && account.status === "suspended") {
       const err = new Error(`Account (${account.companyName}) is suspended. Contact administrator.`)
+      err.status = 403
       err.statusCode = 403
       err.code = "ACCOUNT_SUSPENDED"
       throw err
+    }
+
+    if (account) {
+      const { entitlements } = await getAccountEntitlementsByTenantId(user.tenantId)
+      if (entitlements?.isTrialExpired) {
+        const err = new Error(
+          "Your 15-day free trial has expired. Please upgrade or contact your administrator to activate your account.",
+        )
+        err.status = 402
+        err.statusCode = 402
+        err.code = "TRIAL_EXPIRED"
+        throw err
+      }
+      if (entitlements && !entitlements.features?.callRecording) {
+        const err = new Error(CALL_RECORDING_LOCKED_MESSAGE)
+        err.status = 403
+        err.statusCode = 403
+        err.code = "FEATURE_LOCKED_PLAN"
+        err.feature = "callRecording"
+        throw err
+      }
     }
   }
 
@@ -316,6 +342,27 @@ async function refreshDeviceToken({ refreshToken, deviceUuid = null }) {
       err.statusCode = 403
       err.code = "ACCOUNT_SUSPENDED"
       throw err
+    }
+
+    if (account && user.role !== "super_admin") {
+      const { entitlements } = await getAccountEntitlementsByTenantId(tenantId)
+      if (entitlements?.isTrialExpired) {
+        const err = new Error(
+          "Your 15-day free trial has expired. Please upgrade or contact your administrator to activate your account.",
+        )
+        err.status = 402
+        err.statusCode = 402
+        err.code = "TRIAL_EXPIRED"
+        throw err
+      }
+      if (entitlements && !entitlements.features?.callRecording) {
+        const err = new Error(CALL_RECORDING_LOCKED_MESSAGE)
+        err.status = 403
+        err.statusCode = 403
+        err.code = "FEATURE_LOCKED_PLAN"
+        err.feature = "callRecording"
+        throw err
+      }
     }
   }
 

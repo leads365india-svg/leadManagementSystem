@@ -368,7 +368,7 @@ const login = async (req, res) => {
         req.headers.origin ||
         ""
       const cleanSuperDomain = sanitizeHostname(rawSuperDomain)
-      if (cleanSuperDomain && !isPlatformDomain(cleanSuperDomain)) {
+      if (cleanSuperDomain && !isPlatformDomain(cleanSuperDomain) && cleanSuperDomain !== "crm.leads365.in") {
         const domainAccount = await getAccountByCustomDomainCached(cleanSuperDomain)
         if (domainAccount) {
           console.warn(`[Auth:SuperAdmin] Rejected login on dedicated white-label domain: ${cleanSuperDomain}`)
@@ -427,7 +427,7 @@ const login = async (req, res) => {
 
       const cleanReqDomain = sanitizeHostname(rawDomain)
 
-      if (cleanReqDomain && !isPlatformDomain(cleanReqDomain)) {
+      if (cleanReqDomain && !isPlatformDomain(cleanReqDomain) && cleanReqDomain !== "crm.leads365.in") {
         const domainAccount = await getAccountByCustomDomainCached(cleanReqDomain)
 
         if (domainAccount) {
@@ -999,7 +999,8 @@ const getBranding = async (req, res) => {
       host.endsWith(".vercel.app") ||
       host.endsWith(".onrender.com") ||
       host === "leads365.in" ||
-      (host.endsWith(".leads365.in") && host !== "crm.leads365.in")
+      host === "crm.leads365.in" ||
+      host.endsWith(".leads365.in")
     ) {
       return res.status(200).json({
         success: true,
@@ -1380,10 +1381,12 @@ const trialSignup = async (req, res) => {
         maxStaff: 0,
       },
       planFeatures: {
-        callRecording: true,
+        callRecording: false,
         aiCallSummary: false,
         subProjects: false,
         inventoryManagement: false,
+        smtpIntegration: false,
+        rolesEditable: false,
         supportTickets: true,
       },
     })

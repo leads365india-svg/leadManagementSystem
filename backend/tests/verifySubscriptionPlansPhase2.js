@@ -344,6 +344,8 @@ async function run() {
         aiCallSummary: true,
         subProjects: true,
         inventoryManagement: true,
+        smtpIntegration: true,
+        rolesEditable: true,
         supportTickets: true,
       })
 

@@ -227,7 +227,7 @@ class ApiClient {
               endpoint === "/auth/login" ||
               endpoint.startsWith("/auth/tenant-info")
             const currentPath = window.location.pathname || ""
-            const isLoginPage = currentPath.includes("/login")
+            const isLoginPage = currentPath.includes("/login") || currentPath.startsWith("/trial-welcome")
             const isRootEntry = currentPath === "/"
             // Only redirect and clear tokens on core auth endpoint failures or cross-tenant mismatches,
             // NOT on arbitrary secondary background API 401s (e.g. unassigned workspace features).
@@ -478,17 +478,25 @@ class ApiClient {
   }
 
   async exchangeTrialHandoff(code) {
+    this.inFlightRequests.clear()
     if (typeof window !== "undefined") {
       try {
+        localStorage.removeItem("token")
+        localStorage.removeItem("leadflow_token")
+        localStorage.removeItem("leadflow_session_tenant")
         localStorage.removeItem("leadflow_active_tenant")
         localStorage.removeItem("leadflow_active_workspace")
         localStorage.removeItem("leadflow_active_workspace_tenant")
         localStorage.removeItem("leadflow_user_role")
         localStorage.removeItem("leadflow_account_entitlements")
+        Object.keys(localStorage)
+          .filter((k) => k.startsWith("leadflow_active_workspace:"))
+          .forEach((k) => localStorage.removeItem(k))
       } catch (_) {}
     }
     const res = await this.request("/auth/trial-handoff", {
       method: "POST",
+      skipWorkspaceHeader: true,
       body: JSON.stringify({ code }),
     })
     if (res?.data?.token && typeof window !== "undefined") {

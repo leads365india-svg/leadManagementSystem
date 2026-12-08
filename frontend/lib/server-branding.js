@@ -60,7 +60,7 @@ export function buildMetadataIcons(branding) {
  */
 export async function fetchDomainBrandingServer(rawHost, timeoutMs = 2000) {
   const queryHost = normalizeHostname(rawHost)
-  if (!queryHost || !isWhiteLabelDomain(queryHost)) {
+  if (!queryHost || !isWhiteLabelDomain(queryHost) || queryHost === "crm.leads365.in") {
     return { branding: null, confirmedNonWhiteLabel: true }
   }
 

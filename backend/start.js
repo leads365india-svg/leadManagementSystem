@@ -383,7 +383,13 @@ const { authenticateRecordingUpload } = require("./middleware/recordingAuthMiddl
 
 // Strictly authenticated recording access — prevents unauthenticated streaming or cross-tenant exposure
 app.get("/uploads/recordings/:tenantId/:fileName", checkDbConnection, authenticate, streamRecordingByPath)
-app.get("/api/calls/:callId/recording", checkDbConnection, authenticate, streamCallRecording)
+app.get(
+  "/api/calls/:callId/recording",
+  checkDbConnection,
+  authenticate,
+  requireTenantFeature("callRecording"),
+  streamCallRecording,
+)
 app.put(
   "/api/calls/:callId/recording",
   checkDbConnection,

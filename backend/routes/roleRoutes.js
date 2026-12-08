@@ -10,6 +10,7 @@ const {
 const {
   authenticate,
   requirePermission,
+  requireTenantFeature,
 } = require("../middleware/authMiddleware")
 
 const router = Router()
@@ -26,9 +27,13 @@ router.get("/", requirePermission(["roles.manage", "staff.view", "staff.manage"]
 // Single role details
 router.get("/:id", requirePermission("roles.manage"), getRoleById)
 
+const rolesEditableGuard = requireTenantFeature("rolesEditable", {
+  message: "Customizing roles is available on paid plans. Upgrade to Professional.",
+})
+
 // Role management operations (Account Admin or roles.manage permission)
-router.post("/", requirePermission("roles.manage"), createRole)
-router.put("/:id", requirePermission("roles.manage"), updateRole)
-router.delete("/:id", requirePermission("roles.manage"), deleteRole)
+router.post("/", requirePermission("roles.manage"), rolesEditableGuard, createRole)
+router.put("/:id", requirePermission("roles.manage"), rolesEditableGuard, updateRole)
+router.delete("/:id", requirePermission("roles.manage"), rolesEditableGuard, deleteRole)
 
 module.exports = router

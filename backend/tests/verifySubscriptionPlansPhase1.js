@@ -270,10 +270,12 @@ async function run() {
       assert.strictEqual(trialAcc.planSlug, "trial")
       assert.strictEqual(trialAcc.planLimits.maxAdmins, 1)
       assert.strictEqual(trialAcc.planLimits.maxStaff, 0)
-      assert.strictEqual(trialAcc.planFeatures.callRecording, true)
+      assert.strictEqual(trialAcc.planFeatures.callRecording, false)
       assert.strictEqual(trialAcc.planFeatures.aiCallSummary, false)
       assert.strictEqual(trialAcc.planFeatures.subProjects, false)
       assert.strictEqual(trialAcc.planFeatures.inventoryManagement, false)
+      assert.strictEqual(trialAcc.planFeatures.smtpIntegration, false)
+      assert.strictEqual(trialAcc.planFeatures.rolesEditable, false)
 
       const handoffRes = await request(app)
         .post("/api/auth/trial-handoff")
@@ -440,12 +442,14 @@ async function run() {
       assert.strictEqual(toggleRes.body.feature, "subProjects")
     })
 
-    await check("Standard tenant is blocked from APK call sync & recording upload (403 FEATURE_LOCKED_PLAN) while mobile heartbeat stays intact", async () => {
+    await check("Standard tenant is blocked from APK heartbeat, call sync & recording upload (403 FEATURE_LOCKED_PLAN)", async () => {
       const hbRes = await request(app)
         .post("/api/mobile/v1/heartbeat")
         .set("Authorization", `Bearer ${stdAdminToken}`)
         .send({ battery: 90 })
-      assert.strictEqual(hbRes.status, 200, `Heartbeat should succeed on Standard, got ${hbRes.status}`)
+      assert.strictEqual(hbRes.status, 403, `Expected 403 heartbeat on Standard, got ${hbRes.status}`)
+      assert.strictEqual(hbRes.body.code, "FEATURE_LOCKED_PLAN")
+      assert.strictEqual(hbRes.body.feature, "callRecording")
 
       const callSyncRes = await request(app)
         .post("/api/mobile/v1/calls")
@@ -554,6 +558,8 @@ async function run() {
         aiCallSummary: true,
         subProjects: true,
         inventoryManagement: true,
+        smtpIntegration: true,
+        rolesEditable: true,
         supportTickets: true,
       })
 

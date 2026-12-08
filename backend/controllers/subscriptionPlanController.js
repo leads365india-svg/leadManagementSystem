@@ -332,6 +332,8 @@ const assignAccountPlan = async (req, res) => {
       aiCallSummary: Boolean(targetPlan.features?.aiCallSummary),
       subProjects: Boolean(targetPlan.features?.subProjects),
       inventoryManagement: Boolean(targetPlan.features?.inventoryManagement),
+      smtpIntegration: targetPlan.features?.smtpIntegration !== false,
+      rolesEditable: targetPlan.features?.rolesEditable !== false,
       supportTickets: targetPlan.features?.supportTickets !== false,
     }
     const nextPlanFeatures = {
@@ -542,6 +544,14 @@ const updateAccountQuotas = async (req, res) => {
           parsedOverrides.overrides.inventoryManagement !== undefined
             ? parsedOverrides.overrides.inventoryManagement
             : account.planFeatures?.inventoryManagement !== false,
+        smtpIntegration:
+          parsedOverrides.overrides.smtpIntegration !== undefined
+            ? parsedOverrides.overrides.smtpIntegration
+            : account.planFeatures?.smtpIntegration !== false,
+        rolesEditable:
+          parsedOverrides.overrides.rolesEditable !== undefined
+            ? parsedOverrides.overrides.rolesEditable
+            : account.planFeatures?.rolesEditable !== false,
         supportTickets:
           parsedOverrides.overrides.supportTickets !== undefined
             ? parsedOverrides.overrides.supportTickets

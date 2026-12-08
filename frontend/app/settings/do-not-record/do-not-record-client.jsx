@@ -20,10 +20,15 @@ import {
   Lock,
   Smartphone,
   ExternalLink,
+  Sparkles,
 } from "lucide-react"
+import TrialUpgradeModal from "@/components/trial-upgrade-modal"
 
 export default function DoNotRecordClient() {
-  const { user } = useAuth()
+  const { user, accountEntitlements } = useAuth()
+  const isCallRecordingLocked =
+    user?.role !== "super_admin" && accountEntitlements?.features?.callRecording === false
+  const [upgradeModalOpen, setUpgradeModalOpen] = useState(false)
   const [rules, setRules] = useState([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState("")
@@ -61,6 +66,10 @@ export default function DoNotRecordClient() {
 
   const handleCreateRule = async (e) => {
     e.preventDefault()
+    if (isCallRecordingLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     if (!formData.value.trim()) {
       toast.error("Please enter a phone number or tag")
       return
@@ -81,15 +90,21 @@ export default function DoNotRecordClient() {
         fetchRules()
       } else {
         toast.error(res?.message || "Failed to create rule")
+        if (res?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
       }
     } catch (err) {
       toast.error(err.message || "Rule creation failed")
+      if (err?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
     } finally {
       setSubmitting(false)
     }
   }
 
   const handleDeleteRule = async (ruleId) => {
+    if (isCallRecordingLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     if (!confirm("Are you sure you want to remove this Do-Not-Record rule?")) return
 
     try {
@@ -100,9 +115,11 @@ export default function DoNotRecordClient() {
         setRules((prev) => prev.filter((r) => r._id !== ruleId))
       } else {
         toast.error(res?.message || "Failed to remove rule")
+        if (res?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
       }
     } catch (err) {
       toast.error(err.message || "Failed to delete rule")
+      if (err?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
     } finally {
       setDeletingId(null)
     }
@@ -149,15 +166,52 @@ export default function DoNotRecordClient() {
           >
             <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
           </button>
-          <button
-            onClick={() => setIsModalOpen(true)}
-            className="flex items-center gap-2 px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-medium text-sm rounded-xl shadow-sm transition"
-          >
-            <Plus className="w-4 h-4" />
-            Add Exclusion Rule
-          </button>
+          {isCallRecordingLocked ? (
+            <button
+              type="button"
+              onClick={() => setUpgradeModalOpen(true)}
+              className="flex items-center gap-2 px-4 py-2.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-medium text-sm rounded-xl shadow-xs transition cursor-pointer"
+            >
+              <Lock className="w-4 h-4 text-amber-600" />
+              Add Exclusion Rule
+            </button>
+          ) : (
+            <button
+              onClick={() => setIsModalOpen(true)}
+              className="flex items-center gap-2 px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-medium text-sm rounded-xl shadow-sm transition"
+            >
+              <Plus className="w-4 h-4" />
+              Add Exclusion Rule
+            </button>
+          )}
         </div>
       </div>
+
+      {isCallRecordingLocked && (
+        <div className="p-4 rounded-2xl bg-indigo-50/90 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-xl bg-indigo-600 text-white shrink-0">
+              <Lock className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-indigo-950">
+                Do-Not-Record &amp; Call Privacy Controls are included in the Professional Plan
+              </p>
+              <p className="text-xs text-indigo-800 mt-0.5">
+                Preview compliance exclusion settings below. Upgrade to the Professional Plan to connect Android APK recording and manage Do-Not-Record exclusion rules.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setUpgradeModalOpen(true)}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors shrink-0 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Upgrade to Professional</span>
+          </button>
+        </div>
+      )}
 
       {/* Compliance Notice Banner */}
       <div className="p-4 bg-amber-500/10 border border-amber-500/20 rounded-2xl flex items-start gap-3.5 text-amber-900 dark:text-amber-200">
@@ -315,18 +369,29 @@ export default function DoNotRecordClient() {
                       {rule.createdAt ? new Date(rule.createdAt).toLocaleDateString() : "—"}
                     </td>
                     <td className="py-3.5 px-5 text-right">
-                      <button
-                        onClick={() => handleDeleteRule(rule._id)}
-                        disabled={deletingId === rule._id}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition"
-                        title="Delete rule"
-                      >
-                        {deletingId === rule._id ? (
-                          <RefreshCw className="w-4 h-4 animate-spin text-rose-500" />
-                        ) : (
-                          <Trash2 className="w-4 h-4" />
-                        )}
-                      </button>
+                      {isCallRecordingLocked ? (
+                        <button
+                          type="button"
+                          onClick={() => setUpgradeModalOpen(true)}
+                          className="p-1.5 text-amber-600 hover:bg-amber-50 rounded-lg transition cursor-pointer"
+                          title="Upgrade to Professional to modify rules"
+                        >
+                          <Lock className="w-4 h-4" />
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => handleDeleteRule(rule._id)}
+                          disabled={deletingId === rule._id}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition"
+                          title="Delete rule"
+                        >
+                          {deletingId === rule._id ? (
+                            <RefreshCw className="w-4 h-4 animate-spin text-rose-500" />
+                          ) : (
+                            <Trash2 className="w-4 h-4" />
+                          )}
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))
@@ -462,6 +527,13 @@ export default function DoNotRecordClient() {
           </div>
         </div>
       )}
+
+      <TrialUpgradeModal
+        open={upgradeModalOpen}
+        onClose={() => setUpgradeModalOpen(false)}
+        reason="Upgrade to the Professional Plan to configure Do-Not-Record exclusion rules and Android APK call recording."
+        targetPlan="Professional Plan"
+      />
     </div>
   )
 }

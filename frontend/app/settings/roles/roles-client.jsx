@@ -30,9 +30,13 @@ import {
   Sparkles,
   Info,
 } from "lucide-react"
+import TrialUpgradeModal from "@/components/trial-upgrade-modal"
 
 export default function RolesClient() {
-  const { user } = useAuth()
+  const { user, accountEntitlements } = useAuth()
+  const isRolesLocked =
+    user?.role !== "super_admin" && accountEntitlements?.features?.rolesEditable === false
+  const [upgradeModalOpen, setUpgradeModalOpen] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [roles, setRoles] = useState([])
@@ -67,6 +71,7 @@ export default function RolesClient() {
     const perms = user.permissions || []
     return perms.includes("roles.manage")
   }, [user])
+  const canEditRoles = canManageRoles && !isRolesLocked
 
   // Fetch roles and available permissions
   const fetchData = useCallback(async () => {
@@ -179,6 +184,10 @@ export default function RolesClient() {
   // Save updated permissions for the active role
   const handleSavePermissions = async () => {
     if (!activeRole) return
+    if (isRolesLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     try {
       setSaving(true)
       const res = await apiClient.updateRole(activeRole.id || activeRole._id, {
@@ -191,9 +200,11 @@ export default function RolesClient() {
         await fetchData()
       } else {
         toast.error(res.error || "Failed to update permissions")
+        if (res?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
       }
     } catch (err) {
       toast.error(err.message || "An error occurred while saving")
+      if (err?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
     } finally {
       setSaving(false)
     }
@@ -201,6 +212,10 @@ export default function RolesClient() {
 
   // Open Create Role Modal
   const handleOpenCreateModal = () => {
+    if (isRolesLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     // Default template permissions from Agent
     const agentRole = roles.find((r) => r.slug === "agent")
     setCreateFormData({
@@ -248,6 +263,10 @@ export default function RolesClient() {
   // Submit new role
   const handleCreateRole = async (e) => {
     e.preventDefault()
+    if (isRolesLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     if (!createFormData.name.trim() || !createFormData.slug.trim()) {
       toast.error("Role name and unique slug are required")
       return
@@ -268,9 +287,11 @@ export default function RolesClient() {
         await fetchData()
       } else {
         toast.error(res.error || "Failed to create role")
+        if (res?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
       }
     } catch (err) {
       toast.error(err.message || "Failed to create role")
+      if (err?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
     } finally {
       setSaving(false)
     }
@@ -279,6 +300,10 @@ export default function RolesClient() {
   // Handle delete role confirmation
   const handleDeleteRole = async () => {
     if (!roleToDelete) return
+    if (isRolesLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     try {
       setSaving(true)
       const res = await apiClient.deleteRole(roleToDelete.id || roleToDelete._id)
@@ -289,9 +314,11 @@ export default function RolesClient() {
         await fetchData()
       } else {
         toast.error(res.error || "Cannot delete role")
+        if (res?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
       }
     } catch (err) {
       toast.error(err.message || "Failed to delete role")
+      if (err?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
     } finally {
       setSaving(false)
     }
@@ -331,16 +358,53 @@ export default function RolesClient() {
           </button>
 
           {canManageRoles && (
-            <button
-              onClick={handleOpenCreateModal}
-              className="inline-flex items-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm hover:shadow-indigo-500/20 transition-all"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Create Custom Role</span>
-            </button>
+            isRolesLocked ? (
+              <button
+                type="button"
+                onClick={() => setUpgradeModalOpen(true)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-sm font-medium rounded-xl shadow-2xs transition-all cursor-pointer"
+              >
+                <Lock className="w-4 h-4 text-amber-600" />
+                <span>Create Custom Role</span>
+              </button>
+            ) : (
+              <button
+                onClick={handleOpenCreateModal}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-xl shadow-sm hover:shadow-indigo-500/20 transition-all"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Create Custom Role</span>
+              </button>
+            )
           )}
         </div>
       </div>
+
+      {isRolesLocked && (
+        <div className="p-4 rounded-2xl bg-indigo-50/90 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-xl bg-indigo-600 text-white shrink-0">
+              <Lock className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-indigo-950">
+                Customizing roles &amp; permissions requires the Professional Plan
+              </p>
+              <p className="text-xs text-indigo-800 mt-0.5">
+                All default system roles remain viewable below for inspection. Upgrade from your 15-Day Free Trial to customize permission scopes or create custom roles.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setUpgradeModalOpen(true)}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors shrink-0 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Upgrade to Professional</span>
+          </button>
+        </div>
+      )}
 
       {/* Access Warning if user is not authorized */}
       {!canManageRoles && (
@@ -574,30 +638,47 @@ export default function RolesClient() {
                             onClick={() => handleOpenPermModal(role)}
                             className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900 transition-colors"
                           >
-                            <Settings className="w-3.5 h-3.5" />
-                            <span>{role.slug === "account_admin" ? "View Matrix" : "Configure"}</span>
+                            {isRolesLocked ? <Eye className="w-3.5 h-3.5" /> : <Settings className="w-3.5 h-3.5" />}
+                            <span>
+                              {role.slug === "account_admin"
+                                ? "View Matrix"
+                                : isRolesLocked
+                                  ? "View Only"
+                                  : "Configure"}
+                            </span>
                           </button>
 
                           {!role.isSystem && canManageRoles && (
-                            <button
-                              onClick={() => {
-                                setRoleToDelete(role)
-                                setIsDeleteModalOpen(true)
-                              }}
-                              disabled={role.assignedStaffCount > 0}
-                              title={
-                                role.assignedStaffCount > 0
-                                  ? `Cannot delete role with ${role.assignedStaffCount} assigned staff members`
-                                  : "Delete Role"
-                              }
-                              className={`p-1.5 rounded-lg transition-colors ${
-                                role.assignedStaffCount > 0
-                                  ? "text-slate-300 dark:text-slate-600 cursor-not-allowed"
-                                  : "text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                              }`}
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            isRolesLocked ? (
+                              <button
+                                type="button"
+                                onClick={() => setUpgradeModalOpen(true)}
+                                title="Upgrade to Professional to delete custom roles"
+                                className="p-1.5 rounded-lg text-amber-600 hover:bg-amber-50 transition-colors cursor-pointer"
+                              >
+                                <Lock className="w-4 h-4" />
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => {
+                                  setRoleToDelete(role)
+                                  setIsDeleteModalOpen(true)
+                                }}
+                                disabled={role.assignedStaffCount > 0}
+                                title={
+                                  role.assignedStaffCount > 0
+                                    ? `Cannot delete role with ${role.assignedStaffCount} assigned staff members`
+                                    : "Delete Role"
+                                }
+                                className={`p-1.5 rounded-lg transition-colors ${
+                                  role.assignedStaffCount > 0
+                                    ? "text-slate-300 dark:text-slate-600 cursor-not-allowed"
+                                    : "text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                                }`}
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )
                           )}
                         </div>
                       </td>
@@ -680,7 +761,7 @@ export default function RolesClient() {
                         return (
                           <button
                             key={scope}
-                            disabled={!canManageRoles || activeRole.slug === "account_admin"}
+                            disabled={!canEditRoles || activeRole.slug === "account_admin"}
                             onClick={() => handleScopeChange("leads", "view", scope)}
                             className={`py-1 rounded capitalize transition-all ${
                               isSelected
@@ -709,7 +790,7 @@ export default function RolesClient() {
                         return (
                           <button
                             key={scope}
-                            disabled={!canManageRoles || activeRole.slug === "account_admin"}
+                            disabled={!canEditRoles || activeRole.slug === "account_admin"}
                             onClick={() => {
                               handleScopeChange("followups", "view", scope)
                               if (scope !== "none") {
@@ -743,7 +824,7 @@ export default function RolesClient() {
                         return (
                           <button
                             key={scope}
-                            disabled={!canManageRoles || activeRole.slug === "account_admin"}
+                            disabled={!canEditRoles || activeRole.slug === "account_admin"}
                             onClick={() => handleScopeChange("calls", "view", scope)}
                             className={`py-1 rounded capitalize transition-all ${
                               isSelected
@@ -799,7 +880,7 @@ export default function RolesClient() {
                               <input
                                 type="checkbox"
                                 disabled={
-                                  !canManageRoles ||
+                                  !canEditRoles ||
                                   activeRole.slug === "account_admin" ||
                                   !isAllowedByCeiling
                                 }
@@ -850,7 +931,7 @@ export default function RolesClient() {
                   Close
                 </button>
 
-                {canManageRoles && activeRole.slug !== "account_admin" && (
+                {canEditRoles && activeRole.slug !== "account_admin" && (
                   <button
                     type="button"
                     disabled={saving}
@@ -859,6 +940,20 @@ export default function RolesClient() {
                   >
                     {saving && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
                     <span>Save Role Permissions</span>
+                  </button>
+                )}
+
+                {isRolesLocked && canManageRoles && activeRole.slug !== "account_admin" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPermModalOpen(false)
+                      setUpgradeModalOpen(true)
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-semibold rounded-xl shadow-2xs transition-all cursor-pointer"
+                  >
+                    <Lock className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Upgrade to Edit Permissions</span>
                   </button>
                 )}
               </div>
@@ -1030,6 +1125,13 @@ export default function RolesClient() {
           </div>
         </div>
       )}
+
+      <TrialUpgradeModal
+        open={upgradeModalOpen}
+        onClose={() => setUpgradeModalOpen(false)}
+        reason="Upgrade to the Professional Plan to create custom roles and customize role permission matrices."
+        targetPlan="Professional Plan"
+      />
     </div>
   )
 }

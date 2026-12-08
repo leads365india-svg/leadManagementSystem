@@ -390,19 +390,33 @@ const authenticate = async (req, res, next) => {
 
     const cleanHost = sanitizeHostname(rawDomain)
     if (cleanHost && !isPlatformDomain(cleanHost)) {
+      const isSharedLeadsPortalHost = cleanHost === "crm.leads365.in"
       const domainAccount = await getAccountByCustomDomainCached(cleanHost)
       if (domainAccount) {
-        if (domainAccount.boundWorkspace) {
-          req.domainBoundWorkspace = domainAccount.boundWorkspace
-        }
         if (user.role === "super_admin") {
-          // On a tenant custom domain, Super Admin automatically binds to that domain's tenant unless an explicit valid tenant is already set
-          if (!req.tenantId) {
+          // On a dedicated tenant custom domain, Super Admin automatically binds to that domain's tenant unless an explicit valid tenant is already set
+          if (!isSharedLeadsPortalHost && !req.tenantId) {
+            req.tenantId = domainAccount.accountId
+            req.tenantAccount = domainAccount
+          }
+          if (!isSharedLeadsPortalHost && domainAccount.boundWorkspace) {
+            req.domainBoundWorkspace = domainAccount.boundWorkspace
+          }
+        } else if (isSharedLeadsPortalHost) {
+          // Shared crm.leads365.in host serves Trial accounts and non-custom-domain tenants without cross-tenant lock.
+          // Preserve domain workspace/account metadata ONLY when the authenticated user actually belongs to domainAccount.
+          if (user.tenantId && user.tenantId === domainAccount.accountId) {
+            if (domainAccount.boundWorkspace) {
+              req.domainBoundWorkspace = domainAccount.boundWorkspace
+            }
             req.tenantId = domainAccount.accountId
             req.tenantAccount = domainAccount
           }
         } else {
-          // For tenant users, session MUST strictly match the domain's tenant (reject missing tenantId too)
+          if (domainAccount.boundWorkspace) {
+            req.domainBoundWorkspace = domainAccount.boundWorkspace
+          }
+          // For tenant users on a dedicated white-label custom domain, session MUST strictly match the domain's tenant
           if (!user.tenantId || user.tenantId !== domainAccount.accountId) {
             return res.status(403).json({
               success: false,
@@ -542,10 +556,12 @@ const requireSuperAdmin = (req, res, next) => {
 }
 
 const DEFAULT_FEATURE_LOCK_MESSAGES = {
-  callRecording: "Android APK Call Recording is not included in the Standard plan. Upgrade to Professional.",
+  callRecording: "Android APK & Call Recording are available on the Professional plan.",
   aiCallSummary: "AI Call Summary is not included in your current plan. Upgrade to Professional or Custom.",
   subProjects: "Multiple workspaces / sub-projects are available on Professional and Custom plans.",
   inventoryManagement: "Inventory Management is not included in your current plan. Upgrade to Professional or Custom.",
+  smtpIntegration: "Custom Email & SMTP Integration is not included in your current plan. Upgrade to Professional.",
+  rolesEditable: "Customizing roles is available on paid plans. Upgrade to Professional.",
   supportTickets: "Support Tickets are not enabled on your current plan.",
 }
 

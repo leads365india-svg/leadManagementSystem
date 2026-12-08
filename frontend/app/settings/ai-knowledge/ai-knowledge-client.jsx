@@ -4,6 +4,8 @@ import React, { useState, useEffect, useCallback } from "react"
 import Link from "next/link"
 import { toast } from "react-hot-toast"
 import { apiClient } from "@/lib/api"
+import { useAuth } from "@/lib/auth-context"
+import TrialUpgradeModal from "@/components/trial-upgrade-modal"
 import AIKeywordsTab from "./ai-keywords-tab"
 import { ScrollableTabs } from "@/components/ui/scrollable-tabs"
 import {
@@ -38,6 +40,7 @@ import {
   RotateCw,
   Copy,
   Check,
+  Lock,
 } from "lucide-react"
 
 const INDUSTRY_PRESETS = [
@@ -72,6 +75,10 @@ const LANGUAGE_OPTIONS = [
 ]
 
 export default function AIKnowledgeClient() {
+  const { user, accountEntitlements } = useAuth()
+  const isAiLocked =
+    user?.role !== "super_admin" && accountEntitlements?.features?.aiCallSummary === false
+  const [upgradeModalOpen, setUpgradeModalOpen] = useState(false)
   const [activeTab, setActiveTab] = useState("profile") // "profile" | "products" | "sources"
 
   // ==========================================
@@ -273,6 +280,10 @@ export default function AIKnowledgeClient() {
 
   const handleProfileSave = async (e) => {
     e.preventDefault()
+    if (isAiLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     if (!profileForm.businessName || profileForm.businessName.trim().length < 2) {
       toast.error("Business name is required (minimum 2 characters)")
       return
@@ -286,15 +297,21 @@ export default function AIKnowledgeClient() {
         loadProfile()
       } else {
         toast.error(res?.error || "Failed to save profile")
+        if (res?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
       }
     } catch (err) {
       toast.error(err.message || "Error saving business profile")
+      if (err?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
     } finally {
       setProfileSaving(false)
     }
   }
 
   const handleToggleLanguage = (lang) => {
+    if (isAiLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     setProfileForm((prev) => {
       const exists = prev.languages.includes(lang)
       return {
@@ -306,6 +323,10 @@ export default function AIKnowledgeClient() {
 
   const handleAddCustomLanguage = (e) => {
     e.preventDefault()
+    if (isAiLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     const clean = newLanguageInput.trim()
     if (!clean) return
     if (!profileForm.languages.includes(clean)) {
@@ -322,6 +343,10 @@ export default function AIKnowledgeClient() {
   // ==========================================
 
   const handleOpenCreateProduct = () => {
+    if (isAiLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     setEditingProduct(null)
     setProductForm({
       name: "",
@@ -337,6 +362,10 @@ export default function AIKnowledgeClient() {
   }
 
   const handleOpenEditProduct = (product) => {
+    if (isAiLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     setEditingProduct(product)
     setProductForm({
       name: product.name || "",
@@ -357,6 +386,10 @@ export default function AIKnowledgeClient() {
 
   const handleSaveProduct = async (e) => {
     e.preventDefault()
+    if (isAiLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     if (!productForm.name || productForm.name.trim().length < 2) {
       toast.error("Valid product/service name is required (min 2 characters)")
       return
@@ -397,15 +430,21 @@ export default function AIKnowledgeClient() {
         loadProducts()
       } else {
         toast.error(res?.error || "Failed to save product")
+        if (res?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
       }
     } catch (err) {
       toast.error(err.message || "Error saving product")
+      if (err?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
     } finally {
       setProductSaving(false)
     }
   }
 
   const handleToggleProductStatus = async (product) => {
+    if (isAiLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     try {
       const res = await apiClient.toggleBusinessProductStatus(product._id || product.id)
       if (res && res.success) {
@@ -413,13 +452,19 @@ export default function AIKnowledgeClient() {
         loadProducts()
       } else {
         toast.error(res?.error || "Failed to update status")
+        if (res?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
       }
     } catch (err) {
       toast.error(err.message || "Failed to update product status")
+      if (err?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
     }
   }
 
   const handleDeleteProduct = async (product) => {
+    if (isAiLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     const hasRefs = (product.knowledgeSourcesCount || 0) > 0
     const msg = hasRefs
       ? `"${product.name}" is referenced by ${product.knowledgeSourcesCount} knowledge source(s). It will be safely archived to protect historical data. Proceed?`
@@ -434,9 +479,11 @@ export default function AIKnowledgeClient() {
         loadProducts()
       } else {
         toast.error(res?.error || "Failed to remove product")
+        if (res?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
       }
     } catch (err) {
       toast.error(err.message || "Error removing product")
+      if (err?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
     }
   }
 
@@ -447,6 +494,10 @@ export default function AIKnowledgeClient() {
   // Document Upload
   const handleUploadSubmit = async (e) => {
     e.preventDefault()
+    if (isAiLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     if (!uploadFileObj) {
       toast.error("Please choose a file to upload (.pdf, .docx, .xlsx, .csv, .txt)")
       return
@@ -469,9 +520,11 @@ export default function AIKnowledgeClient() {
         loadSources()
       } else {
         toast.error(res?.error || "Document upload failed")
+        if (res?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
       }
     } catch (err) {
       toast.error(err.message || "Error processing document upload")
+      if (err?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
     } finally {
       setUploading(false)
     }
@@ -480,6 +533,10 @@ export default function AIKnowledgeClient() {
   // Website Extract
   const handleWebsiteSubmit = async (e) => {
     e.preventDefault()
+    if (isAiLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     if (!websiteUrl || !websiteUrl.trim()) {
       toast.error("Please enter a valid website URL")
       return
@@ -503,9 +560,11 @@ export default function AIKnowledgeClient() {
         loadSources()
       } else {
         toast.error(res?.error || "Website extraction failed")
+        if (res?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
       }
     } catch (err) {
       toast.error(err.message || "Error extracting website URL")
+      if (err?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
     } finally {
       setFetchingWebsite(false)
     }
@@ -514,6 +573,10 @@ export default function AIKnowledgeClient() {
   // Manual Add
   const handleManualSubmit = async (e) => {
     e.preventDefault()
+    if (isAiLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     if (!manualTitle || !manualTitle.trim()) {
       toast.error("Please provide a title for this knowledge note")
       return
@@ -543,9 +606,11 @@ export default function AIKnowledgeClient() {
         loadSources()
       } else {
         toast.error(res?.error || "Failed to save manual knowledge")
+        if (res?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
       }
     } catch (err) {
       toast.error(err.message || "Error saving manual note")
+      if (err?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
     } finally {
       setSavingManual(false)
     }
@@ -553,6 +618,10 @@ export default function AIKnowledgeClient() {
 
   // Retry extraction
   const handleRetrySource = async (source) => {
+    if (isAiLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     try {
       setRetryingId(source._id || source.id)
       const res = await apiClient.retryKnowledgeSource(source._id || source.id)
@@ -561,9 +630,11 @@ export default function AIKnowledgeClient() {
         loadSources()
       } else {
         toast.error(res?.error || "Retry failed")
+        if (res?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
       }
     } catch (err) {
       toast.error(err.message || "Error during retry")
+      if (err?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
     } finally {
       setRetryingId(null)
     }
@@ -571,6 +642,10 @@ export default function AIKnowledgeClient() {
 
   // Delete source
   const handleDeleteSource = async (source) => {
+    if (isAiLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     if (!confirm(`Are you sure you want to remove "${source.title}"?`)) return
     try {
       setDeletingId(source._id || source.id)
@@ -580,9 +655,11 @@ export default function AIKnowledgeClient() {
         loadSources()
       } else {
         toast.error(res?.error || "Failed to remove source")
+        if (res?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
       }
     } catch (err) {
       toast.error(err.message || "Error removing knowledge source")
+      if (err?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
     } finally {
       setDeletingId(null)
     }
@@ -796,6 +873,31 @@ export default function AIKnowledgeClient() {
 
       {/* Main Content Area */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-4 sm:mt-6">
+        {isAiLocked && (
+          <div className="mb-6 p-4 rounded-2xl bg-indigo-50/90 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-indigo-600 text-white shrink-0">
+                <Lock className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-sm font-bold text-indigo-950">
+                  AI Knowledge &amp; Call Summary are included in the Professional Plan
+                </p>
+                <p className="text-xs text-indigo-800 mt-0.5">
+                  Preview all Business Profile, Product Catalog, Knowledge Sources, and AI Keywords tabs below. Upgrade to configure AI training data and call intelligence.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setUpgradeModalOpen(true)}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors shrink-0 cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Upgrade to Professional</span>
+            </button>
+          </div>
+        )}
         {/* ==========================================
             TAB 1: BUSINESS PROFILE
         ========================================== */}
@@ -991,9 +1093,10 @@ export default function AIKnowledgeClient() {
                       <button
                         type="button"
                         onClick={handleAddCustomLanguage}
-                        className="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-medium transition cursor-pointer"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-medium transition cursor-pointer"
                       >
-                        Add
+                        {isAiLocked && <Lock className="w-3 h-3 text-amber-300" />}
+                        <span>Add</span>
                       </button>
                     </div>
                   </div>
@@ -1017,23 +1120,34 @@ export default function AIKnowledgeClient() {
                       </span>
                     </label>
 
-                    <button
-                      type="submit"
-                      disabled={profileSaving}
-                      className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs shadow-sm transition-all disabled:opacity-50 cursor-pointer"
-                    >
-                      {profileSaving ? (
-                        <>
-                          <RefreshCw className="w-4 h-4 animate-spin" />
-                          <span>Saving Profile...</span>
-                        </>
-                      ) : (
-                        <>
-                          <CheckCircle2 className="w-4 h-4" />
-                          <span>Save Business Profile</span>
-                        </>
-                      )}
-                    </button>
+                    {isAiLocked ? (
+                      <button
+                        type="button"
+                        onClick={() => setUpgradeModalOpen(true)}
+                        className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-semibold text-xs shadow-2xs transition-all cursor-pointer"
+                      >
+                        <Lock className="w-4 h-4 text-amber-600" />
+                        <span>Save Business Profile</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="submit"
+                        disabled={profileSaving}
+                        className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                      >
+                        {profileSaving ? (
+                          <>
+                            <RefreshCw className="w-4 h-4 animate-spin" />
+                            <span>Saving Profile...</span>
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>Save Business Profile</span>
+                          </>
+                        )}
+                      </button>
+                    )}
                   </div>
                 </form>
               )}
@@ -1059,9 +1173,13 @@ export default function AIKnowledgeClient() {
                 <button
                   type="button"
                   onClick={handleOpenCreateProduct}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition-all cursor-pointer self-start sm:self-auto"
+                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer self-start sm:self-auto ${
+                    isAiLocked
+                      ? "bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 shadow-2xs"
+                      : "bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm"
+                  }`}
                 >
-                  <Plus className="w-4 h-4" />
+                  {isAiLocked ? <Lock className="w-4 h-4 text-amber-600" /> : <Plus className="w-4 h-4" />}
                   <span>Add Product / Service</span>
                 </button>
               </div>
@@ -1305,28 +1423,40 @@ export default function AIKnowledgeClient() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setShowUploadModal(true)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition cursor-pointer"
+                    onClick={() => (isAiLocked ? setUpgradeModalOpen(true) : setShowUploadModal(true))}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold shadow-xs transition cursor-pointer ${
+                      isAiLocked
+                        ? "bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200"
+                        : "bg-indigo-600 hover:bg-indigo-700 text-white"
+                    }`}
                   >
-                    <UploadCloud className="w-3.5 h-3.5" />
+                    {isAiLocked ? <Lock className="w-3.5 h-3.5 text-amber-600" /> : <UploadCloud className="w-3.5 h-3.5" />}
                     <span>Upload Document</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => setShowWebsiteModal(true)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold shadow-xs transition cursor-pointer"
+                    onClick={() => (isAiLocked ? setUpgradeModalOpen(true) : setShowWebsiteModal(true))}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold shadow-xs transition cursor-pointer ${
+                      isAiLocked
+                        ? "bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200"
+                        : "bg-slate-800 hover:bg-slate-900 text-white"
+                    }`}
                   >
-                    <Globe className="w-3.5 h-3.5" />
+                    {isAiLocked ? <Lock className="w-3.5 h-3.5 text-amber-600" /> : <Globe className="w-3.5 h-3.5" />}
                     <span>Add Website URL</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => setShowManualModal(true)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-xs transition cursor-pointer"
+                    onClick={() => (isAiLocked ? setUpgradeModalOpen(true) : setShowManualModal(true))}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold shadow-xs transition cursor-pointer ${
+                      isAiLocked
+                        ? "bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-200"
+                        : "border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
+                    }`}
                   >
-                    <BookOpen className="w-3.5 h-3.5" />
+                    {isAiLocked ? <Lock className="w-3.5 h-3.5 text-amber-600" /> : <BookOpen className="w-3.5 h-3.5" />}
                     <span>Add Manual Note</span>
                   </button>
                 </div>
@@ -1536,6 +1666,8 @@ export default function AIKnowledgeClient() {
             products={products}
             sources={sources}
             profile={profileForm}
+            isLocked={isAiLocked}
+            onUpgradeClick={() => setUpgradeModalOpen(true)}
           />
         )}
       </div>
@@ -2108,6 +2240,13 @@ export default function AIKnowledgeClient() {
           </div>
         </div>
       )}
+
+      <TrialUpgradeModal
+        open={upgradeModalOpen}
+        onClose={() => setUpgradeModalOpen(false)}
+        reason="Upgrade to the Professional Plan to configure Business Knowledge, Knowledge Sources, and AI Keywords."
+        targetPlan="Professional Plan"
+      />
     </div>
   )
 }

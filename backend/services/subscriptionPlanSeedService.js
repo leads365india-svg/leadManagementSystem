@@ -13,6 +13,8 @@ const CANONICAL_SUBSCRIPTION_PLANS = [
       aiCallSummary: false,
       subProjects: false,
       inventoryManagement: false,
+      smtpIntegration: true,
+      rolesEditable: true,
       supportTickets: true,
     },
     isActive: true,
@@ -28,6 +30,8 @@ const CANONICAL_SUBSCRIPTION_PLANS = [
       aiCallSummary: true,
       subProjects: true,
       inventoryManagement: true,
+      smtpIntegration: true,
+      rolesEditable: true,
       supportTickets: true,
     },
     isActive: true,
@@ -43,6 +47,8 @@ const CANONICAL_SUBSCRIPTION_PLANS = [
       aiCallSummary: true,
       subProjects: true,
       inventoryManagement: true,
+      smtpIntegration: true,
+      rolesEditable: true,
       supportTickets: true,
     },
     isActive: true,
@@ -63,11 +69,27 @@ async function ensureDefaultSubscriptionPlansAndMigrateTenants() {
   const plansBySlug = {}
 
   for (const planDef of CANONICAL_SUBSCRIPTION_PLANS) {
-    const planDoc = await SubscriptionPlan.findOneAndUpdate(
+    let planDoc = await SubscriptionPlan.findOneAndUpdate(
       { slug: planDef.slug },
       { $setOnInsert: planDef },
       { upsert: true, new: true, setDefaultsOnInsert: true },
     ).lean()
+
+    // Backfill newly introduced feature keys onto already-seeded plan documents without overwriting customizations
+    const missingFeatures = {}
+    for (const [featureKey, defaultValue] of Object.entries(planDef.features || {})) {
+      if (typeof planDoc?.features?.[featureKey] !== "boolean") {
+        missingFeatures[`features.${featureKey}`] = Boolean(defaultValue)
+      }
+    }
+    if (Object.keys(missingFeatures).length > 0) {
+      planDoc = await SubscriptionPlan.findByIdAndUpdate(
+        planDoc._id,
+        { $set: missingFeatures },
+        { new: true },
+      ).lean()
+    }
+
     plansBySlug[planDef.slug] = planDoc
   }
 
@@ -127,6 +149,14 @@ async function ensureDefaultSubscriptionPlansAndMigrateTenants() {
                     typeof acc.planFeatures?.inventoryManagement === "boolean"
                       ? acc.planFeatures.inventoryManagement
                       : Boolean(defaultFeatures.inventoryManagement),
+                  smtpIntegration:
+                    typeof acc.planFeatures?.smtpIntegration === "boolean"
+                      ? acc.planFeatures.smtpIntegration
+                      : defaultFeatures.smtpIntegration !== false,
+                  rolesEditable:
+                    typeof acc.planFeatures?.rolesEditable === "boolean"
+                      ? acc.planFeatures.rolesEditable
+                      : defaultFeatures.rolesEditable !== false,
                   supportTickets:
                     typeof acc.planFeatures?.supportTickets === "boolean"
                       ? acc.planFeatures.supportTickets

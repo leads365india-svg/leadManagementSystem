@@ -27,6 +27,7 @@ import {
   ChevronDown,
   Info,
   ExternalLink,
+  Lock,
 } from "lucide-react"
 
 const CATEGORY_OPTIONS = [
@@ -39,7 +40,13 @@ const CATEGORY_OPTIONS = [
   "General / Other",
 ]
 
-export default function AIKeywordsTab({ products = [], sources = [], profile = null }) {
+export default function AIKeywordsTab({
+  products = [],
+  sources = [],
+  profile = null,
+  isLocked = false,
+  onUpgradeClick = null,
+}) {
   const [topics, setTopics] = useState([])
   const [loading, setLoading] = useState(true)
   const [stats, setStats] = useState({
@@ -132,6 +139,10 @@ export default function AIKeywordsTab({ products = [], sources = [], profile = n
 
   // Handle generation trigger
   const handleGenerateKeywords = async () => {
+    if (isLocked) {
+      onUpgradeClick?.()
+      return
+    }
     try {
       setGenerating(true)
       const res = await apiClient.generateAIKeywords({
@@ -147,6 +158,7 @@ export default function AIKeywordsTab({ products = [], sources = [], profile = n
       }
     } catch (err) {
       toast.error(err.message || "Failed to generate AI keywords")
+      if (err?.code === "FEATURE_LOCKED_PLAN") onUpgradeClick?.()
     } finally {
       setGenerating(false)
     }
@@ -154,6 +166,10 @@ export default function AIKeywordsTab({ products = [], sources = [], profile = n
 
   // Single Approve
   const handleApprove = async (topic) => {
+    if (isLocked) {
+      onUpgradeClick?.()
+      return
+    }
     try {
       const res = await apiClient.approveAIKeyword(topic._id)
       if (res && res.success) {
@@ -162,11 +178,16 @@ export default function AIKeywordsTab({ products = [], sources = [], profile = n
       }
     } catch (err) {
       toast.error(err.message || "Failed to approve topic")
+      if (err?.code === "FEATURE_LOCKED_PLAN") onUpgradeClick?.()
     }
   }
 
   // Open Reject Modal
   const handleOpenReject = (topic) => {
+    if (isLocked) {
+      onUpgradeClick?.()
+      return
+    }
     setRejectingTopic(topic)
     setRejectionReason("")
     setShowRejectModal(true)
@@ -175,6 +196,10 @@ export default function AIKeywordsTab({ products = [], sources = [], profile = n
   // Confirm Reject
   const handleConfirmReject = async (e) => {
     e.preventDefault()
+    if (isLocked) {
+      onUpgradeClick?.()
+      return
+    }
     if (!rejectingTopic) return
     try {
       setRejecting(true)
@@ -187,6 +212,7 @@ export default function AIKeywordsTab({ products = [], sources = [], profile = n
       }
     } catch (err) {
       toast.error(err.message || "Failed to reject topic")
+      if (err?.code === "FEATURE_LOCKED_PLAN") onUpgradeClick?.()
     } finally {
       setRejecting(false)
     }
@@ -194,6 +220,10 @@ export default function AIKeywordsTab({ products = [], sources = [], profile = n
 
   // Bulk Approve
   const handleBulkApprove = async () => {
+    if (isLocked) {
+      onUpgradeClick?.()
+      return
+    }
     if (selectedTopicIds.length === 0) return
     try {
       const res = await apiClient.bulkApproveAIKeywords(selectedTopicIds)
@@ -204,11 +234,16 @@ export default function AIKeywordsTab({ products = [], sources = [], profile = n
       }
     } catch (err) {
       toast.error(err.message || "Failed to bulk approve topics")
+      if (err?.code === "FEATURE_LOCKED_PLAN") onUpgradeClick?.()
     }
   }
 
   // Archive
   const handleArchive = async (topic) => {
+    if (isLocked) {
+      onUpgradeClick?.()
+      return
+    }
     try {
       const res = await apiClient.archiveAIKeyword(topic._id)
       if (res && res.success) {
@@ -217,11 +252,16 @@ export default function AIKeywordsTab({ products = [], sources = [], profile = n
       }
     } catch (err) {
       toast.error(err.message || "Failed to archive topic")
+      if (err?.code === "FEATURE_LOCKED_PLAN") onUpgradeClick?.()
     }
   }
 
   // Delete
   const handleDelete = async (topic) => {
+    if (isLocked) {
+      onUpgradeClick?.()
+      return
+    }
     if (!window.confirm(`Permanently delete topic "${topic.name}"?`)) return
     try {
       const res = await apiClient.deleteAIKeyword(topic._id)
@@ -231,11 +271,16 @@ export default function AIKeywordsTab({ products = [], sources = [], profile = n
       }
     } catch (err) {
       toast.error(err.message || "Failed to delete topic")
+      if (err?.code === "FEATURE_LOCKED_PLAN") onUpgradeClick?.()
     }
   }
 
   // Open Edit Modal
   const handleOpenEdit = (topic) => {
+    if (isLocked) {
+      onUpgradeClick?.()
+      return
+    }
     setEditingTopic(topic)
     setEditForm({
       name: topic.name || "",
@@ -256,6 +301,10 @@ export default function AIKeywordsTab({ products = [], sources = [], profile = n
   // Save Edit
   const handleSaveEdit = async (e) => {
     e.preventDefault()
+    if (isLocked) {
+      onUpgradeClick?.()
+      return
+    }
     if (!editForm.name || editForm.name.trim().length < 2) {
       toast.error("Topic name must be at least 2 characters")
       return
@@ -382,10 +431,14 @@ export default function AIKeywordsTab({ products = [], sources = [], profile = n
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full lg:w-auto">
             <button
               type="button"
-              onClick={() => setShowGenerateModal(true)}
+              onClick={() => (isLocked ? onUpgradeClick?.() : setShowGenerateModal(true))}
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white text-indigo-900 hover:bg-indigo-50 text-xs font-bold shadow-md transition cursor-pointer"
             >
-              <Sparkles className="w-4 h-4 text-indigo-600" />
+              {isLocked ? (
+                <Lock className="w-4 h-4 text-amber-600" />
+              ) : (
+                <Sparkles className="w-4 h-4 text-indigo-600" />
+              )}
               <span>Generate AI Keywords</span>
             </button>
           </div>

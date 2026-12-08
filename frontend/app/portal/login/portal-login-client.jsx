@@ -206,13 +206,14 @@ export default function PortalLoginClient({
     const clientHost = normalizeHostname(window.location.hostname)
     const testDomain = searchParams.get("domain") || searchParams.get("test_domain") || ""
     const queryHost = testDomain ? normalizeHostname(testDomain) : clientHost
-    const domainIsCandidate = isWhiteLabelDomain(queryHost) || Boolean(testDomain)
+    const isSharedPortalHost = queryHost === "crm.leads365.in" && !testDomain
+    const domainIsCandidate = !isSharedPortalHost && (isWhiteLabelDomain(queryHost) || Boolean(testDomain))
 
     setEffectiveHost(queryHost)
     setIsWhiteLabelCandidate(domainIsCandidate)
 
     // If initial SSR already resolved branding for this domain, skip full network call
-    if (initialBranding && initialBranding.isWhiteLabel && initialHost === queryHost) {
+    if (initialBranding && initialBranding.isWhiteLabel && initialHost === queryHost && !isSharedPortalHost) {
       applyBrandingVisuals(initialBranding)
       setLoadingTenantInfo(false)
       return

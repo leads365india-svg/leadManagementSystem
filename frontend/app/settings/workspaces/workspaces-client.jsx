@@ -485,7 +485,7 @@ export default function WorkspacesClient() {
               className="inline-flex items-center space-x-1.5 px-4 py-2 text-xs font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition-colors cursor-pointer"
             >
               <Lock className="w-3.5 h-3.5 text-amber-600" />
-              <span>Create Workspace (Pro)</span>
+              <span>Create Workspace / Sub-Project</span>
             </button>
           ) : (
             isModeEnabled && (
@@ -594,11 +594,11 @@ export default function WorkspacesClient() {
       </div>
 
       {/* Workspace Cards List */}
-      {isModeEnabled && (
+      {(isModeEnabled || workspaces.length > 0) && (
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
-              Configured Workspaces ({workspaces.length})
+              {isModeEnabled ? `Configured Workspaces (${workspaces.length})` : `Default Workspace (${workspaces.length})`}
             </h2>
           </div>
 
@@ -700,11 +700,11 @@ export default function WorkspacesClient() {
                     </button>
 
                     <button
-                      onClick={() => openDomainModal(ws)}
+                      onClick={() => (isSubProjectsLocked ? setUpgradeModalOpen(true) : openDomainModal(ws))}
                       className="inline-flex items-center space-x-1 text-xs font-semibold text-slate-700 hover:text-indigo-600 cursor-pointer"
-                      title="Manage Workspace Custom Domain"
+                      title={isSubProjectsLocked ? "Upgrade to Professional to connect custom domains" : "Manage Workspace Custom Domain"}
                     >
-                      <Globe className="w-3.5 h-3.5" />
+                      {isSubProjectsLocked ? <Lock className="w-3.5 h-3.5 text-amber-600" /> : <Globe className="w-3.5 h-3.5" />}
                       <span>Domain</span>
                       {ws.customDomain && (
                         <span
@@ -722,16 +722,16 @@ export default function WorkspacesClient() {
 
                   <div className="flex items-center space-x-1">
                     <button
-                      onClick={() => openEditModal(ws)}
+                      onClick={() => (isSubProjectsLocked ? setUpgradeModalOpen(true) : openEditModal(ws))}
                       className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-50 rounded-lg cursor-pointer"
-                      title="Edit Workspace"
+                      title={isSubProjectsLocked ? "Upgrade to Professional to edit workspace settings" : "Edit Workspace"}
                     >
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
                     <button
-                      onClick={() => handleArchiveWorkspace(ws)}
+                      onClick={() => (isSubProjectsLocked ? setUpgradeModalOpen(true) : handleArchiveWorkspace(ws))}
                       className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
-                      title="Archive Workspace"
+                      title={isSubProjectsLocked ? "Upgrade to Professional to archive workspaces" : "Archive Workspace"}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

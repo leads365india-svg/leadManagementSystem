@@ -19,7 +19,9 @@ export default function TrialBanner() {
 
   const days = Math.max(0, Number(accountEntitlements.daysRemaining ?? 0))
   const maxAdminsRaw = accountEntitlements.limits?.maxAdmins
+  const callRecordingLocked = accountEntitlements.features?.callRecording === false
   const aiLocked = accountEntitlements.features?.aiCallSummary === false
+  const smtpLocked = accountEntitlements.features?.smtpIntegration === false
   const subProjectsLocked = accountEntitlements.features?.subProjects === false
 
   const seatSummary =
@@ -28,12 +30,19 @@ export default function TrialBanner() {
       : "1 Admin Seat"
 
   const lockedItems = []
-  if (aiLocked) lockedItems.push("AI Summary")
+  if (callRecordingLocked) lockedItems.push("Call Recording")
+  if (aiLocked) lockedItems.push("AI")
+  if (smtpLocked) lockedItems.push("SMTP")
   if (subProjectsLocked) lockedItems.push("Sub-Projects")
+  const formatLockedList = (items) => {
+    if (items.length <= 1) return items[0] || ""
+    if (items.length === 2) return `${items[0]} & ${items[1]}`
+    return `${items.slice(0, -1).join(", ")} & ${items[items.length - 1]}`
+  }
   const lockSummary =
     lockedItems.length > 0
-      ? `${lockedItems.join(" & ")} Locked`
-      : "AI Call Summary Enabled"
+      ? `${formatLockedList(lockedItems)} Locked`
+      : "All Pro Features Enabled"
 
   return (
     <>
@@ -61,7 +70,7 @@ export default function TrialBanner() {
             onClick={() => setUpgradeModalOpen(true)}
             className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-white text-indigo-950 hover:bg-cyan-50 font-bold text-[11px] shadow-xs transition-colors cursor-pointer shrink-0"
           >
-            <span>Contact Us to Activate</span>
+            <span>Upgrade to Professional</span>
             <ArrowUpRight className="w-3.5 h-3.5" />
           </button>
         </div>
