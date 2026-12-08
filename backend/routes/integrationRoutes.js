@@ -26,7 +26,9 @@ const { getPublicServices } = require("../controllers/workspaceController")
 const {
   handleMetaWebhookHandshake,
   handleMetaWebhookNotification,
+  getMetaStatus,
   connectMetaIntegration,
+  getMetaForms,
   getMetaAuthUrl,
   triggerMetaBackfill,
 } = require("../controllers/metaController")
@@ -102,7 +104,9 @@ router.post("/sync-legacy", authenticate, requireAccountAdmin, syncLegacyIntegra
 // 6. Phase 12 Meta Lead Ads Webhooks & Connect Endpoints
 router.get("/webhooks/meta", handleMetaWebhookHandshake)
 router.post("/webhooks/meta", webhookLimiter, handleMetaWebhookNotification)
+router.get("/meta/status", authenticate, getMetaStatus)
 router.post("/meta/connect", authenticate, requireAccountAdmin, connectMetaIntegration)
+router.get("/meta/:id/forms", authenticate, getMetaForms)
 router.get("/meta/auth-url", authenticate, getMetaAuthUrl)
 router.post("/meta/:id/backfill", authenticate, requireAccountAdmin, triggerMetaBackfill)
 

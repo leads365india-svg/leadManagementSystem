@@ -842,21 +842,23 @@ class ApiClient {
     return this.request("/integrations/meta/auth-url")
   }
 
-  async triggerMetaBackfill(id, days = 7) {
+  async getMetaForms(id) {
+    return this.request(`/integrations/meta/${id}/forms`)
+  }
+
+  async triggerMetaBackfill(id, days = 7, formIds = undefined) {
+    const payload = { days }
+    if (Array.isArray(formIds) && formIds.length > 0) {
+      payload.formIds = formIds
+    }
     return this.request(`/integrations/meta/${id}/backfill`, {
       method: "POST",
-      body: JSON.stringify({ days }),
+      body: JSON.stringify(payload),
     })
   }
 
   async getMetaStatus() {
-    const res = await this.request("/integrations?type=meta")
-    const integrations = res?.data || res?.integrations || []
-    return {
-      success: true,
-      configured: integrations.length > 0,
-      integration: integrations[0] || null,
-    }
+    return this.request("/integrations/meta/status")
   }
 
   // --- Phase 13: IndiaMART Integration Endpoints ---
