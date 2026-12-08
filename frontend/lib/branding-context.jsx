@@ -152,11 +152,10 @@ export function BrandingProvider({ children }) {
     const queryWorkspace = urlParams.get("workspace") || urlParams.get("ws") || ""
 
     const effectiveHost = testDomain ? normalizeHostname(testDomain) : host
-    const domainIsWhiteLabel = isWhiteLabelDomain(effectiveHost) || Boolean(testDomain)
+    const isSharedLeadsHost = effectiveHost === "crm.leads365.in" && !testDomain
+    const domainIsWhiteLabel = !isSharedLeadsHost && (isWhiteLabelDomain(effectiveHost) || Boolean(testDomain))
 
-    if (effectiveHost !== "crm.leads365.in") {
-      setIsWhiteLabel(domainIsWhiteLabel)
-    }
+    setIsWhiteLabel(domainIsWhiteLabel)
 
     // Lookup identifier: domain host or test domain or query tenant/organization
     const lookupIdentifier = testDomain || (domainIsWhiteLabel ? effectiveHost : queryTenant)

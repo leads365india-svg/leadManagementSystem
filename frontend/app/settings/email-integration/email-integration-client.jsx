@@ -2,7 +2,9 @@
 
 import React, { useState, useEffect, useCallback } from "react"
 import { apiClient } from "@/lib/api"
+import { useAuth } from "@/lib/auth-context"
 import { toast } from "react-hot-toast"
+import TrialUpgradeModal from "@/components/trial-upgrade-modal"
 import {
   Mail,
   Shield,
@@ -15,9 +17,14 @@ import {
   Lock,
   Globe,
   FileCheck,
+  Sparkles,
 } from "lucide-react"
 
 export default function EmailIntegrationClient() {
+  const { user, accountEntitlements } = useAuth()
+  const isSmtpLocked =
+    user?.role !== "super_admin" && accountEntitlements?.features?.smtpIntegration === false
+  const [upgradeModalOpen, setUpgradeModalOpen] = useState(false)
   const [config, setConfig] = useState(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -72,6 +79,10 @@ export default function EmailIntegrationClient() {
 
   const handleSaveConfig = async (e) => {
     e.preventDefault()
+    if (isSmtpLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     if (!formData.senderEmail.trim()) {
       toast.error("Sender email is required")
       return
@@ -95,9 +106,11 @@ export default function EmailIntegrationClient() {
         setFormData((prev) => ({ ...prev, smtpPassword: "" }))
       } else {
         toast.error(res?.error || "Failed to save email settings")
+        if (res?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
       }
     } catch (err) {
       toast.error(err.message || "Failed to save settings")
+      if (err?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
     } finally {
       setSaving(false)
     }
@@ -105,6 +118,10 @@ export default function EmailIntegrationClient() {
 
   const handleTestConnection = async (e) => {
     e.preventDefault()
+    if (isSmtpLocked) {
+      setUpgradeModalOpen(true)
+      return
+    }
     if (!testEmail.trim()) {
       toast.error("Please enter a test recipient email address")
       return
@@ -174,6 +191,32 @@ export default function EmailIntegrationClient() {
           <span>Refresh</span>
         </button>
       </div>
+
+      {isSmtpLocked && (
+        <div className="p-4 rounded-2xl bg-indigo-50/90 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-xl bg-indigo-600 text-white shrink-0">
+              <Lock className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-indigo-950">
+                Custom Email &amp; SMTP Integration is locked in the 15-Day Free Trial
+              </p>
+              <p className="text-xs text-indigo-800 mt-0.5">
+                Preview the SMTP setup layout below. Upgrade to the Professional Plan to configure custom mail credentials and send test dispatches.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setUpgradeModalOpen(true)}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors shrink-0 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Upgrade to Professional</span>
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left Form: SMTP Configuration */}
@@ -324,23 +367,34 @@ export default function EmailIntegrationClient() {
                 </label>
               </div>
 
-              <button
-                type="submit"
-                disabled={saving}
-                className="inline-flex items-center space-x-1.5 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-semibold shadow-sm transition disabled:opacity-50 cursor-pointer"
-              >
-                {saving ? (
-                  <>
-                    <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                    <span>Saving Settings...</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Save Configuration</span>
-                  </>
-                )}
-              </button>
+              {isSmtpLocked ? (
+                <button
+                  type="button"
+                  onClick={() => setUpgradeModalOpen(true)}
+                  className="inline-flex items-center space-x-1.5 px-5 py-2.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-lg font-semibold shadow-2xs transition cursor-pointer"
+                >
+                  <Lock className="w-3.5 h-3.5 text-amber-600" />
+                  <span>Save Configuration</span>
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center space-x-1.5 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-semibold shadow-sm transition disabled:opacity-50 cursor-pointer"
+                >
+                  {saving ? (
+                    <>
+                      <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                      <span>Saving Settings...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Save Configuration</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </form>
         </div>
@@ -372,23 +426,34 @@ export default function EmailIntegrationClient() {
                 />
               </div>
 
-              <button
-                type="submit"
-                disabled={testing || !testEmail.trim()}
-                className="w-full inline-flex items-center justify-center space-x-2 py-2 px-4 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-semibold shadow-sm transition disabled:opacity-50 cursor-pointer"
-              >
-                {testing ? (
-                  <>
-                    <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                    <span>Connecting & Dispatching...</span>
-                  </>
-                ) : (
-                  <>
-                    <Send className="w-3.5 h-3.5" />
-                    <span>Send Test Email</span>
-                  </>
-                )}
-              </button>
+              {isSmtpLocked ? (
+                <button
+                  type="button"
+                  onClick={() => setUpgradeModalOpen(true)}
+                  className="w-full inline-flex items-center justify-center space-x-2 py-2 px-4 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-lg font-semibold shadow-2xs transition cursor-pointer"
+                >
+                  <Lock className="w-3.5 h-3.5 text-amber-600" />
+                  <span>Send Test Email</span>
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={testing || !testEmail.trim()}
+                  className="w-full inline-flex items-center justify-center space-x-2 py-2 px-4 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-semibold shadow-sm transition disabled:opacity-50 cursor-pointer"
+                >
+                  {testing ? (
+                    <>
+                      <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                      <span>Connecting & Dispatching...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Send Test Email</span>
+                    </>
+                  )}
+                </button>
+              )}
             </form>
 
             {testResult && (
@@ -434,6 +499,12 @@ export default function EmailIntegrationClient() {
           </div>
         </div>
       </div>
+      <TrialUpgradeModal
+        open={upgradeModalOpen}
+        onClose={() => setUpgradeModalOpen(false)}
+        reason="Upgrade to the Professional Plan to configure custom Email & SMTP credentials and automated dispatches."
+        targetPlan="Professional Plan"
+      />
     </div>
   )
 }

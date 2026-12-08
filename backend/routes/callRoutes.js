@@ -48,29 +48,29 @@ const {
 } = require("../controllers/callIngestionController")
 
 // Call Log Endpoints
-router.post("/", authenticate, callLogLimiter, createCallLog)
+router.post("/", authenticate, requireTenantFeature("callRecording"), callLogLimiter, createCallLog)
 router.get("/metrics", authenticate, getCallReportMetrics)
 
 // Phase 21: Call Ingestion (Manual Upload & Review Queue) Endpoints
 router.post("/ingestion/audio", authenticate, requireTenantFeature("callRecording"), recordingUploadLimiter, ingestAudio)
-router.post("/ingestion/csv", authenticate, ingestCsv)
+router.post("/ingestion/csv", authenticate, requireTenantFeature("callRecording"), ingestCsv)
 router.get("/ingestion/review", authenticate, getReviewQueue)
-router.post("/ingestion/match", authenticate, matchCall)
+router.post("/ingestion/match", authenticate, requireTenantFeature("callRecording"), matchCall)
 router.get("/ingestion/stats", authenticate, getIngestionStats)
 
 router.get("/", authenticate, getCallLogs)
 router.get("/:id", authenticate, getCallById)
-router.patch("/:id", authenticate, updateCallLog)
-router.post("/:id/associate-lead", authenticate, associateCallWithLead)
+router.patch("/:id", authenticate, requireTenantFeature("callRecording"), updateCallLog)
+router.post("/:id/associate-lead", authenticate, requireTenantFeature("callRecording"), associateCallWithLead)
 
 // Phase 16: Call Recording Upload & Streaming Playback Endpoints
 router.put("/:id/recording", recordingUploadLimiter, authenticateRecordingUpload, requireTenantFeature("callRecording"), uploadCallRecording)
-router.get("/:id/recording", authenticate, playCallRecording)
-router.post("/recordings/purge", authenticate, requireAccountAdmin, purgeRecordings)
+router.get("/:id/recording", authenticate, requireTenantFeature("callRecording"), playCallRecording)
+router.post("/recordings/purge", authenticate, requireAccountAdmin, requireTenantFeature("callRecording"), purgeRecordings)
 
 // Device Endpoints
 router.get("/devices/all", authenticate, listDevices)
-router.post("/devices", authenticate, registerDevice)
-router.patch("/devices/:id/status", authenticate, updateDeviceStatus)
+router.post("/devices", authenticate, requireTenantFeature("callRecording"), registerDevice)
+router.patch("/devices/:id/status", authenticate, requireTenantFeature("callRecording"), updateDeviceStatus)
 
 module.exports = router

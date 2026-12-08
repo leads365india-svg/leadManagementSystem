@@ -1,5 +1,5 @@
 const express = require("express")
-const { authenticate } = require("../middleware/authMiddleware")
+const { authenticate, requireTenantFeature } = require("../middleware/authMiddleware")
 const {
   getEmailConfigHandler,
   updateEmailConfigHandler,
@@ -11,7 +11,7 @@ const router = express.Router()
 router.use(authenticate)
 
 router.get("/", getEmailConfigHandler)
-router.put("/", updateEmailConfigHandler)
-router.post("/test", testEmailConnectionHandler)
+router.put("/", requireTenantFeature("smtpIntegration"), updateEmailConfigHandler)
+router.post("/test", requireTenantFeature("smtpIntegration"), testEmailConnectionHandler)
 
 module.exports = router

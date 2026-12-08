@@ -94,12 +94,16 @@ router.post("/auth/logout", authenticateAnyMobile, (req, res, next) => {
   return mobileLogout(req, res, next)
 })
 
+const requireMobileCallRecording = requireTenantFeature("callRecording", {
+  message: "Android APK & Call Recording are available on the Professional plan.",
+})
+
 // ----------------------------------------------------
 // Device Registration & Push Tokens
 // ----------------------------------------------------
-router.post("/devices/register", authenticate, mobileRegisterDevice)
-router.post("/devices/:deviceId/revoke", authenticate, mobileRevokeDevice)
-router.post("/push-token", authenticateAnyMobile, (req, res, next) => {
+router.post("/devices/register", authenticate, requireMobileCallRecording, mobileRegisterDevice)
+router.post("/devices/:deviceId/revoke", authenticate, requireMobileCallRecording, mobileRevokeDevice)
+router.post("/push-token", authenticateAnyMobile, requireMobileCallRecording, (req, res, next) => {
   if (req.device && typeof mobileController.updatePushToken === "function") {
     return mobileController.updatePushToken(req, res, next)
   }
@@ -107,7 +111,7 @@ router.post("/push-token", authenticateAnyMobile, (req, res, next) => {
 })
 
 // Phase 15 Device Status
-router.get("/status", authenticateAnyMobile, (req, res, next) => {
+router.get("/status", authenticateAnyMobile, requireMobileCallRecording, (req, res, next) => {
   if (typeof mobileController.getDeviceStatus === "function") {
     return mobileController.getDeviceStatus(req, res, next)
   }
@@ -117,8 +121,8 @@ router.get("/status", authenticateAnyMobile, (req, res, next) => {
 // ----------------------------------------------------
 // Phase 5: Lead Delta Sync
 // ----------------------------------------------------
-router.get("/leads/sync", authenticateAnyMobile, syncMobileLeads)
-router.get("/leads", authenticateAnyMobile, (req, res, next) => {
+router.get("/leads/sync", authenticateAnyMobile, requireMobileCallRecording, syncMobileLeads)
+router.get("/leads", authenticateAnyMobile, requireMobileCallRecording, (req, res, next) => {
   if (req.device && typeof mobileController.syncLeads === "function") {
     return mobileController.syncLeads(req, res, next)
   }
@@ -128,17 +132,17 @@ router.get("/leads", authenticateAnyMobile, (req, res, next) => {
 // ----------------------------------------------------
 // Phase 6: Call Reporting & History
 // ----------------------------------------------------
-router.post("/calls", authenticateAnyMobile, requireTenantFeature("callRecording"), (req, res, next) => {
+router.post("/calls", authenticateAnyMobile, requireMobileCallRecording, (req, res, next) => {
   if (req.device && typeof mobileController.reportCall === "function") {
     return mobileController.reportCall(req, res, next)
   }
   return reportMobileCall(req, res, next)
 })
-router.patch("/calls/:callId/link-lead", authenticateAnyMobile, linkCallToLead)
-router.get("/calls", authenticateAnyMobile, getMobileCalls)
+router.patch("/calls/:callId/link-lead", authenticateAnyMobile, requireMobileCallRecording, linkCallToLead)
+router.get("/calls", authenticateAnyMobile, requireMobileCallRecording, getMobileCalls)
 
 // Phase 15: Recording Ticket
-router.post("/calls/:id/recording-ticket", authenticateAnyMobile, requireTenantFeature("callRecording"), (req, res, next) => {
+router.post("/calls/:id/recording-ticket", authenticateAnyMobile, requireMobileCallRecording, (req, res, next) => {
   if (typeof mobileController.getRecordingTicket === "function") {
     return mobileController.getRecordingTicket(req, res, next)
   }
@@ -151,29 +155,29 @@ router.post("/calls/:id/recording-ticket", authenticateAnyMobile, requireTenantF
 router.post(
   "/calls/:callId/recording-status",
   authenticateAnyMobile,
-  requireTenantFeature("callRecording"),
+  requireMobileCallRecording,
   updateMobileRecordingStatus,
 )
 router.put(
   "/calls/:callId/recording",
   recordingUploadLimiter,
   authenticateRecordingUpload,
-  requireTenantFeature("callRecording"),
+  requireMobileCallRecording,
   uploadMobileRecording,
 )
-router.get("/calls/:callId/recording", authenticateAnyMobile, streamCallRecording)
+router.get("/calls/:callId/recording", authenticateAnyMobile, requireMobileCallRecording, streamCallRecording)
 
 // ----------------------------------------------------
 // Phase 9: Agency Privacy, Consent & DNR Policy
 // ----------------------------------------------------
-router.get("/policy", authenticateAnyMobile, getMobilePolicy)
-router.post("/policy/pause", authenticateAnyMobile, setMobileRecordingSyncPause)
-router.post("/policy/auto-lead", authenticateAnyMobile, setMobileAutoLeadPolicy)
+router.get("/policy", authenticateAnyMobile, requireMobileCallRecording, getMobilePolicy)
+router.post("/policy/pause", authenticateAnyMobile, requireMobileCallRecording, setMobileRecordingSyncPause)
+router.post("/policy/auto-lead", authenticateAnyMobile, requireMobileCallRecording, setMobileAutoLeadPolicy)
 
 // ----------------------------------------------------
 // Phase 11: Diagnostics & Health Heartbeat
 // ----------------------------------------------------
-router.post("/heartbeat", authenticate, mobileHeartbeat)
-router.post("/diagnostics", authenticate, mobileDiagnostics)
+router.post("/heartbeat", authenticate, requireMobileCallRecording, mobileHeartbeat)
+router.post("/diagnostics", authenticate, requireMobileCallRecording, mobileDiagnostics)
 
 module.exports = router

@@ -42,6 +42,14 @@ const subscriptionPlanSchema = new mongoose.Schema(
         type: Boolean,
         default: false,
       },
+      smtpIntegration: {
+        type: Boolean,
+        default: false,
+      },
+      rolesEditable: {
+        type: Boolean,
+        default: false,
+      },
       supportTickets: {
         type: Boolean,
         default: true,

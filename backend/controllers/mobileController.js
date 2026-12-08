@@ -17,10 +17,13 @@ const {
   buildInitialRecordingSubdoc,
   enrichCallsWithRecordingStatus,
 } = require("../utils/recordingStatusResolver")
-const { isTenantFeatureEnabled } = require("../services/trialEntitlementService")
+const {
+  isTenantFeatureEnabled,
+  getAccountEntitlementsByTenantId,
+} = require("../services/trialEntitlementService")
 
 const CALL_RECORDING_LOCKED_MESSAGE =
-  "Android APK Call Recording is not included in the Standard plan. Upgrade to Professional."
+  "Android APK & Call Recording are available on the Professional plan."
 
 async function ensureMobileCallRecordingEnabled(req, res) {
   if (req.user?.role === "super_admin") return true
@@ -1359,6 +1362,31 @@ const mobileLogin = async (req, res) => {
       return invalidCreds()
     }
 
+    if (user.tenantId && user.role !== "super_admin") {
+      const { account: entAccount, entitlements } = await getAccountEntitlementsByTenantId(user.tenantId)
+      if (entAccount && entitlements) {
+        if (entitlements.isTrialExpired) {
+          return res.status(402).json({
+            success: false,
+            code: "TRIAL_EXPIRED",
+            error: "Your 15-day free trial has expired. Please upgrade or contact your administrator to activate your account.",
+            message: "Your 15-day free trial has expired. Please upgrade or contact your administrator to activate your account.",
+          })
+        }
+        if (!entitlements.features?.callRecording) {
+          return res.status(403).json({
+            success: false,
+            code: "FEATURE_LOCKED_PLAN",
+            feature: "callRecording",
+            planSlug: entitlements.planSlug || null,
+            planType: entitlements.planType || "active",
+            error: CALL_RECORDING_LOCKED_MESSAGE,
+            message: CALL_RECORDING_LOCKED_MESSAGE,
+          })
+        }
+      }
+    }
+
     const secret = getJwtSecret()
     const accessToken = jwt.sign(
       {
@@ -1561,6 +1589,29 @@ const mobileRefreshToken = async (req, res) => {
           success: false,
           error: "Agency account is suspended",
         })
+      }
+
+      if (account && user.role !== "super_admin") {
+        const { entitlements } = await getAccountEntitlementsByTenantId(user.tenantId)
+        if (entitlements?.isTrialExpired) {
+          return res.status(402).json({
+            success: false,
+            code: "TRIAL_EXPIRED",
+            error: "Your 15-day free trial has expired. Please upgrade or contact your administrator to activate your account.",
+            message: "Your 15-day free trial has expired. Please upgrade or contact your administrator to activate your account.",
+          })
+        }
+        if (entitlements && !entitlements.features?.callRecording) {
+          return res.status(403).json({
+            success: false,
+            code: "FEATURE_LOCKED_PLAN",
+            feature: "callRecording",
+            planSlug: entitlements.planSlug || null,
+            planType: entitlements.planType || "active",
+            error: CALL_RECORDING_LOCKED_MESSAGE,
+            message: CALL_RECORDING_LOCKED_MESSAGE,
+          })
+        }
       }
     }
 
@@ -2733,10 +2784,11 @@ async function login(req, res) {
       ...result,
     })
   } catch (err) {
-    const status = err.status || 500
+    const status = err.statusCode || err.status || 500
     return res.status(status).json({
       success: false,
       error: err.message,
+      ...(err.feature ? { feature: err.feature, message: err.message } : {}),
       code: err.code || "AUTH_FAILED",
     })
   }
@@ -2768,10 +2820,11 @@ async function refresh(req, res) {
       ...result,
     })
   } catch (err) {
-    const status = err.status || 401
+    const status = err.statusCode || err.status || 401
     return res.status(status).json({
       success: false,
       error: err.message,
+      ...(err.feature ? { feature: err.feature, message: err.message } : {}),
       code: err.code || "REFRESH_FAILED",
     })
   }

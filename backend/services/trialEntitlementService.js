@@ -12,14 +12,18 @@ const FEATURE_KEYS = [
   "aiCallSummary",
   "subProjects",
   "inventoryManagement",
+  "smtpIntegration",
+  "rolesEditable",
   "supportTickets",
 ]
 
 const TRIAL_FEATURES = {
-  callRecording: true,
+  callRecording: false,
   aiCallSummary: false,
   subProjects: false,
   inventoryManagement: false,
+  smtpIntegration: false,
+  rolesEditable: false,
   supportTickets: true,
 }
 
@@ -28,6 +32,8 @@ const STANDARD_DEFAULT_FEATURES = {
   aiCallSummary: false,
   subProjects: false,
   inventoryManagement: false,
+  smtpIntegration: true,
+  rolesEditable: true,
   supportTickets: true,
 }
 
@@ -36,6 +42,8 @@ const PROFESSIONAL_DEFAULT_FEATURES = {
   aiCallSummary: true,
   subProjects: true,
   inventoryManagement: true,
+  smtpIntegration: true,
+  rolesEditable: true,
   supportTickets: true,
 }
 
@@ -44,6 +52,8 @@ const LEGACY_ACTIVE_DEFAULT_FEATURES = {
   aiCallSummary: true,
   subProjects: true,
   inventoryManagement: true,
+  smtpIntegration: true,
+  rolesEditable: true,
   supportTickets: true,
 }
 

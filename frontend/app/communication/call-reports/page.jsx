@@ -334,6 +334,15 @@ function CallReportsClient() {
   // Handle Log Call submit
   const handleLogCallSubmit = async (e) => {
     e.preventDefault()
+    if (isCallRecordingLocked) {
+      openUpgradeModal({
+        title: "Unlock Call Recording & Call Reports",
+        subtitle: "Android APK Call Recording & Call Reports are included in the Professional Plan.",
+        reason: "Unlock Call Recording & Call Reports",
+        targetPlan: "Professional Plan",
+      })
+      return
+    }
     if (!logCallForm.number.trim()) {
       toast.error("Please enter a phone number")
       return
@@ -368,9 +377,11 @@ function CallReportsClient() {
         fetchMetrics()
       } else {
         toast.error(res?.message || "Failed to log call")
+        if (res?.code === "FEATURE_LOCKED_PLAN") openUpgradeModal({ targetPlan: "Professional Plan" })
       }
     } catch (err) {
       toast.error(err.message || "Failed to log call")
+      if (err?.code === "FEATURE_LOCKED_PLAN") openUpgradeModal({ targetPlan: "Professional Plan" })
     } finally {
       setSubmittingCall(false)
     }
@@ -380,6 +391,10 @@ function CallReportsClient() {
   const handleEditCallSubmit = async (e) => {
     e.preventDefault()
     if (!editingCall) return
+    if (isCallRecordingLocked) {
+      openUpgradeModal({ targetPlan: "Professional Plan" })
+      return
+    }
 
     try {
       setSavingEdit(true)
@@ -393,9 +408,11 @@ function CallReportsClient() {
         fetchCalls()
       } else {
         toast.error(res?.message || "Failed to update call")
+        if (res?.code === "FEATURE_LOCKED_PLAN") openUpgradeModal({ targetPlan: "Professional Plan" })
       }
     } catch (err) {
       toast.error(err.message || "Failed to update call")
+      if (err?.code === "FEATURE_LOCKED_PLAN") openUpgradeModal({ targetPlan: "Professional Plan" })
     } finally {
       setSavingEdit(false)
     }
@@ -403,6 +420,15 @@ function CallReportsClient() {
 
   // Handle Device Status toggle
   const handleToggleDeviceStatus = async (device) => {
+    if (isCallRecordingLocked) {
+      openUpgradeModal({
+        title: "Unlock Mobile APK Devices",
+        subtitle: "Android APK Call Recording & Mobile Device sync are included in the Professional Plan.",
+        reason: "Unlock Mobile APK Devices",
+        targetPlan: "Professional Plan",
+      })
+      return
+    }
     const newStatus = device.status?.toLowerCase() === "active" ? "revoked" : "active"
     try {
       const res = await apiClient.updateDeviceStatus(device._id || device.id, newStatus)
@@ -411,9 +437,11 @@ function CallReportsClient() {
         fetchDevices()
       } else {
         toast.error(res?.message || "Failed to update device status")
+        if (res?.code === "FEATURE_LOCKED_PLAN") openUpgradeModal({ targetPlan: "Professional Plan" })
       }
     } catch (err) {
       toast.error(err.message || "Failed to update device status")
+      if (err?.code === "FEATURE_LOCKED_PLAN") openUpgradeModal({ targetPlan: "Professional Plan" })
     }
   }
 
@@ -480,14 +508,32 @@ function CallReportsClient() {
               <span>Refresh</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setShowLogCallModal(true)}
-              className="inline-flex items-center space-x-1.5 px-4 py-2 text-xs font-bold text-white bg-indigo-600 rounded-xl hover:bg-indigo-700 shadow-xs transition"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Log Call</span>
-            </button>
+            {isCallRecordingLocked ? (
+              <button
+                type="button"
+                onClick={() =>
+                  openUpgradeModal({
+                    title: "Upgrade to Professional Plan",
+                    subtitle: "Android APK Call Recording & Call Reports are included in the Professional Plan.",
+                    reason: "Unlock Call Reports & Call Recording",
+                    targetPlan: "Professional Plan",
+                  })
+                }
+                className="inline-flex items-center space-x-1.5 px-4 py-2 text-xs font-bold text-amber-900 bg-amber-50 border border-amber-200 rounded-xl hover:bg-amber-100 shadow-2xs transition cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5 text-amber-600" />
+                <span>Log Call</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowLogCallModal(true)}
+                className="inline-flex items-center space-x-1.5 px-4 py-2 text-xs font-bold text-white bg-indigo-600 rounded-xl hover:bg-indigo-700 shadow-xs transition"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Log Call</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -497,13 +543,9 @@ function CallReportsClient() {
           <div className="flex items-start gap-2.5 text-xs text-indigo-950">
             <Lock className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
             <span>
-              {isCallRecordingLocked && isAiLockedForTrial ? (
+              {isCallRecordingLocked ? (
                 <>
-                  <strong>Call Recording &amp; AI Call Summary require the Professional Plan</strong> — Your current {currentPlanLabel} supports call logging only. Upgrade to unlock mobile APK recording sync and AI insights.
-                </>
-              ) : isCallRecordingLocked ? (
-                <>
-                  <strong>Call Recording &amp; Mobile APK Sync require the Professional Plan</strong> — Upgrade your {currentPlanLabel} to capture and play call recordings.
+                  <strong>Android APK Call Recording &amp; Call Reports are included in the Professional Plan</strong> — Preview your Call Reports dashboard below. Upgrade your {currentPlanLabel} to log calls, register APK devices, play recordings, and unlock AI Call Intelligence.
                 </>
               ) : (
                 <>
@@ -876,14 +918,14 @@ function CallReportsClient() {
 
                           {/* Recording */}
                           <td className="px-5 py-4 whitespace-nowrap">
-                            {isCallRecordingLocked && !isCallRecordingPlayable(call) ? (
+                            {isCallRecordingLocked ? (
                               <button
                                 type="button"
                                 onClick={() =>
                                   openUpgradeModal({
                                     title: "Unlock Call Recording & APK Sync",
                                     subtitle:
-                                      "Cloud Call Recording and Android APK Recording Sync are available on the Professional Plan.",
+                                      "Android APK Call Recording & Call Reports are included in the Professional Plan.",
                                     reason: "Unlock Call Recording",
                                     targetPlan: "Professional Plan",
                                   })
@@ -946,11 +988,20 @@ function CallReportsClient() {
                               )}
                               <button
                                 type="button"
-                                onClick={() => setEditingCall({ ...call })}
-                                className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded-lg transition"
-                                title="Edit notes & disposition"
+                                onClick={() =>
+                                  isCallRecordingLocked
+                                    ? openUpgradeModal({
+                                        title: "Upgrade to Professional Plan",
+                                        subtitle: "Editing call logs requires the Professional Plan.",
+                                        reason: "Unlock Call Reports & Call Recording",
+                                        targetPlan: "Professional Plan",
+                                      })
+                                    : setEditingCall({ ...call })
+                                }
+                                className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded-lg transition cursor-pointer"
+                                title={isCallRecordingLocked ? "Upgrade to Professional to edit calls" : "Edit notes & disposition"}
                               >
-                                <Edit2 className="w-3.5 h-3.5" />
+                                {isCallRecordingLocked ? <Lock className="w-3.5 h-3.5 text-amber-600" /> : <Edit2 className="w-3.5 h-3.5" />}
                               </button>
                             </div>
                           </td>
@@ -1114,17 +1165,28 @@ function CallReportsClient() {
                         </td>
 
                         <td className="px-5 py-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleDeviceStatus(device)}
-                            className={`px-3 py-1.5 text-xs font-bold rounded-lg border transition cursor-pointer ${
-                              isActive
-                                ? "text-rose-600 bg-rose-50 border-rose-200 hover:bg-rose-100"
-                                : "text-emerald-600 bg-emerald-50 border-emerald-200 hover:bg-emerald-100"
-                            }`}
-                          >
-                            {isActive ? "Revoke Device" : "Reactivate"}
-                          </button>
+                          {isCallRecordingLocked ? (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleDeviceStatus(device)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg border text-amber-900 bg-amber-50 border-amber-200 hover:bg-amber-100 transition cursor-pointer"
+                            >
+                              <Lock className="w-3.5 h-3.5 text-amber-600" />
+                              <span>{isActive ? "Revoke Device" : "Reactivate"}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleDeviceStatus(device)}
+                              className={`px-3 py-1.5 text-xs font-bold rounded-lg border transition cursor-pointer ${
+                                isActive
+                                  ? "text-rose-600 bg-rose-50 border-rose-200 hover:bg-rose-100"
+                                  : "text-emerald-600 bg-emerald-50 border-emerald-200 hover:bg-emerald-100"
+                              }`}
+                            >
+                              {isActive ? "Revoke Device" : "Reactivate"}
+                            </button>
+                          )}
                         </td>
                       </tr>
                     )

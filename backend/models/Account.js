@@ -178,6 +178,14 @@ const accountSchema = new mongoose.Schema(
         type: Boolean,
         default: true,
       },
+      smtpIntegration: {
+        type: Boolean,
+        default: true,
+      },
+      rolesEditable: {
+        type: Boolean,
+        default: true,
+      },
       supportTickets: {
         type: Boolean,
         default: true,

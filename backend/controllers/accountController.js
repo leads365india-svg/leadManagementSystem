@@ -691,6 +691,8 @@ const createAccount = async (req, res) => {
         aiCallSummary: Boolean(selectedPlanDoc.features.aiCallSummary),
         subProjects: Boolean(selectedPlanDoc.features.subProjects),
         inventoryManagement: Boolean(selectedPlanDoc.features.inventoryManagement),
+        smtpIntegration: selectedPlanDoc.features.smtpIntegration !== false,
+        rolesEditable: selectedPlanDoc.features.rolesEditable !== false,
         supportTickets: selectedPlanDoc.features.supportTickets !== false,
       }
     : {
@@ -698,6 +700,8 @@ const createAccount = async (req, res) => {
         aiCallSummary: true,
         subProjects: true,
         inventoryManagement: true,
+        smtpIntegration: true,
+        rolesEditable: true,
         supportTickets: true,
       }
 
@@ -1570,6 +1574,9 @@ const updateAccountTrialStatus = async (req, res) => {
         subProjects: req.body.subProjects !== undefined ? Boolean(req.body.subProjects) : true,
         inventoryManagement:
           req.body.inventoryManagement !== undefined ? Boolean(req.body.inventoryManagement) : true,
+        smtpIntegration:
+          req.body.smtpIntegration !== undefined ? Boolean(req.body.smtpIntegration) : true,
+        rolesEditable: req.body.rolesEditable !== undefined ? Boolean(req.body.rolesEditable) : true,
         supportTickets: req.body.supportTickets !== undefined ? Boolean(req.body.supportTickets) : true,
       }
       account.planFeatureOverrides = {}
@@ -1608,10 +1615,12 @@ const updateAccountTrialStatus = async (req, res) => {
         maxStaff: 0,
       }
       account.planFeatures = {
-        callRecording: true,
+        callRecording: false,
         aiCallSummary: false,
         subProjects: false,
         inventoryManagement: false,
+        smtpIntegration: false,
+        rolesEditable: false,
         supportTickets: true,
       }
       account.planFeatureOverrides = {}

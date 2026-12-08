@@ -7,6 +7,41 @@ import { CheckCircle2, AlertTriangle, ArrowRight, Sparkles } from "lucide-react"
 import { exchangeTrialHandoff } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
 
+function clearStaleBrowserSession() {
+  if (typeof window === "undefined") return
+
+  const staticKeys = [
+    "token",
+    "leadflow_token",
+    "leadflow_user",
+    "leadflow_tenant_id",
+    "leadflow_user_role",
+    "leadflow_session_tenant",
+    "leadflow_active_tenant",
+    "leadflow_active_workspace",
+    "leadflow_active_workspace_tenant",
+    "leadflow_account_entitlements",
+  ]
+
+  try {
+    staticKeys.forEach((key) => localStorage.removeItem(key))
+    Object.keys(localStorage)
+      .filter((key) => key.startsWith("leadflow_active_workspace:") || key.startsWith("__branding_"))
+      .forEach((key) => localStorage.removeItem(key))
+  } catch (_) {}
+
+  try {
+    sessionStorage.clear()
+  } catch (_) {}
+
+  try {
+    const cookieNames = ["token", "client_token", "superadmin_token", "active_tenant_id", "leadflow_token"]
+    cookieNames.forEach((name) => {
+      document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; path=/`
+    })
+  } catch (_) {}
+}
+
 function TrialWelcomeContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -22,6 +57,8 @@ function TrialWelcomeContent() {
     if (attemptedRef.current) return
     attemptedRef.current = true
 
+    clearStaleBrowserSession()
+
     const cleanCode = code.trim()
     if (!cleanCode) {
       setState("error")
@@ -33,6 +70,7 @@ function TrialWelcomeContent() {
 
     const completeHandoff = async () => {
       try {
+        await setSession(null)
         const res = await exchangeTrialHandoff(cleanCode)
         if (cancelled) return
 
@@ -45,7 +83,7 @@ function TrialWelcomeContent() {
           )
           if (cancelled) return
           setState("success")
-          router.replace("/leads")
+          router.replace("/dashboard")
         } else {
           setState("error")
           setErrorMessage(

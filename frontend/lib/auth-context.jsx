@@ -447,7 +447,10 @@ export function AuthProvider({ children }) {
       if (typeof window !== "undefined") {
         const token = localStorage.getItem("leadflow_token") || localStorage.getItem("token")
         const pathnameNow = window.location.pathname || ""
-        const isLoginPage = pathnameNow.includes("/login") || pathnameNow.startsWith("/trial-welcome")
+        if (pathnameNow.startsWith("/trial-welcome")) {
+          return null
+        }
+        const isLoginPage = pathnameNow.includes("/login")
 
         if (token && typeof token === "string") {
           const payload = parseJwtPayload(token)
@@ -482,8 +485,14 @@ export function AuthProvider({ children }) {
           const urlParams = new URLSearchParams(window.location.search)
           const testDomain = urlParams.get("domain") || urlParams.get("test_domain") || ""
           const effectiveHost = testDomain ? normalizeHostname(testDomain) : currentHost
+          const isSharedLeadsPortal = effectiveHost === "crm.leads365.in" && !testDomain
+          const isTrialAccount = Boolean(
+            response.data?.accountEntitlements?.isTrial ||
+              userData.account?.planType === "trial" ||
+              userData.planType === "trial"
+          )
 
-          if (isWhiteLabelDomain(effectiveHost)) {
+          if (isWhiteLabelDomain(effectiveHost) && !isSharedLeadsPortal && !isTrialAccount) {
             const userDomain = userData.account?.customDomain ? normalizeHostname(userData.account.customDomain) : ""
             if (userDomain && userDomain !== effectiveHost && userData.role !== "super_admin") {
               console.warn("Cross-tenant session rejected on white-label domain:", {
