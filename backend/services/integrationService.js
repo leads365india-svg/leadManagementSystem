@@ -1455,15 +1455,31 @@ async function replayEvent(eventId, { tenantId, actor }) {
   }
 
   // Execute intake with rawPayload (pass options.isReplay to suppress duplicate notifications)
-  const result = await processIntakePayload({
-    event,
-    integration,
-    tenantId,
-    body: event.rawPayload || {},
-    headers: event.headers || {},
-    idempotencyKey: event.idempotencyKey,
-    options: { isReplay: true },
-  })
+  const directoryService = require("./directoryLeadFeedService")
+  const resolvedProviderType = event.integrationType || integration.type
+  let result
+
+  if (directoryService.isDirectoryProvider(resolvedProviderType)) {
+    result = await directoryService.processDirectoryLead({
+      provider: resolvedProviderType,
+      payload: event.rawPayload || {},
+      integration,
+      tenantId,
+      headers: event.headers || {},
+      isReplay: true,
+      existingEvent: event,
+    })
+  } else {
+    result = await processIntakePayload({
+      event,
+      integration,
+      tenantId,
+      body: event.rawPayload || {},
+      headers: event.headers || {},
+      idempotencyKey: event.idempotencyKey,
+      options: { isReplay: true },
+    })
+  }
 
   // Update replay tracking fields (never modify original createdAt)
   event.replayCount = (event.replayCount || 0) + 1

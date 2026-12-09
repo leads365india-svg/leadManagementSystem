@@ -6,7 +6,8 @@ const { encrypt, decrypt } = require("../utils/cryptoUtils")
  * Integration Model - Roadmap Phase 11: Integration Core & Source Registry
  * 
  * Central multi-tenant connector model supporting:
- * - Types: website, google_ads, meta, zapier, indiamart, wordpress, wix, generic
+ * - Types: website, google_ads, meta, zapier, indiamart, wix, shopify, whatsapp,
+ *          justdial, 99acres, housing, yellowpages, generic
  * - Encrypted credentials (AES-256-GCM)
  * - Safe constant-time API key hashing & masking
  * - Per-integration field mappings & ingestion rules
@@ -29,6 +30,10 @@ const ALLOWED_INTEGRATION_TYPES = [
   "wix",
   "shopify",
   "whatsapp",
+  "justdial",
+  "99acres",
+  "housing",
+  "yellowpages",
 ]
 
 const fieldMappingSchema = new mongoose.Schema(
@@ -203,6 +208,54 @@ const integrationSchema = new mongoose.Schema(
         enum: ["reject", "update", "allow"],
         default: "reject",
       },
+      autoDeduplication: {
+        type: Boolean,
+        default: true,
+      },
+      dedupWindowHours: {
+        type: Number,
+        default: 24,
+      },
+      defaultTeamId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Team",
+        default: null,
+      },
+      defaultTeamName: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+      vendorId: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+      clientId: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+      parentId: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+      username: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+      profileId: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+      listingId: {
+        type: String,
+        default: "",
+        trim: true,
+      },
       emailVerification: {
         requireVerifiedEmail: { type: Boolean, default: false },
         holdUntilConfirmed: { type: Boolean, default: false },
@@ -267,6 +320,7 @@ const integrationSchema = new mongoose.Schema(
     stats: {
       totalReceived: { type: Number, default: 0 },
       totalSuccess: { type: Number, default: 0 },
+      totalDuplicates: { type: Number, default: 0 },
       totalErrors: { type: Number, default: 0 },
       lastReceivedAt: { type: Date, default: null },
       lastSuccessAt: { type: Date, default: null },

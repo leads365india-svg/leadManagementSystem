@@ -932,6 +932,31 @@ class ApiClient {
     })
   }
 
+  // --- Directory & Portal Lead Feeds (Justdial, 99acres, Housing.com, Yellow Pages) ---
+  async getDirectoryIntegrationStatus(provider) {
+    return this.request(`/integrations/${encodeURIComponent(provider)}/status`)
+  }
+
+  async saveDirectoryIntegrationConfig(provider, payload) {
+    return this.request(`/integrations/${encodeURIComponent(provider)}/config`, {
+      method: "PUT",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async rotateDirectoryIntegrationSecret(provider) {
+    return this.request(`/integrations/${encodeURIComponent(provider)}/rotate-key`, {
+      method: "POST",
+    })
+  }
+
+  async sendDirectoryIntegrationTest(provider, payload = {}) {
+    return this.request(`/integrations/${encodeURIComponent(provider)}/test`, {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
   // --- Staff & Team Management Endpoints (Phase 4) ---
   async getStaff(query = {}) {
     const searchParams = new URLSearchParams()

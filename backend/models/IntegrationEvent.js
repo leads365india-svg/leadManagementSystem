@@ -1,6 +1,7 @@
 const mongoose = require("mongoose")
 const tenantIsolationPlugin = require("../plugins/tenantIsolationPlugin")
 const { sanitizeAuditDetails } = require("../utils/auditSanitizer")
+const { ALLOWED_INTEGRATION_TYPES } = require("./Integration")
 
 /**
  * IntegrationEvent Model - Roadmap Phase 11: Integration Event Ledger
@@ -20,6 +21,9 @@ const ALLOWED_EVENT_STATUSES = [
   "processing",
   "processed",
   "succeeded",
+  "success",
+  "duplicate",
+  "test",
   "rejected",
   "failed",
   "replayed",
@@ -37,10 +41,12 @@ function deepSanitizePayload(data, depth = 0) {
   }
 
   const sanitized = {}
+  const SAFE_BUSINESS_KEYS = new Set(["keyword", "keywords", "search_keyword", "searchkeyword"])
   const SENSITIVE_KEY_REGEX = /pass(word)?|token|secret|auth|bearer|key|credential|private|cert/i
 
   for (const [k, v] of Object.entries(data)) {
-    if (SENSITIVE_KEY_REGEX.test(k)) {
+    const lowerKey = k.toLowerCase()
+    if (!SAFE_BUSINESS_KEYS.has(lowerKey) && SENSITIVE_KEY_REGEX.test(k)) {
       if (typeof v === "string" && v.length > 6) {
         sanitized[k] = `[REDACTED_${k.toUpperCase()}]`
       } else {
@@ -78,6 +84,10 @@ const integrationEventSchema = new mongoose.Schema(
     },
     integrationType: {
       type: String,
+      enum: {
+        values: ALLOWED_INTEGRATION_TYPES,
+        message: "Invalid integration provider: `{VALUE}`",
+      },
       default: "website",
       trim: true,
       index: true,

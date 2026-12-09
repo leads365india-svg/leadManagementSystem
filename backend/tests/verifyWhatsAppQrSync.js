@@ -793,29 +793,37 @@ async function runTestSuite() {
     }
 
     // -------------------------------------------------------------
-    // 13. Fresh QR Start Purges Stale Auth & Uses Latest Version/Browser
+    // 13. Fresh QR Start Purges Unpaired Auth & Configures Keep-Alive / Version
     // -------------------------------------------------------------
-    await test("startSession: Purges stale auth on disconnected/relink & passes version/browser", async () => {
+    await test("startSession: Purges unpaired stale auth, passes keepAlive/timeouts/version, & prevents concurrent duplicate sockets", async () => {
       await WhatsAppQrAuth.create([
         { tenantId: TENANT_A, keyId: "creds", data: JSON.stringify({ registered: false, stale: true }) },
         { tenantId: TENANT_A, keyId: "pre-key-99", data: JSON.stringify({ staleKey: true }) },
       ])
 
-      const { mockBaileys, sockets, configs } = createMockBaileysHarness([2, 3000, 1056491763])
-      const initialDoc = await startSession(TENANT_A, { _baileys: mockBaileys })
+      const { mockBaileys, sockets, configs } = createMockBaileysHarness([2, 3000, 1058029178])
+      // Launch 2 concurrent startSession calls for the same tenant -> per-tenant mutex must produce only 1 socket
+      const [initialDoc] = await Promise.all([
+        startSession(TENANT_A, { _baileys: mockBaileys }),
+        startSession(TENANT_A, { _baileys: mockBaileys }),
+      ])
       assert.strictEqual(initialDoc.status, "connecting")
       assert.strictEqual(initialDoc.qrDataUrl, "")
       assert.strictEqual(initialDoc.lastError, null)
 
-      assert.strictEqual(configs.length, 1)
-      assert.deepStrictEqual(configs[0].version, [2, 3000, 1056491763])
+      assert.strictEqual(configs.length, 1, "Per-tenant lock must prevent duplicate parallel sockets")
+      assert.strictEqual(sockets.length, 1)
+      assert.deepStrictEqual(configs[0].version, [2, 3000, 1058029178])
       assert.deepStrictEqual(configs[0].browser, ["Ubuntu", "Chrome", "22.04.4"])
-      assert.strictEqual(configs[0].auth.creds.stale, undefined, "Stale auth creds must be purged before socket creation")
+      assert.strictEqual(configs[0].keepAliveIntervalMs, 25000)
+      assert.strictEqual(configs[0].connectTimeoutMs, 60000)
+      assert.strictEqual(configs[0].syncFullHistory, false)
+      assert.strictEqual(configs[0].auth.creds.stale, undefined, "Unpaired stale auth creds must be purged before socket creation")
 
       const authDocsCount = await WhatsAppQrAuth.countDocuments({ tenantId: TENANT_A }).setOptions({
         skipTenantFilter: true,
       })
-      assert.strictEqual(authDocsCount, 0, "Old WhatsAppQrAuth docs must be cleared before fresh handshake")
+      assert.strictEqual(authDocsCount, 0, "Unpaired WhatsAppQrAuth docs must be cleared before fresh handshake")
 
       sockets[0].ev.emit("connection.update", { qr: "2@fresh-qr-payload-token" })
       await waitForCondition(async () => (await getSessionStatus(TENANT_A)).status === "qr_ready")
@@ -825,93 +833,178 @@ async function runTestSuite() {
       assert(status.qrDataUrl.startsWith("data:image/png;base64,"), "Expected rendered QR data URL")
       assert.strictEqual(status.lastError, null)
 
+      // Calling non-forced startSession while qr_ready must reuse active socket without tearing down handshake
+      await startSession(TENANT_A, { _baileys: mockBaileys })
+      assert.strictEqual(sockets.length, 1, "Active qr_ready socket must be reused when forceNew=false")
+      assert.strictEqual(sockets[0].endCalled, false)
+
       await disconnectSession(TENANT_A)
     })
 
     // -------------------------------------------------------------
-    // 14. Terminal 405/401/500 Failures Stop Looping & Purge Auth
+    // 14. 401 LoggedOut Wipes Auth; 440 ConnectionReplaced Halts Cleanly Without Wiping Paired Auth
     // -------------------------------------------------------------
-    await test("connection.close (405/401/500): Enters failed state, clears auth, and stops retry loop", async () => {
-      for (const code of [405, 401, 500]) {
-        const { mockBaileys, sockets } = createMockBaileysHarness()
-        await startSession(TENANT_A, { forceNew: true, _baileys: mockBaileys })
+    await test("connection.close (401 vs 440): 401 wipes auth; 440 halts cleanly while preserving paired auth", async () => {
+      // A) 401 loggedOut MUST purge auth & enter failed
+      const h401 = createMockBaileysHarness()
+      await startSession(TENANT_A, { forceNew: true, _baileys: h401.mockBaileys })
+      await WhatsAppQrAuth.create({
+        tenantId: TENANT_A,
+        keyId: "creds",
+        data: JSON.stringify({ registered: true, me: { id: "919876543210:1@s.whatsapp.net" } }),
+      })
+      h401.sockets[0].user = { id: "919876543210:1@s.whatsapp.net", name: "Store 401" }
+      h401.sockets[0].ev.emit("connection.update", { connection: "open" })
+      await waitForCondition(async () => (await getSessionStatus(TENANT_A)).status === "connected")
 
-        // Persist dummy credentials to verify purge happens on terminal close
-        await WhatsAppQrAuth.create({
-          tenantId: TENANT_A,
-          keyId: "creds",
-          data: JSON.stringify({ noiseKey: "dummy" }),
-        })
+      h401.sockets[0].ev.emit("connection.update", {
+        connection: "close",
+        lastDisconnect: { error: { output: { statusCode: 401 }, message: "Intentional Logout" } },
+      })
+      await waitForCondition(async () => (await getSessionStatus(TENANT_A)).status === "failed")
 
-        sockets[0].ev.emit("connection.update", {
-          connection: "close",
-          lastDisconnect: {
-            error: {
-              output: { statusCode: code },
-              message: code === 405 ? "Connection Failure" : `Error ${code}`,
-            },
-          },
-        })
-        await waitForCondition(async () => (await getSessionStatus(TENANT_A)).status === "failed")
+      const status401 = await getSessionStatus(TENANT_A)
+      assert.strictEqual(status401.status, "failed")
+      assert(status401.lastError.includes("401"))
+      assert.strictEqual(activeSessions.has(TENANT_A), false)
+      assert.strictEqual(
+        await WhatsAppQrAuth.countDocuments({ tenantId: TENANT_A }).setOptions({ skipTenantFilter: true }),
+        0,
+        "401 loggedOut MUST purge WhatsAppQrAuth docs"
+      )
 
-        const status = await getSessionStatus(TENANT_A)
-        assert.strictEqual(status.status, "failed", `Expected status 'failed' for HTTP/WA close ${code}`)
-        assert.strictEqual(status.qrDataUrl, "", `QR must be cleared on terminal ${code}`)
-        assert(status.lastError && status.lastError.includes(String(code)), `Expected clear error message for ${code}`)
-        assert.strictEqual(activeSessions.has(TENANT_A), false, `activeSessions must be cleaned up on ${code}`)
-        assert.strictEqual(sockets[0].endCalled, true, `Socket end() must be called on terminal ${code}`)
+      // B) 440 connectionReplaced halts reconnect cleanly & preserves paired auth credentials
+      const h440 = createMockBaileysHarness()
+      await startSession(TENANT_A, { forceNew: true, _baileys: h440.mockBaileys })
+      await WhatsAppQrAuth.create({
+        tenantId: TENANT_A,
+        keyId: "creds",
+        data: JSON.stringify({ registered: true, me: { id: "919876543210:2@s.whatsapp.net" } }),
+      })
+      h440.sockets[0].user = { id: "919876543210:2@s.whatsapp.net", name: "Store 440" }
+      h440.sockets[0].ev.emit("connection.update", { connection: "open" })
+      await waitForCondition(async () => (await getSessionStatus(TENANT_A)).status === "connected")
 
-        const remainingAuth = await WhatsAppQrAuth.countDocuments({ tenantId: TENANT_A }).setOptions({
-          skipTenantFilter: true,
-        })
-        assert.strictEqual(remainingAuth, 0, `All WhatsAppQrAuth docs must be purged on ${code}`)
-        assert.strictEqual(sockets.length, 1, `Must NOT schedule extra reconnect sockets on terminal ${code}`)
-      }
+      h440.sockets[0].ev.emit("connection.update", {
+        connection: "close",
+        lastDisconnect: { error: { output: { statusCode: 440 }, message: "Stream Errored (conflict)" } },
+      })
+      await waitForCondition(async () => (await getSessionStatus(TENANT_A)).status === "failed")
+
+      const status440 = await getSessionStatus(TENANT_A)
+      assert.strictEqual(status440.status, "failed")
+      assert(status440.lastError.includes("440") && status440.lastError.toLowerCase().includes("replaced"))
+      assert.strictEqual(h440.sockets.length, 1, "440 connectionReplaced must halt without spawning extra reconnect loops")
+      assert.strictEqual(
+        await WhatsAppQrAuth.countDocuments({ tenantId: TENANT_A }).setOptions({ skipTenantFilter: true }),
+        1,
+        "440 connectionReplaced MUST preserve paired WhatsAppQrAuth credentials"
+      )
+
+      await disconnectSession(TENANT_A)
     })
 
     // -------------------------------------------------------------
-    // 15. 515 Restart Required Preserves Pairing Creds & Connects
+    // 15. Recoverable Disconnects (515, 408, 428, 500, 503) & Backoff Schedule & Startup Restore
     // -------------------------------------------------------------
-    await test("connection.close (515 restartRequired): Preserves pairing creds and connects on new socket", async () => {
-      const { mockBaileys, sockets } = createMockBaileysHarness()
-      await startSession(TENANT_A, { forceNew: true, _baileys: mockBaileys })
+    await test("Recoverable disconnects (515/408/428/500/503) preserve auth, use 2s->5s->15s->30s backoff, & restore on startup", async () => {
+      assert.deepStrictEqual(whatsappQrService.RECONNECT_BACKOFF_DELAYS_MS, [2000, 5000, 15000, 30000])
+      assert.strictEqual(whatsappQrService.getReconnectDelayMs(0), 2000)
+      assert.strictEqual(whatsappQrService.getReconnectDelayMs(1), 5000)
+      assert.strictEqual(whatsappQrService.getReconnectDelayMs(2), 15000)
+      assert.strictEqual(whatsappQrService.getReconnectDelayMs(3), 30000)
+      assert.strictEqual(whatsappQrService.getReconnectDelayMs(6), 30000)
 
-      // Simulate WhatsApp writing pairing creds right before closing with 515
+      const fastDelays = [25, 35, 45, 55]
+      const { mockBaileys, sockets } = createMockBaileysHarness()
+      await startSession(TENANT_A, { forceNew: true, _baileys: mockBaileys, _reconnectDelaysMs: fastDelays })
+
+      // Simulate WhatsApp writing pairing creds before 515 restartRequired
       sockets[0].ev.emit("creds.update")
       await new Promise((r) => setTimeout(r, 40))
 
       sockets[0].ev.emit("connection.update", {
         connection: "close",
-        lastDisconnect: {
-          error: {
-            output: { statusCode: 515 },
-            message: "Stream Errored (restart required)",
-          },
-        },
+        lastDisconnect: { error: { output: { statusCode: 515 }, message: "Stream Errored (restart required)" } },
       })
       await waitForCondition(() => sockets.length >= 2)
-
       assert.strictEqual(sockets[0].endCalled, true, "Old socket must be closed before 515 restart")
-      assert.strictEqual(sockets.length, 2, "Expected clean restart socket creation after 515")
-
-      const midStatus = await getSessionStatus(TENANT_A)
-      assert.strictEqual(midStatus.status, "connecting")
-      assert.strictEqual(midStatus.lastError, null, "515 restart must not show transient error to user")
 
       sockets[1].user = { id: "919876543210:12@s.whatsapp.net", name: "Re-linked Store" }
+      sockets[1].ev.emit("creds.update")
       sockets[1].ev.emit("connection.update", { connection: "open" })
       await waitForCondition(async () => (await getSessionStatus(TENANT_A)).status === "connected")
 
-      const openStatus = await getSessionStatus(TENANT_A)
-      assert.strictEqual(openStatus.status, "connected")
-      assert.strictEqual(openStatus.phoneNumber, "+919876543210")
-      assert.strictEqual(openStatus.pushName, "Re-linked Store")
+      // Mark stored creds registered so non-open restarts still recognize paired state
+      await WhatsAppQrAuth.findOneAndUpdate(
+        { tenantId: TENANT_A, keyId: "creds" },
+        {
+          tenantId: TENANT_A,
+          keyId: "creds",
+          data: JSON.stringify({ registered: true, me: { id: "919876543210:12@s.whatsapp.net" } }),
+        },
+        { upsert: true }
+      ).setOptions({ skipTenantFilter: true })
+
+      // Emit recoverable disconnects (408, 428, 500) -> MUST stay paired/reconnecting and never wipe auth
+      for (const transientCode of [408, 428, 500]) {
+        const prevCount = sockets.length
+        const currentSock = sockets[prevCount - 1]
+        currentSock.ev.emit("connection.update", {
+          connection: "close",
+          lastDisconnect: {
+            error: { output: { statusCode: transientCode }, message: `Recoverable error ${transientCode}` },
+          },
+        })
+        await waitForCondition(() => sockets.length > prevCount)
+        const midStatus = await getSessionStatus(TENANT_A)
+        assert(
+          midStatus.status === "reconnecting" || midStatus.status === "connected",
+          `Transient ${transientCode} should transition to reconnecting (observed: ${midStatus.status})`
+        )
+        assert.strictEqual(midStatus.phoneNumber, "+919876543210", `Phone must remain intact across transient ${transientCode}`)
+
+        const nextSock = sockets[sockets.length - 1]
+        nextSock.user = { id: "919876543210:12@s.whatsapp.net", name: "Re-linked Store" }
+        nextSock.ev.emit("connection.update", { connection: "open" })
+        await waitForCondition(async () => (await getSessionStatus(TENANT_A)).status === "connected")
+      }
+
+      const authAfterRecoveries = await WhatsAppQrAuth.countDocuments({ tenantId: TENANT_A }).setOptions({
+        skipTenantFilter: true,
+      })
+      assert(authAfterRecoveries >= 1, "Recoverable errors (515/408/428/500) must NEVER wipe stored WhatsAppQrAuth creds")
+
+      // Simulate server restart while Tenant A status is 'reconnecting'
+      const latestSock = sockets[sockets.length - 1]
+      latestSock.ev.emit("connection.update", {
+        connection: "close",
+        lastDisconnect: { error: { output: { statusCode: 503 }, message: "Service Unavailable" } },
+      })
+      await waitForCondition(async () => (await getSessionStatus(TENANT_A)).status === "reconnecting")
+      // Clear in-memory registry as on server reboot
+      const pendingEntry = activeSessions.get(TENANT_A)
+      if (pendingEntry?.reconnectTimer) clearTimeout(pendingEntry.reconnectTimer)
+      activeSessions.delete(TENANT_A)
+
+      const prevBeforeBoot = sockets.length
+      const restored = await whatsappQrService.restoreConnectedSessions({
+        _baileys: mockBaileys,
+        _reconnectDelaysMs: fastDelays,
+      })
+      assert(restored.includes(TENANT_A), "restoreConnectedSessions() must restore paired 'reconnecting' tenants on startup")
+      assert.strictEqual(sockets.length, prevBeforeBoot + 1, "Startup restore must launch socket for reconnecting tenant")
+
+      sockets[sockets.length - 1].user = { id: "919876543210:12@s.whatsapp.net", name: "Restored Store" }
+      sockets[sockets.length - 1].ev.emit("connection.update", { connection: "open" })
+      await waitForCondition(async () => (await getSessionStatus(TENANT_A)).status === "connected")
 
       // 16. forceNew: true while connected tears down old socket & purges auth before new session
+      const beforeForce = sockets.length
       await startSession(TENANT_A, { forceNew: true, _baileys: mockBaileys })
-      assert.strictEqual(sockets[1].logoutCalled, true, "forceNew on connected session must logout previous socket")
-      assert.strictEqual(sockets[1].endCalled, true, "forceNew must close previous socket")
-      assert.strictEqual(sockets.length, 3, "forceNew must open a brand-new socket")
+      assert.strictEqual(sockets[beforeForce - 1].logoutCalled, true, "forceNew on connected session must logout previous socket")
+      assert.strictEqual(sockets[beforeForce - 1].endCalled, true, "forceNew must close previous socket")
+      assert.strictEqual(sockets.length, beforeForce + 1, "forceNew must open a brand-new socket")
 
       const authAfterForceNew = await WhatsAppQrAuth.countDocuments({ tenantId: TENANT_A }).setOptions({
         skipTenantFilter: true,

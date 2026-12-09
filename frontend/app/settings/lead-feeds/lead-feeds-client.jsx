@@ -5,6 +5,7 @@ import Link from "next/link"
 import { toast } from "react-hot-toast"
 import { apiClient, API_BASE_URL } from "@/lib/api"
 import { ScrollableTabs } from "@/components/ui/scrollable-tabs"
+import DirectoryIntegrationPanel from "@/components/integrations/directory-integration-panel"
 import {
   Globe,
   Key,
@@ -63,6 +64,82 @@ const DEFAULT_BLOCKED_DOMAINS = [
   "throwawaymail.com",
   "yopmail.com",
 ]
+
+const DIRECTORY_PROVIDERS = [
+  {
+    id: "justdial",
+    label: "Justdial",
+    code: "JD",
+    subtitle: "Business Directory Webhook",
+    description: "Real-time buyer inquiries, service categories, keywords, and branch areas from Justdial.",
+    badgeClass: "bg-orange-500 text-white",
+    tabActiveClass: "border-orange-600 text-orange-600 bg-orange-50/40 rounded-t-lg",
+    btnClass: "bg-orange-50 hover:bg-orange-100 text-orange-800",
+  },
+  {
+    id: "99acres",
+    label: "99acres",
+    code: "99",
+    subtitle: "Real Estate Portal Webhook",
+    description: "Property buyer inquiries with project name, locality, budget, BHK, and property type.",
+    badgeClass: "bg-sky-600 text-white",
+    tabActiveClass: "border-sky-600 text-sky-600 bg-sky-50/40 rounded-t-lg",
+    btnClass: "bg-sky-50 hover:bg-sky-100 text-sky-800",
+  },
+  {
+    id: "housing",
+    label: "Housing.com",
+    code: "HS",
+    subtitle: "Property Portal Webhook",
+    description: "Buyer & tenant inquiries, listing IDs, BHK configuration, micro-market locality, and budget from Housing.com.",
+    badgeClass: "bg-violet-600 text-white",
+    tabActiveClass: "border-violet-600 text-violet-600 bg-violet-50/40 rounded-t-lg",
+    btnClass: "bg-violet-50 hover:bg-violet-100 text-violet-800",
+  },
+  {
+    id: "yellowpages",
+    label: "Yellow Pages",
+    code: "YP",
+    subtitle: "Listing Inquiry Webhook",
+    description: "Directory listing inquiries, business category requests, and location leads from Yellow Pages.",
+    badgeClass: "bg-amber-500 text-white",
+    tabActiveClass: "border-amber-600 text-amber-700 bg-amber-50/40 rounded-t-lg",
+    btnClass: "bg-amber-50 hover:bg-amber-100 text-amber-800",
+  },
+]
+
+const getEventSourceBadgeClass = (evt) => {
+  const src = String(evt?.source || evt?.integrationType || "").toLowerCase()
+  if (src.includes("justdial")) return "bg-orange-50 text-orange-800 border-orange-200"
+  if (src.includes("99acres")) return "bg-sky-50 text-sky-800 border-sky-200"
+  if (src.includes("housing")) return "bg-violet-50 text-violet-800 border-violet-200"
+  if (src.includes("yellow")) return "bg-amber-50 text-amber-800 border-amber-200"
+  if (src.includes("indiamart")) return "bg-emerald-50 text-emerald-800 border-emerald-200"
+  if (src.includes("google")) return "bg-teal-50 text-teal-800 border-teal-200"
+  if (src.includes("facebook") || src.includes("meta") || src.includes("instagram")) {
+    return "bg-blue-50 text-blue-800 border-blue-200"
+  }
+  return "bg-slate-100 text-slate-800 border-slate-200"
+}
+
+const getEventStatusBadgeClass = (status) => {
+  if (status === "completed" || status === "processed" || status === "success" || status === "succeeded") {
+    return "bg-emerald-100 text-emerald-800"
+  }
+  if (status === "duplicate" || status === "rejected") {
+    return "bg-amber-100 text-amber-800"
+  }
+  if (status === "failed") {
+    return "bg-rose-100 text-rose-800"
+  }
+  if (status === "test") {
+    return "bg-sky-100 text-sky-800"
+  }
+  if (status === "replayed") {
+    return "bg-purple-100 text-purple-800"
+  }
+  return "bg-blue-100 text-blue-800"
+}
 
 export default function LeadFeedsClient() {
   // Active Integration Navigation Tab (Phase 26: Integration Studio Overview is default)
@@ -273,6 +350,20 @@ export default function LeadFeedsClient() {
     duplicateHandling: "update",
     status: "active",
   })
+
+  // ==========================================
+  // Directory Lead Feeds State (Justdial, 99acres, Housing.com, Yellow Pages)
+  // ==========================================
+  const [directoryData, setDirectoryData] = useState({
+    justdial: null,
+    "99acres": null,
+    housing: null,
+    yellowpages: null,
+  })
+  const [loadingDirectory, setLoadingDirectory] = useState({})
+  const [testingDirectory, setTestingDirectory] = useState({})
+  const [workspacesList, setWorkspacesList] = useState([])
+  const [teamsList, setTeamsList] = useState([])
 
   // ==========================================
   // Integration Events Ledger State (Phase 11 / Phase 26)
@@ -769,6 +860,47 @@ export default function LeadFeedsClient() {
     }
   }, [])
 
+  // Load Directory Provider Status (Justdial, 99acres, Housing.com, Yellow Pages)
+  const loadDirectoryStatus = useCallback(async (provider) => {
+    try {
+      setLoadingDirectory((prev) => ({ ...prev, [provider]: true }))
+      const res = await apiClient.getDirectoryIntegrationStatus(provider)
+      if (res && res.success) {
+        setDirectoryData((prev) => ({ ...prev, [provider]: res }))
+        if (Array.isArray(res.staff) && res.staff.length > 0) {
+          setStaffList((prev) => (prev.length > 0 ? prev : res.staff))
+        }
+        if (Array.isArray(res.workspaces)) {
+          setWorkspacesList(res.workspaces)
+        }
+        if (Array.isArray(res.teams)) {
+          setTeamsList(res.teams)
+        }
+      }
+    } catch (err) {
+      console.error(`Failed to load ${provider} status:`, err)
+    } finally {
+      setLoadingDirectory((prev) => ({ ...prev, [provider]: false }))
+    }
+  }, [])
+
+  const handleQuickTestDirectory = async (provider) => {
+    try {
+      setTestingDirectory((prev) => ({ ...prev, [provider]: true }))
+      const res = await apiClient.sendDirectoryIntegrationTest(provider, { createRealLead: false })
+      if (res && res.success) {
+        toast.success(res.message || "Sample test lead verified and logged in Event Ledger")
+        await Promise.allSettled([loadDirectoryStatus(provider), loadEvents()])
+      } else {
+        toast.error(res?.error || "Test verification failed")
+      }
+    } catch (err) {
+      toast.error(err.message || "Test verification failed")
+    } finally {
+      setTestingDirectory((prev) => ({ ...prev, [provider]: false }))
+    }
+  }
+
   // Phase 11 & Phase 26: Handle Replay Integration Event
   const handleReplayEvent = async (id) => {
     try {
@@ -798,7 +930,7 @@ export default function LeadFeedsClient() {
         setWhatsAppQrData(res.data)
         if (res.data.status === "connected") {
           if (whatsAppQrPollTimerRef.current) {
-            clearInterval(whatsAppQrPollTimerRef.current)
+            clearTimeout(whatsAppQrPollTimerRef.current)
             whatsAppQrPollTimerRef.current = null
           }
         }
@@ -812,7 +944,7 @@ export default function LeadFeedsClient() {
 
   const stopWhatsAppQrPolling = useCallback(() => {
     if (whatsAppQrPollTimerRef.current) {
-      clearInterval(whatsAppQrPollTimerRef.current)
+      clearTimeout(whatsAppQrPollTimerRef.current)
       whatsAppQrPollTimerRef.current = null
     }
   }, [])
@@ -825,53 +957,74 @@ export default function LeadFeedsClient() {
 
   const startWhatsAppQrPolling = useCallback(() => {
     stopWhatsAppQrPolling()
-    let connectingPollCount = 0
+    let connectingWaitCount = 0
     let consecutiveErrors = 0
-    const MAX_CONNECTING_POLLS = 20 // ~50s max waiting for initial QR before showing retryable timeout
+    const MAX_CONNECTING_WAITS = 24 // ~60s max waiting for initial unpaired QR
 
-    whatsAppQrPollTimerRef.current = setInterval(async () => {
+    const scheduleNextCheck = () => {
       if (!isWhatsAppQrModalOpenRef.current) {
         stopWhatsAppQrPolling()
         return
       }
-      try {
-        const res = await apiClient.getWhatsAppQrStatus()
+      whatsAppQrPollTimerRef.current = setTimeout(async () => {
         if (!isWhatsAppQrModalOpenRef.current) {
           stopWhatsAppQrPolling()
           return
         }
-        if (res && res.success && res.data) {
-          consecutiveErrors = 0
-          setWhatsAppQrData(res.data)
-
-          if (res.data.status === "connected") {
-            stopWhatsAppQrPolling()
-            toast.success(`WhatsApp connected successfully (${res.data.phoneNumber || "Paired"})!`)
-            return
-          }
-
-          if (res.data.status === "failed" || (res.data.status === "disconnected" && res.data.lastError)) {
+        try {
+          const res = await apiClient.getWhatsAppQrStatus()
+          if (!isWhatsAppQrModalOpenRef.current) {
             stopWhatsAppQrPolling()
             return
           }
+          if (res && res.success && res.data) {
+            consecutiveErrors = 0
+            setWhatsAppQrData(res.data)
 
-          if (res.data.status === "connecting" && !res.data.qrDataUrl) {
-            connectingPollCount += 1
-            if (connectingPollCount >= MAX_CONNECTING_POLLS) {
+            if (res.data.status === "connected") {
+              stopWhatsAppQrPolling()
+              toast.success(`WhatsApp connected successfully (${res.data.phoneNumber || "Paired"})!`)
+              return
+            }
+
+            if (res.data.status === "failed" || (res.data.status === "disconnected" && res.data.lastError)) {
+              stopWhatsAppQrPolling()
+              return
+            }
+
+            const isAwaitingUnpairedQr =
+              res.data.status === "connecting" && !res.data.qrDataUrl && !res.data.phoneNumber
+            if (isAwaitingUnpairedQr) {
+              connectingWaitCount += 1
+              if (connectingWaitCount >= MAX_CONNECTING_WAITS) {
+                stopWhatsAppQrPolling()
+                setWhatsAppQrData((prev) => ({
+                  ...prev,
+                  status: "failed",
+                  qrDataUrl: "",
+                  lastError:
+                    prev.lastError ||
+                    "Timed out waiting for WhatsApp QR code. Click Regenerate QR to clear session state and try again.",
+                }))
+                return
+              }
+            } else {
+              connectingWaitCount = 0
+            }
+          } else if (res && res.success === false) {
+            consecutiveErrors += 1
+            if (consecutiveErrors >= 3) {
               stopWhatsAppQrPolling()
               setWhatsAppQrData((prev) => ({
                 ...prev,
                 status: "failed",
                 qrDataUrl: "",
-                lastError:
-                  prev.lastError ||
-                  "Timed out waiting for WhatsApp QR code. Click Regenerate QR to clear session state and try again.",
+                lastError: res.error || "Unable to fetch WhatsApp QR status. Click Regenerate QR to try again.",
               }))
+              return
             }
-          } else {
-            connectingPollCount = 0
           }
-        } else if (res && res.success === false) {
+        } catch (err) {
           consecutiveErrors += 1
           if (consecutiveErrors >= 3) {
             stopWhatsAppQrPolling()
@@ -879,23 +1032,18 @@ export default function LeadFeedsClient() {
               ...prev,
               status: "failed",
               qrDataUrl: "",
-              lastError: res.error || "Unable to fetch WhatsApp QR status. Click Regenerate QR to try again.",
+              lastError: err?.message || "Lost connection while checking WhatsApp QR status. Click Regenerate QR to retry.",
             }))
+            return
           }
         }
-      } catch (err) {
-        consecutiveErrors += 1
-        if (consecutiveErrors >= 3) {
-          stopWhatsAppQrPolling()
-          setWhatsAppQrData((prev) => ({
-            ...prev,
-            status: "failed",
-            qrDataUrl: "",
-            lastError: err?.message || "Lost connection while polling WhatsApp QR status. Click Regenerate QR to retry.",
-          }))
+        if (isWhatsAppQrModalOpenRef.current) {
+          scheduleNextCheck()
         }
-      }
-    }, 2500)
+      }, 2500)
+    }
+
+    scheduleNextCheck()
   }, [stopWhatsAppQrPolling])
 
   useEffect(() => {
@@ -906,7 +1054,8 @@ export default function LeadFeedsClient() {
     return () => {
       isWhatsAppQrModalOpenRef.current = false
       if (whatsAppQrPollTimerRef.current) {
-        clearInterval(whatsAppQrPollTimerRef.current)
+        clearTimeout(whatsAppQrPollTimerRef.current)
+        whatsAppQrPollTimerRef.current = null
       }
     }
   }, [])
@@ -1005,6 +1154,10 @@ export default function LeadFeedsClient() {
         loadMetaStatus(),
         loadGoogleStatus(),
         loadGenericStatus(),
+        loadDirectoryStatus("justdial"),
+        loadDirectoryStatus("99acres"),
+        loadDirectoryStatus("housing"),
+        loadDirectoryStatus("yellowpages"),
         loadWhatsAppQrStatus(),
         loadEvents(),
       ])
@@ -1019,7 +1172,7 @@ export default function LeadFeedsClient() {
     } finally {
       setRefreshingAll(false)
     }
-  }, [loadSettings, fetchWebsiteIntegrations, loadIndiaMartStatus, loadMetaStatus, loadGoogleStatus, loadGenericStatus, loadWhatsAppQrStatus, loadEvents])
+  }, [loadSettings, fetchWebsiteIntegrations, loadIndiaMartStatus, loadMetaStatus, loadGoogleStatus, loadGenericStatus, loadDirectoryStatus, loadWhatsAppQrStatus, loadEvents])
 
   useEffect(() => {
     if (activeTab === "overview") {
@@ -1035,10 +1188,12 @@ export default function LeadFeedsClient() {
       loadGoogleStatus()
     } else if (activeTab === "generic") {
       loadGenericStatus()
+    } else if (["justdial", "99acres", "housing", "yellowpages"].includes(activeTab)) {
+      loadDirectoryStatus(activeTab)
     } else if (activeTab === "events") {
       loadEvents()
     }
-  }, [activeTab, loadAllStatuses, loadSettings, fetchWebsiteIntegrations, loadIndiaMartStatus, loadMetaStatus, loadGoogleStatus, loadGenericStatus, loadEvents])
+  }, [activeTab, loadAllStatuses, loadSettings, fetchWebsiteIntegrations, loadIndiaMartStatus, loadMetaStatus, loadGoogleStatus, loadGenericStatus, loadDirectoryStatus, loadEvents])
 
   // Save Website changes
   const handleSaveWebsite = async () => {
@@ -1524,7 +1679,7 @@ export default function LeadFeedsClient() {
             <div>
               <h1 className="text-2xl font-bold tracking-tight text-slate-900">Lead Feeds & Integration Center</h1>
               <p className="text-sm text-slate-500 mt-0.5">
-                Connect and synchronize B2B lead sources, website webhooks, IndiaMART Lead Manager, and Meta Ads.
+                Connect and synchronize B2B lead sources, website webhooks, IndiaMART, Meta Ads, Google Lead Forms, Justdial, 99acres, Housing.com &amp; Yellow Pages.
               </p>
             </div>
           </div>
@@ -1682,6 +1837,28 @@ export default function LeadFeedsClient() {
           </div>
         )}
 
+        {["justdial", "99acres", "housing", "yellowpages"].includes(activeTab) && (
+          <div className="flex items-center gap-3 flex-wrap">
+            <button
+              type="button"
+              onClick={() => loadDirectoryStatus(activeTab)}
+              disabled={Boolean(loadingDirectory[activeTab])}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium shadow-sm transition-all cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 text-slate-500 ${loadingDirectory[activeTab] ? "animate-spin" : ""}`} />
+              <span>Refresh Status</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("events")}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white text-sm font-medium shadow-sm transition-all cursor-pointer"
+            >
+              <FileText className="w-4 h-4" />
+              <span>View Event Ledger</span>
+            </button>
+          </div>
+        )}
+
         {activeTab === "events" && (
           <div className="flex items-center gap-3">
             <button
@@ -1700,7 +1877,7 @@ export default function LeadFeedsClient() {
       {/* Modern Platform Tab Navigation Selector */}
       <ScrollableTabs
         className="border-b border-slate-200"
-        scrollClassName="gap-1 pb-px"
+        scrollClassName="gap-1.5 pb-px"
         ariaLabel="Lead feed integration channels"
       >
         <button
@@ -1809,6 +1986,35 @@ export default function LeadFeedsClient() {
           </span>
         </button>
 
+        {DIRECTORY_PROVIDERS.map((prov) => {
+          const provState = directoryData[prov.id]
+          const isProvConnected = Boolean(provState?.configured && provState?.enabled)
+          return (
+            <button
+              key={prov.id}
+              type="button"
+              onClick={() => setActiveTab(prov.id)}
+              className={`flex items-center space-x-1.5 py-2.5 px-3 text-xs sm:text-[13px] font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                activeTab === prov.id
+                  ? prov.tabActiveClass
+                  : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
+              }`}
+            >
+              <span className={`inline-flex items-center justify-center w-4 h-4 rounded text-[9px] font-bold shrink-0 ${prov.badgeClass}`}>
+                {prov.code}
+              </span>
+              <span>{prov.label}</span>
+              <span
+                className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                  isProvConnected ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-600"
+                }`}
+              >
+                {isProvConnected ? "Connected" : "Disconnected"}
+              </span>
+            </button>
+          )
+        })}
+
         <button
           type="button"
           onClick={() => setActiveTab("events")}
@@ -1892,8 +2098,9 @@ export default function LeadFeedsClient() {
                     metaData.configured,
                     googleData.configured,
                     genericData.status === "active",
+                    ...DIRECTORY_PROVIDERS.map((p) => Boolean(directoryData[p.id]?.configured && directoryData[p.id]?.enabled)),
                   ].filter(Boolean).length}{" "}
-                  / 5
+                  / 9
                 </span>
                 <span className="text-xs font-medium text-emerald-600">Active</span>
               </div>
@@ -1912,7 +2119,8 @@ export default function LeadFeedsClient() {
                   {(stats.totalReceived || 0) +
                     (googleData.stats?.totalReceived || 0) +
                     (genericData.stats?.totalReceived || 0) +
-                    (indiamartData.integration?.stats?.totalReceived || 0)}
+                    (indiamartData.integration?.stats?.totalReceived || 0) +
+                    DIRECTORY_PROVIDERS.reduce((sum, p) => sum + (directoryData[p.id]?.stats?.totalReceived || 0), 0)}
                 </span>
                 <span className="text-xs font-medium text-slate-500">Recorded</span>
               </div>
@@ -1928,10 +2136,11 @@ export default function LeadFeedsClient() {
               </div>
               <div className="mt-3 flex items-baseline gap-2">
                 <span className="text-2xl font-extrabold text-slate-900">
-                  {(stats.validLeads || 0) +
-                    (googleData.stats?.validLeads || 0) +
-                    (genericData.stats?.validLeads || 0) +
-                    (indiamartData.integration?.stats?.leadsCreated || 0)}
+                  {(stats.validLeads || stats.totalSuccess || 0) +
+                    (googleData.stats?.validLeads || googleData.stats?.totalSuccess || 0) +
+                    (genericData.stats?.validLeads || genericData.stats?.totalSuccess || 0) +
+                    (indiamartData.integration?.stats?.leadsCreated || indiamartData.integration?.stats?.totalSuccess || 0) +
+                    DIRECTORY_PROVIDERS.reduce((sum, p) => sum + (directoryData[p.id]?.stats?.totalSuccess || 0), 0)}
                 </span>
                 <span className="text-xs font-medium text-teal-600">In CRM</span>
               </div>
@@ -1949,9 +2158,16 @@ export default function LeadFeedsClient() {
                 <span className="text-2xl font-extrabold text-slate-900">
                   {(stats.spamBlocked || 0) +
                     (stats.duplicateRejected || 0) +
-                    (googleData.stats?.errors || 0) +
-                    (genericData.stats?.errors || 0) +
-                    (indiamartData.integration?.stats?.errors || 0)}
+                    (googleData.stats?.errors || googleData.stats?.totalErrors || 0) +
+                    (genericData.stats?.errors || genericData.stats?.totalErrors || 0) +
+                    (indiamartData.integration?.stats?.errors || indiamartData.integration?.stats?.totalErrors || 0) +
+                    DIRECTORY_PROVIDERS.reduce(
+                      (sum, p) =>
+                        sum +
+                        (directoryData[p.id]?.stats?.totalErrors || 0) +
+                        (directoryData[p.id]?.stats?.totalDuplicates || 0),
+                      0
+                    )}
                 </span>
                 <span className="text-xs font-medium text-rose-600">Shielded</span>
               </div>
@@ -2336,8 +2552,12 @@ export default function LeadFeedsClient() {
                           ? "bg-emerald-100 text-emerald-800"
                           : whatsAppQrData.status === "qr_ready"
                           ? "bg-amber-100 text-amber-800"
+                          : whatsAppQrData.status === "reconnecting"
+                          ? "bg-amber-100 text-amber-800"
                           : whatsAppQrData.status === "connecting"
                           ? "bg-sky-100 text-sky-800"
+                          : whatsAppQrData.status === "failed"
+                          ? "bg-rose-100 text-rose-700"
                           : "bg-slate-100 text-slate-600"
                       }`}
                     >
@@ -2351,8 +2571,15 @@ export default function LeadFeedsClient() {
                           <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping" />
                           <span>Scan QR</span>
                         </>
+                      ) : whatsAppQrData.status === "reconnecting" ? (
+                        <>
+                          <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                          <span>Reconnecting...</span>
+                        </>
                       ) : whatsAppQrData.status === "connecting" ? (
                         <span>Connecting...</span>
+                      ) : whatsAppQrData.status === "failed" ? (
+                        <span>Attention Needed</span>
                       ) : (
                         <span>Disconnected</span>
                       )}
@@ -2388,7 +2615,7 @@ export default function LeadFeedsClient() {
                 </div>
 
                 <div className="flex items-center gap-2 pt-4 mt-4 border-t border-slate-100">
-                  {whatsAppQrData.status === "connected" ? (
+                  {whatsAppQrData.status === "connected" || whatsAppQrData.status === "reconnecting" ? (
                     <>
                       <button
                         type="button"
@@ -2409,10 +2636,13 @@ export default function LeadFeedsClient() {
                           loadWhatsAppQrStatus()
                           isWhatsAppQrModalOpenRef.current = true
                           setShowWhatsAppQrModal(true)
+                          if (whatsAppQrData.status === "reconnecting") {
+                            startWhatsAppQrPolling()
+                          }
                         }}
                         className="px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-all cursor-pointer"
                       >
-                        Status
+                        {whatsAppQrData.status === "reconnecting" ? "Check Status" : "Status"}
                       </button>
                     </>
                   ) : (
@@ -2427,11 +2657,99 @@ export default function LeadFeedsClient() {
                       ) : (
                         <QrCode className="w-3.5 h-3.5" />
                       )}
-                      <span>Connect WhatsApp (QR)</span>
+                      <span>
+                        {whatsAppQrData.phoneNumber
+                          ? "Reconnect WhatsApp"
+                          : whatsAppQrData.status === "qr_ready"
+                          ? "View QR Code"
+                          : "Connect WhatsApp (QR)"}
+                      </span>
                     </button>
                   )}
                 </div>
               </div>
+
+              {/* Channels 7-10: Directory Lead Feeds (Justdial, 99acres, Housing.com, Yellow Pages) */}
+              {DIRECTORY_PROVIDERS.map((prov) => {
+                const state = directoryData[prov.id]
+                const isConnected = Boolean(state?.configured && state?.enabled)
+                const isDisabled = Boolean(state?.configured && !state?.enabled)
+                return (
+                  <div
+                    key={prov.id}
+                    className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex flex-col justify-between hover:border-slate-300 transition-all"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between">
+                        <div className="flex items-center gap-3">
+                          <div className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold text-sm shadow-sm ${prov.badgeClass}`}>
+                            {prov.code}
+                          </div>
+                          <div>
+                            <h4 className="text-sm font-bold text-slate-900">{prov.label}</h4>
+                            <span className="text-[11px] text-slate-500">{prov.subtitle}</span>
+                          </div>
+                        </div>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                            isConnected
+                              ? "bg-emerald-100 text-emerald-800"
+                              : isDisabled
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          {isConnected ? "Connected" : isDisabled ? "Disabled" : "Disconnected"}
+                        </span>
+                      </div>
+
+                      <p className="text-xs text-slate-600 leading-relaxed">{prov.description}</p>
+
+                      <div className="space-y-1.5 pt-2 border-t border-slate-100 text-xs">
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">Secret Vault:</span>
+                          <span className="font-mono text-slate-700">
+                            {state?.config?.webhookSecretMasked || "Not configured"}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">Last Event:</span>
+                          <span className="text-slate-700">
+                            {state?.stats?.lastEventAt || state?.stats?.lastReceivedAt
+                              ? new Date(state.stats.lastEventAt || state.stats.lastReceivedAt).toLocaleTimeString()
+                              : "Awaiting leads"}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">Captured Leads:</span>
+                          <span className="font-semibold text-slate-800">
+                            {state?.stats?.totalSuccess || 0}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-4 mt-4 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => handleQuickTestDirectory(prov.id)}
+                        disabled={Boolean(testingDirectory[prov.id])}
+                        className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer ${prov.btnClass}`}
+                      >
+                        <Send className={`w-3.5 h-3.5 ${testingDirectory[prov.id] ? "animate-spin" : ""}`} />
+                        <span>Verify Webhook</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab(prov.id)}
+                        className="px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-all cursor-pointer"
+                      >
+                        Configure
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
             </div>
           </div>
 
@@ -2483,18 +2801,12 @@ export default function LeadFeedsClient() {
                           {(evt._id || evt.id)?.substring(0, 10)}...
                         </td>
                         <td className="py-2.5 px-4">
-                          <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${getEventSourceBadgeClass(evt)}`}>
                             {evt.source || evt.integrationType || "Webhook"}
                           </span>
                         </td>
                         <td className="py-2.5 px-4">
-                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            evt.status === "completed" || evt.status === "processed"
-                              ? "bg-emerald-100 text-emerald-800"
-                              : evt.status === "failed"
-                              ? "bg-rose-100 text-rose-800"
-                              : "bg-blue-100 text-blue-800"
-                          }`}>
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${getEventStatusBadgeClass(evt.status)}`}>
                             {evt.status}
                           </span>
                         </td>
@@ -4440,6 +4752,23 @@ export default function LeadFeedsClient() {
       )}
 
       {/* ========================================================
+          TABS: DIRECTORY LEAD FEEDS (JUSTDIAL, 99ACRES, HOUSING.COM, YELLOW PAGES)
+      ======================================================== */}
+      {["justdial", "99acres", "housing", "yellowpages"].includes(activeTab) && (
+        <DirectoryIntegrationPanel
+          provider={activeTab}
+          statusData={directoryData[activeTab]}
+          loading={Boolean(loadingDirectory[activeTab])}
+          staffList={staffList}
+          teamsList={teamsList}
+          workspacesList={workspacesList}
+          onRefresh={async () => {
+            await Promise.allSettled([loadDirectoryStatus(activeTab), loadEvents()])
+          }}
+        />
+      )}
+
+      {/* ========================================================
           TAB 5: INTEGRATION EVENT LEDGER & AUDIT (PHASE 11)
       ======================================================== */}
       {activeTab === "events" && (
@@ -4464,6 +4793,10 @@ export default function LeadFeedsClient() {
                 <option value="Facebook">Meta / Facebook</option>
                 <option value="Google Ads">Google Ads</option>
                 <option value="Generic">Zapier / Make / Generic</option>
+                <option value="Justdial">Justdial</option>
+                <option value="99acres">99acres</option>
+                <option value="Housing.com">Housing.com</option>
+                <option value="Yellow Pages">Yellow Pages</option>
               </select>
             </div>
           </div>
@@ -4501,18 +4834,12 @@ export default function LeadFeedsClient() {
                         {(evt._id || evt.id)?.substring(0, 10)}...
                       </td>
                       <td className="py-3 px-4">
-                        <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
+                        <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${getEventSourceBadgeClass(evt)}`}>
                           {evt.source || evt.integrationType || "Webhook"}
                         </span>
                       </td>
                       <td className="py-3 px-4">
-                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          evt.status === "completed" || evt.status === "processed"
-                            ? "bg-emerald-100 text-emerald-800"
-                            : evt.status === "failed"
-                            ? "bg-rose-100 text-rose-800"
-                            : "bg-blue-100 text-blue-800"
-                        }`}>
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${getEventStatusBadgeClass(evt.status)}`}>
                           {evt.status}
                         </span>
                       </td>
@@ -5273,17 +5600,13 @@ export default function LeadFeedsClient() {
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-slate-50 p-3 rounded-xl border border-slate-200/80 flex-shrink-0">
               <div>
                 <span className="text-slate-500 block">Source</span>
-                <span className="font-semibold text-slate-800">{selectedEvent.source || selectedEvent.integrationType || "Webhook"}</span>
+                <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border mt-0.5 ${getEventSourceBadgeClass(selectedEvent)}`}>
+                  {selectedEvent.source || selectedEvent.integrationType || "Webhook"}
+                </span>
               </div>
               <div>
                 <span className="text-slate-500 block">Status</span>
-                <span className={`font-bold uppercase tracking-wider text-[11px] ${
-                  selectedEvent.status === "processed" || selectedEvent.status === "completed"
-                    ? "text-emerald-700"
-                    : selectedEvent.status === "failed"
-                    ? "text-rose-700"
-                    : "text-blue-700"
-                }`}>
+                <span className={`inline-flex items-center px-2 py-0.5 rounded-full font-bold uppercase tracking-wider text-[10px] mt-0.5 ${getEventStatusBadgeClass(selectedEvent.status)}`}>
                   {selectedEvent.status}
                 </span>
               </div>
@@ -6413,13 +6736,27 @@ export default function LeadFeedsClient() {
                           className="w-60 h-60 object-contain rounded-lg"
                         />
                       </div>
+                    ) : whatsAppQrData.status === "reconnecting" ? (
+                      <div className="w-60 h-60 flex flex-col items-center justify-center space-y-3 p-4 text-center bg-amber-50/70 rounded-xl border border-dashed border-amber-300">
+                        <RefreshCw className="w-8 h-8 animate-spin text-amber-600" />
+                        <p className="text-xs font-bold text-amber-900">Reconnecting Paired Session</p>
+                        <p className="text-[11px] text-amber-700 leading-snug">
+                          Preserving your credentials for <strong>{whatsAppQrData.phoneNumber || "your phone"}</strong> and retrying automatically...
+                        </p>
+                      </div>
                     ) : !connectingWhatsAppQr &&
                       (whatsAppQrData.status === "failed" || Boolean(whatsAppQrData.lastError)) ? (
                       <div className="w-60 h-60 flex flex-col items-center justify-center space-y-2.5 p-4 text-center bg-rose-50/70 rounded-xl border border-dashed border-rose-300">
                         <AlertCircle className="w-8 h-8 text-rose-500" />
-                        <p className="text-xs font-bold text-rose-800">QR Generation Failed</p>
+                        <p className="text-xs font-bold text-rose-800">
+                          {whatsAppQrData.phoneNumber ? "Connection Paused" : "QR Generation Failed"}
+                        </p>
                         <p className="text-[11px] text-rose-600 leading-snug">
-                          Click <strong>Regenerate QR</strong> below to reset session credentials and generate a fresh QR code.
+                          {whatsAppQrData.phoneNumber ? (
+                            <>Click <strong>Reconnect</strong> or <strong>Regenerate QR</strong> below to resume syncing.</>
+                          ) : (
+                            <>Click <strong>Regenerate QR</strong> below to reset session credentials and generate a fresh QR code.</>
+                          )}
                         </p>
                       </div>
                     ) : (

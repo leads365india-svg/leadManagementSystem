@@ -97,6 +97,11 @@ const ALL_STATUSES = ["New", "Engaged", "Proposal Sent", "Closed-Won", "Closed-L
 
 const LEAD_SOURCES = [
   "Website",
+  "IndiaMART",
+  "Justdial",
+  "99acres",
+  "Housing.com",
+  "Yellow Pages",
   "WhatsApp",
   "WhatsApp Cloud API",
   "Referral",

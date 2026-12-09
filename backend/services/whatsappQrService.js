@@ -22,8 +22,28 @@ const { activity } = require("./activityService")
  * - Automatic Lead matching/creation and chronological message mirroring
  */
 
-// In-memory active sockets registry: Map<tenantId, { sock, qrDataUrl, reconnectTimer, isConnecting, intentionalDisconnect }>
+// In-memory active sockets registry: Map<tenantId, { sock, qrDataUrl, reconnectTimer, status, ... }>
 const activeSessions = new Map()
+const tenantConnectionLocks = new Map()
+const saveCredsQueues = new Map()
+
+function withTenantConnectionLock(tenantId, taskFn) {
+  const key = String(tenantId || "").trim()
+  const prev = tenantConnectionLocks.get(key) || Promise.resolve()
+  const current = prev.then(
+    () => taskFn(),
+    () => taskFn()
+  )
+  const tail = current
+    .catch(() => {})
+    .finally(() => {
+      if (tenantConnectionLocks.get(key) === tail) {
+        tenantConnectionLocks.delete(key)
+      }
+    })
+  tenantConnectionLocks.set(key, tail)
+  return current
+}
 
 // Silent logger for Baileys to keep console clean
 const silentLogger = {
@@ -66,59 +86,87 @@ async function useMongoAuthState(tenantId) {
       keys: {
         get: async (type, ids) => {
           const data = {}
-          await Promise.all(
-            ids.map(async (id) => {
-              const keyId = `${type}:${id}`
-              const doc = await WhatsAppQrAuth.findOne({ tenantId, keyId })
-                .setOptions({ skipTenantFilter: true })
-                .lean()
+          if (!Array.isArray(ids) || ids.length === 0) return data
 
-              if (doc && doc.data) {
-                try {
-                  let value = JSON.parse(doc.data, BufferJSON.reviver)
-                  if (type === "app-state-sync-key" && value && proto) {
-                    value = proto.Message.AppStateSyncKeyData.fromObject(value)
-                  }
-                  data[id] = value
-                } catch (parseErr) {
-                  console.warn(`[WhatsAppQR] Key parse error for ${keyId}:`, parseErr.message)
-                }
+          const keyIds = ids.map((id) => `${type}:${id}`)
+          const docs = await WhatsAppQrAuth.find({
+            tenantId,
+            keyId: { $in: keyIds },
+          })
+            .setOptions({ skipTenantFilter: true })
+            .lean()
+
+          const prefix = `${type}:`
+          for (const doc of docs) {
+            if (!doc?.data || !doc?.keyId) continue
+            const rawId = doc.keyId.startsWith(prefix) ? doc.keyId.slice(prefix.length) : doc.keyId
+            try {
+              let value = JSON.parse(doc.data, BufferJSON.reviver)
+              if (type === "app-state-sync-key" && value && proto) {
+                value = proto.Message.AppStateSyncKeyData.fromObject(value)
               }
-            })
-          )
+              data[rawId] = value
+            } catch (parseErr) {
+              console.warn(`[WhatsAppQR] Key parse error for ${doc.keyId}:`, parseErr.message)
+            }
+          }
           return data
         },
         set: async (data) => {
-          const tasks = []
+          const bulkOps = []
           for (const category in data) {
             for (const id in data[category]) {
               const value = data[category][id]
               const keyId = `${category}:${id}`
               if (value) {
-                tasks.push(
-                  WhatsAppQrAuth.findOneAndUpdate(
-                    { tenantId, keyId },
-                    { tenantId, keyId, data: JSON.stringify(value, BufferJSON.replacer) },
-                    { upsert: true, new: true }
-                  ).setOptions({ skipTenantFilter: true })
-                )
+                bulkOps.push({
+                  updateOne: {
+                    filter: { tenantId, keyId },
+                    update: {
+                      $set: {
+                        tenantId,
+                        keyId,
+                        data: JSON.stringify(value, BufferJSON.replacer),
+                      },
+                    },
+                    upsert: true,
+                  },
+                })
               } else {
-                tasks.push(
-                  WhatsAppQrAuth.deleteOne({ tenantId, keyId }).setOptions({ skipTenantFilter: true })
-                )
+                bulkOps.push({
+                  deleteOne: {
+                    filter: { tenantId, keyId },
+                  },
+                })
               }
             }
           }
-          await Promise.all(tasks)
+          if (bulkOps.length > 0) {
+            await WhatsAppQrAuth.bulkWrite(bulkOps, { ordered: false })
+          }
         },
       },
     },
     saveCreds: async () => {
-      await WhatsAppQrAuth.findOneAndUpdate(
-        { tenantId, keyId: "creds" },
-        { tenantId, keyId: "creds", data: JSON.stringify(creds, BufferJSON.replacer) },
-        { upsert: true, new: true }
-      ).setOptions({ skipTenantFilter: true })
+      const prev = saveCredsQueues.get(tenantId) || Promise.resolve()
+      const current = prev
+        .catch(() => {})
+        .then(() =>
+          WhatsAppQrAuth.findOneAndUpdate(
+            { tenantId, keyId: "creds" },
+            { tenantId, keyId: "creds", data: JSON.stringify(creds, BufferJSON.replacer) },
+            { upsert: true, new: true }
+          ).setOptions({ skipTenantFilter: true })
+        )
+      const tail = current
+        .catch(() => {})
+        .finally(() => {
+          if (saveCredsQueues.get(tenantId) === tail) {
+            saveCredsQueues.delete(tenantId)
+          }
+        })
+      saveCredsQueues.set(tenantId, tail)
+      return current
     },
   }
 }
@@ -578,13 +626,38 @@ async function handleMessagesUpsert(tenantId, messages, sessionDoc, sessionSock 
 /**
  * Starts or retrieves WhatsApp Baileys session for a tenant
  */
-const FALLBACK_BAILEYS_VERSION = [2, 3000, 1056491763]
+const FALLBACK_BAILEYS_VERSION = [2, 3000, 1058029178]
 const VERSION_CACHE_TTL_MS = 6 * 60 * 60 * 1000
-const MAX_RESTART_ATTEMPTS = 3
+const RECONNECT_BACKOFF_DELAYS_MS = [2000, 5000, 15000, 30000]
+const MAX_515_RESTART_ATTEMPTS = 5
+const MAX_RECONNECT_ATTEMPTS = 8
 const sessionEpochs = new Map()
 
 let cachedBaileysVersion = null
 let cachedVersionFetchedAt = 0
+
+/**
+ * Exponential backoff delay calculation: 2s -> 5s -> 15s -> 30s (capped).
+ */
+function getReconnectDelayMs(attemptIndex, schedule = RECONNECT_BACKOFF_DELAYS_MS) {
+  const arr = Array.isArray(schedule) && schedule.length > 0 ? schedule : RECONNECT_BACKOFF_DELAYS_MS
+  const idx = Math.max(0, Math.min(Number(attemptIndex) || 0, arr.length - 1))
+  return arr[idx]
+}
+
+async function tenantHasRegisteredCreds(tenantId) {
+  try {
+    const baileys = await import("@whiskeysockets/baileys")
+    const credsDoc = await WhatsAppQrAuth.findOne({ tenantId, keyId: "creds" })
+      .setOptions({ skipTenantFilter: true })
+      .lean()
+    if (!credsDoc?.data) return false
+    const parsed = JSON.parse(credsDoc.data, baileys.BufferJSON.reviver)
+    return Boolean(parsed && (parsed.registered === true || parsed.me?.id))
+  } catch (_e) {
+    return false
+  }
+}
 
 /**
  * Fetches and caches the latest WA Web client version from Baileys with a safe fallback
@@ -716,49 +789,61 @@ async function cleanupSessionEntry(cleanTenantId, entry, { logout = false } = {}
   detachAndCloseSocket(sock)
 }
 
-function formatTerminalDisconnectMessage({ statusCode, reasonText, retriesExhausted }) {
-  if (statusCode === 405) {
-    return "Connection Failure (405): WhatsApp rejected the handshake or stale credentials. Session reset — click Regenerate QR to generate a fresh QR code."
-  }
+function formatTerminalDisconnectMessage({ statusCode, reasonText, retriesExhausted, wasPaired }) {
   if (statusCode === 401) {
     return "WhatsApp device logged out (401). Click Regenerate QR to link again."
   }
+  if (statusCode === 440) {
+    return "WhatsApp connection replaced by another active session (440). Close any other active WhatsApp Web link for this number and click Reconnect to resume without re-scanning."
+  }
+  if (statusCode === 405) {
+    return "Connection Failure (405): WhatsApp rejected the client handshake. Click Reconnect or Regenerate QR to retry."
+  }
   if (statusCode === 403) {
-    return "WhatsApp connection forbidden (403). Click Regenerate QR to try again."
+    return "WhatsApp connection forbidden (403). Click Reconnect or Regenerate QR to try again."
   }
   if (statusCode === 411) {
-    return "WhatsApp multi-device session mismatch (411). Click Regenerate QR to try again."
-  }
-  if (statusCode === 440) {
-    return "WhatsApp connection replaced by another session (440). Click Regenerate QR to reconnect."
-  }
-  if (statusCode === 500) {
-    return "Bad WhatsApp session (500). Credentials were reset — click Regenerate QR to try again."
+    return "WhatsApp multi-device session mismatch (411). Click Regenerate QR to re-pair."
   }
   if (retriesExhausted) {
+    if (wasPaired) {
+      return `WhatsApp connection paused after reconnect retries (${reasonText}${statusCode ? ` [${statusCode}]` : ""}). Your pairing credentials were preserved — click Reconnect to resume.`
+    }
     return `Unable to generate WhatsApp QR after multiple attempts (${reasonText}${statusCode ? ` [${statusCode}]` : ""}). Click Regenerate QR to try again.`
   }
-  return `WhatsApp connection failed${statusCode ? ` (${statusCode})` : ""}: ${reasonText}. Click Regenerate QR to try again.`
+  return `WhatsApp connection stopped${statusCode ? ` (${statusCode})` : ""}: ${reasonText}.`
 }
 
 async function startSession(tenantId, options = {}) {
-  const cleanTenantId = String(tenantId).trim()
+  const cleanTenantId = String(tenantId || "").trim()
   if (!cleanTenantId) throw new Error("A valid tenantId is required")
 
-  const forceNew = Boolean(options.forceNew)
+  return withTenantConnectionLock(cleanTenantId, () => startSessionLocked(cleanTenantId, options))
+}
 
-  // Return existing active connection if already connected and not forcing a reset
+async function startSessionLocked(cleanTenantId, options = {}) {
+  const forceNew = Boolean(options.forceNew)
   const existing = activeSessions.get(cleanTenantId)
-  if (existing?.sock && existing.status === "connected" && !forceNew) {
-    const sessionDoc = await WhatsAppQrSession.findOne({ tenantId: cleanTenantId })
-      .setOptions({ skipTenantFilter: true })
-      .lean()
-    return sessionDoc || {
-      tenantId: cleanTenantId,
-      status: "connected",
-      phoneNumber: existing.phoneNumber || "",
-      pushName: existing.pushName || "",
-      connectedAt: existing.connectedAt || new Date(),
+
+  // Reuse any live or actively establishing session when not forcing a brand-new link
+  if (
+    !forceNew &&
+    !options._isScheduledReconnect &&
+    existing &&
+    !existing.superseded &&
+    !existing.intentionalDisconnect
+  ) {
+    if (
+      existing.sock &&
+      (existing.status === "connected" ||
+        existing.status === "qr_ready" ||
+        existing.status === "connecting" ||
+        existing.status === "reconnecting")
+    ) {
+      return getSessionStatus(cleanTenantId)
+    }
+    if (existing.reconnectTimer && existing.status === "reconnecting") {
+      return getSessionStatus(cleanTenantId)
     }
   }
 
@@ -771,22 +856,36 @@ async function startSession(tenantId, options = {}) {
     })
   }
 
-  const existingDoc = await WhatsAppQrSession.findOne({ tenantId: cleanTenantId })
-    .setOptions({ skipTenantFilter: true })
-    .lean()
+  const [existingDoc, hasRegisteredCreds] = await Promise.all([
+    WhatsAppQrSession.findOne({ tenantId: cleanTenantId })
+      .setOptions({ skipTenantFilter: true })
+      .lean(),
+    forceNew ? Promise.resolve(false) : tenantHasRegisteredCreds(cleanTenantId),
+  ])
 
-  // Purge stale auth before socket creation unless restoring an already-connected session or continuing a 515 restart
+  const hasPairedSession =
+    !forceNew &&
+    (hasRegisteredCreds ||
+      existingDoc?.status === "connected" ||
+      existingDoc?.status === "reconnecting" ||
+      Boolean(options._wasPaired))
+
+  // Only purge auth on explicit forceNew, OR when starting an un-paired fresh handshake with junk pre-pairing auth.
+  // Never wipe paired credentials on connecting / reconnecting / auto-restore / transient recovery.
   const shouldPurgeAuth =
-    !options._preserveAuth &&
-    !options.isAutoRestore &&
-    (forceNew || !existingDoc || existingDoc.status !== "connected")
+    forceNew ||
+    (!options._preserveAuth && !options.isAutoRestore && !hasPairedSession)
 
   if (shouldPurgeAuth) {
     await purgeTenantAuthState(cleanTenantId)
   }
 
+  const nextStatus = hasPairedSession && (options._restartAttempt || options.isAutoRestore || existingDoc?.status === "reconnecting")
+    ? "reconnecting"
+    : "connecting"
+
   const updateFields = {
-    status: "connecting",
+    status: nextStatus,
     qrDataUrl: "",
     lastError: null,
   }
@@ -818,7 +917,7 @@ async function startSession(tenantId, options = {}) {
 
   try {
     const baileys = options._baileys || (await import("@whiskeysockets/baileys"))
-    const { makeWASocket, Browsers } = baileys
+    const { makeWASocket, Browsers, makeCacheableSignalKeyStore } = baileys
     DisconnectReason = baileys.DisconnectReason
     const createSocket = makeWASocket || baileys.default
 
@@ -831,28 +930,41 @@ async function startSession(tenantId, options = {}) {
       return getSessionStatus(cleanTenantId)
     }
 
+    const socketAuth =
+      typeof makeCacheableSignalKeyStore === "function"
+        ? {
+            creds: authState.state.creds,
+            keys: makeCacheableSignalKeyStore(authState.state.keys, silentLogger),
+          }
+        : authState.state
+
     sock = createSocket({
       version,
       browser,
-      auth: authState.state,
+      auth: socketAuth,
       printQRInTerminal: false,
       markOnlineOnConnect: false,
       syncFullHistory: false,
       connectTimeoutMs: 60000,
+      keepAliveIntervalMs: 25000,
+      defaultQueryTimeoutMs: 60000,
+      retryRequestDelayMs: 500,
       logger: silentLogger,
     })
 
     sessionEntry = {
       sock,
-      status: "connecting",
+      status: nextStatus,
       qrDataUrl: "",
       phoneNumber: shouldPurgeAuth ? "" : sessionDoc.phoneNumber || "",
       pushName: shouldPurgeAuth ? "" : sessionDoc.pushName || "",
-      wasConnected: !shouldPurgeAuth && existingDoc?.status === "connected",
+      connectedAt: shouldPurgeAuth ? null : sessionDoc.connectedAt || null,
+      wasConnected: Boolean(!shouldPurgeAuth && (hasPairedSession || authState.state?.creds?.registered || authState.state?.creds?.me?.id)),
       intentionalDisconnect: false,
       superseded: false,
       reconnectTimer: null,
       restartAttempt: Number(options._restartAttempt || 0),
+      restart515Count: Number(options._restart515Count || 0),
     }
 
     if (sessionEpochs.get(cleanTenantId) !== myEpoch) {
@@ -882,10 +994,14 @@ async function startSession(tenantId, options = {}) {
     sessionEpochs.get(cleanTenantId) !== myEpoch ||
     activeSessions.get(cleanTenantId) !== sessionEntry
 
-  // Listen for credential updates and persist to MongoDB
+  // Listen for credential updates and persist to MongoDB sequentially
   sock.ev.on("creds.update", async () => {
     if (isStaleEntry()) return
-    await saveCreds()
+    try {
+      await saveCreds()
+    } catch (credsErr) {
+      console.warn(`[WhatsAppQR] Failed persisting creds for tenant ${cleanTenantId}:`, credsErr.message)
+    }
   })
 
   // Connection update event (QR, open, close)
@@ -906,6 +1022,7 @@ async function startSession(tenantId, options = {}) {
           if (isStaleEntry()) return
 
           sessionEntry.restartAttempt = 0
+          sessionEntry.restart515Count = 0
           sessionEntry.status = "qr_ready"
           sessionEntry.qrDataUrl = qrDataUrl
 
@@ -931,18 +1048,19 @@ async function startSession(tenantId, options = {}) {
         if (isStaleEntry()) return
 
         sessionEntry.restartAttempt = 0
+        sessionEntry.restart515Count = 0
         sessionEntry.wasConnected = true
         sessionEntry.status = "connected"
         sessionEntry.qrDataUrl = ""
 
         const rawJid = sock.user?.id || ""
         const rawDigits = rawJid.split("@")[0].split(":")[0].replace(/\D/g, "")
-        const phoneNumber = rawDigits ? `+${rawDigits}` : ""
-        const pushName = sock.user?.name || sock.user?.notify || ""
+        const phoneNumber = rawDigits ? `+${rawDigits}` : sessionEntry.phoneNumber || ""
+        const pushName = sock.user?.name || sock.user?.notify || sessionEntry.pushName || ""
 
         sessionEntry.phoneNumber = phoneNumber
         sessionEntry.pushName = pushName
-        sessionEntry.connectedAt = new Date()
+        sessionEntry.connectedAt = sessionEntry.connectedAt || new Date()
 
         await WhatsAppQrSession.findOneAndUpdate(
           { tenantId: cleanTenantId },
@@ -978,87 +1096,27 @@ async function startSession(tenantId, options = {}) {
           "Unknown disconnect reason"
 
         console.warn(
-          `[WhatsAppQR] Connection closed for tenant ${cleanTenantId}. statusCode=${statusCode ?? "unknown"}, reason=${reasonText}`
+          `[WhatsAppQR] Connection closed for tenant ${cleanTenantId}. statusCode=${statusCode ?? "unknown"}, reason=${reasonText}, wasConnected=${sessionEntry.wasConnected}`
         )
 
-        const restartCode = DisconnectReason?.restartRequired ?? 515
-        if (statusCode === restartCode && sessionEntry.restartAttempt < MAX_RESTART_ATTEMPTS) {
-          const nextAttempt = sessionEntry.restartAttempt + 1
-          console.log(
-            `[WhatsAppQR] Restart required (status ${restartCode}) for tenant ${cleanTenantId}; restarting cleanly (attempt ${nextAttempt}/${MAX_RESTART_ATTEMPTS})`
-          )
-
-          sessionEntry.superseded = true
-          sessionEntry.status = "connecting"
-          detachAndCloseSocket(sock)
-          sessionEntry.sock = null
-
-          await WhatsAppQrSession.findOneAndUpdate(
-            { tenantId: cleanTenantId },
-            {
-              $set: {
-                status: "connecting",
-                lastError: null,
-              },
-            }
-          ).setOptions({ skipTenantFilter: true })
-
-          sessionEntry.reconnectTimer = setTimeout(() => {
-            if (
-              sessionEntry.intentionalDisconnect ||
-              sessionEpochs.get(cleanTenantId) !== myEpoch ||
-              activeSessions.get(cleanTenantId) !== sessionEntry
-            ) {
-              return
-            }
-            sessionEntry.reconnectTimer = null
-            activeSessions.delete(cleanTenantId)
-            startSession(cleanTenantId, {
-              workspaceId: options.workspaceId,
-              _preserveAuth: true,
-              _restartAttempt: nextAttempt,
-              _baileys: options._baileys,
-            }).catch((reErr) => {
-              console.warn(`[WhatsAppQR] Restart after ${restartCode} failed for tenant ${cleanTenantId}:`, reErr.message)
-            })
-          }, 400)
-          return
-        }
-
         const loggedOutCode = DisconnectReason?.loggedOut ?? 401
-        const forbiddenCode = DisconnectReason?.forbidden ?? 403
-        const mismatchCode = DisconnectReason?.multideviceMismatch ?? 411
         const replacedCode = DisconnectReason?.connectionReplaced ?? 440
-        const badSessionCode = DisconnectReason?.badSession ?? 500
-        const isTerminalCode =
-          statusCode === 405 ||
-          statusCode === loggedOutCode ||
-          statusCode === forbiddenCode ||
-          statusCode === mismatchCode ||
-          statusCode === replacedCode ||
-          statusCode === badSessionCode
+        const restartCode = DisconnectReason?.restartRequired ?? 515
+        const mismatchCode = DisconnectReason?.multideviceMismatch ?? 411
 
-        const retriesExhausted = sessionEntry.restartAttempt >= MAX_RESTART_ATTEMPTS
-
-        if (isTerminalCode || retriesExhausted) {
-          if (statusCode === 405) {
-            cachedVersionFetchedAt = 0
-          }
-
+        // True logout (401): ONLY disconnect code besides explicit user disconnect that wipes auth credentials
+        if (statusCode === loggedOutCode) {
           await cleanupSessionEntry(cleanTenantId, sessionEntry)
-          if (isTerminalCode || !sessionEntry.wasConnected) {
-            await purgeTenantAuthState(cleanTenantId)
-          }
+          await purgeTenantAuthState(cleanTenantId)
 
           const failureMessage = formatTerminalDisconnectMessage({
             statusCode,
             reasonText,
-            retriesExhausted: !isTerminalCode && retriesExhausted,
+            retriesExhausted: false,
+            wasPaired: sessionEntry.wasConnected,
           })
 
-          console.error(
-            `[WhatsAppQR] Terminal failure for tenant ${cleanTenantId} (statusCode=${statusCode ?? "unknown"}): ${failureMessage}`
-          )
+          console.error(`[WhatsAppQR] Logged out (401) for tenant ${cleanTenantId}; purged credentials.`)
 
           await WhatsAppQrSession.findOneAndUpdate(
             { tenantId: cleanTenantId },
@@ -1076,10 +1134,150 @@ async function startSession(tenantId, options = {}) {
           return
         }
 
-        // Transient disconnect -> bounded reconnection attempt
-        const nextAttempt = sessionEntry.restartAttempt + 1
+        // Connection replaced (440): halt reconnect loop cleanly without destroying stored pairing auth
+        if (statusCode === replacedCode) {
+          await cleanupSessionEntry(cleanTenantId, sessionEntry)
+
+          const replacedMessage = formatTerminalDisconnectMessage({
+            statusCode,
+            reasonText,
+            retriesExhausted: false,
+            wasPaired: sessionEntry.wasConnected,
+          })
+
+          console.warn(`[WhatsAppQR] Connection replaced (440) for tenant ${cleanTenantId}; halting auto-reconnect.`)
+
+          await WhatsAppQrSession.findOneAndUpdate(
+            { tenantId: cleanTenantId },
+            {
+              $set: {
+                status: "failed",
+                qrDataUrl: "",
+                lastError: replacedMessage,
+              },
+            }
+          ).setOptions({ skipTenantFilter: true })
+          return
+        }
+
+        // Multidevice mismatch (411) or forbidden (403): halt cleanly without wiping creds automatically
+        if (statusCode === mismatchCode || statusCode === (DisconnectReason?.forbidden ?? 403)) {
+          await cleanupSessionEntry(cleanTenantId, sessionEntry)
+          const msg = formatTerminalDisconnectMessage({
+            statusCode,
+            reasonText,
+            retriesExhausted: false,
+            wasPaired: sessionEntry.wasConnected,
+          })
+          await WhatsAppQrSession.findOneAndUpdate(
+            { tenantId: cleanTenantId },
+            { $set: { status: "failed", qrDataUrl: "", lastError: msg } }
+          ).setOptions({ skipTenantFilter: true })
+          return
+        }
+
+        const isRestartRequired = statusCode === restartCode
+        if (isRestartRequired && sessionEntry.restart515Count < MAX_515_RESTART_ATTEMPTS) {
+          const next515Count = sessionEntry.restart515Count + 1
+          const delayMs =
+            next515Count === 1
+              ? Math.min(400, ...(Array.isArray(options._reconnectDelaysMs) ? options._reconnectDelaysMs : [400]))
+              : getReconnectDelayMs(next515Count - 2, options._reconnectDelaysMs)
+
+          console.log(
+            `[WhatsAppQR] Restart required (status ${restartCode}) for tenant ${cleanTenantId}; restarting cleanly in ${delayMs}ms (attempt ${next515Count}/${MAX_515_RESTART_ATTEMPTS})`
+          )
+
+          sessionEntry.superseded = true
+          const reconnectStatus = sessionEntry.wasConnected ? "reconnecting" : "connecting"
+          sessionEntry.status = reconnectStatus
+          detachAndCloseSocket(sock)
+          sessionEntry.sock = null
+
+          await WhatsAppQrSession.findOneAndUpdate(
+            { tenantId: cleanTenantId },
+            {
+              $set: {
+                status: reconnectStatus,
+                qrDataUrl: "",
+                lastError: null,
+              },
+            }
+          ).setOptions({ skipTenantFilter: true })
+
+          // Flush pending creds.update write before starting replacement socket
+          try {
+            await saveCreds()
+          } catch (_) {}
+
+          sessionEntry.reconnectTimer = setTimeout(() => {
+            if (
+              sessionEntry.intentionalDisconnect ||
+              sessionEpochs.get(cleanTenantId) !== myEpoch ||
+              activeSessions.get(cleanTenantId) !== sessionEntry
+            ) {
+              return
+            }
+            sessionEntry.reconnectTimer = null
+            activeSessions.delete(cleanTenantId)
+            startSession(cleanTenantId, {
+              workspaceId: options.workspaceId,
+              _preserveAuth: true,
+              _wasPaired: sessionEntry.wasConnected,
+              _restartAttempt: sessionEntry.restartAttempt,
+              _restart515Count: next515Count,
+              _isScheduledReconnect: true,
+              _reconnectDelaysMs: options._reconnectDelaysMs,
+              _baileys: options._baileys,
+            }).catch((reErr) => {
+              console.warn(`[WhatsAppQR] Restart after ${restartCode} failed for tenant ${cleanTenantId}:`, reErr.message)
+            })
+          }, delayMs)
+          return
+        }
+
+        // Recoverable disconnect (408, 428, 500, 503, 405 version refresh, or unknown transient drop)
+        if (statusCode === 405) {
+          cachedVersionFetchedAt = 0
+        }
+
+        const attemptIndex = sessionEntry.restartAttempt
+        if (attemptIndex >= MAX_RECONNECT_ATTEMPTS) {
+          await cleanupSessionEntry(cleanTenantId, sessionEntry)
+          const pausedMessage = formatTerminalDisconnectMessage({
+            statusCode,
+            reasonText,
+            retriesExhausted: true,
+            wasPaired: sessionEntry.wasConnected,
+          })
+
+          console.error(
+            `[WhatsAppQR] Reconnect backoff exhausted for tenant ${cleanTenantId} (statusCode=${statusCode ?? "unknown"}, wasPaired=${sessionEntry.wasConnected}); preserving auth credentials.`
+          )
+
+          await WhatsAppQrSession.findOneAndUpdate(
+            { tenantId: cleanTenantId },
+            {
+              $set: {
+                status: "failed",
+                qrDataUrl: "",
+                lastError: pausedMessage,
+              },
+            }
+          ).setOptions({ skipTenantFilter: true })
+          return
+        }
+
+        const backoffDelayMs = getReconnectDelayMs(attemptIndex, options._reconnectDelaysMs)
+        const nextAttempt = attemptIndex + 1
+        const reconnectStatus = sessionEntry.wasConnected ? "reconnecting" : "connecting"
+
+        console.log(
+          `[WhatsAppQR] Recoverable disconnect (${statusCode ?? "transient"}) for tenant ${cleanTenantId}; scheduling reconnect attempt ${nextAttempt}/${MAX_RECONNECT_ATTEMPTS} in ${backoffDelayMs}ms (status=${reconnectStatus}).`
+        )
+
         sessionEntry.superseded = true
-        sessionEntry.status = "connecting"
+        sessionEntry.status = reconnectStatus
         detachAndCloseSocket(sock)
         sessionEntry.sock = null
 
@@ -1087,7 +1285,8 @@ async function startSession(tenantId, options = {}) {
           { tenantId: cleanTenantId },
           {
             $set: {
-              status: "connecting",
+              status: reconnectStatus,
+              qrDataUrl: "",
               lastError: null,
             },
           }
@@ -1106,12 +1305,16 @@ async function startSession(tenantId, options = {}) {
           startSession(cleanTenantId, {
             workspaceId: options.workspaceId,
             _preserveAuth: true,
+            _wasPaired: sessionEntry.wasConnected,
             _restartAttempt: nextAttempt,
+            _restart515Count: sessionEntry.restart515Count,
+            _isScheduledReconnect: true,
+            _reconnectDelaysMs: options._reconnectDelaysMs,
             _baileys: options._baileys,
           }).catch((reErr) => {
-            console.warn(`[WhatsAppQR] Auto-reconnect failed for tenant ${cleanTenantId}:`, reErr.message)
+            console.warn(`[WhatsAppQR] Auto-reconnect attempt ${nextAttempt} failed for tenant ${cleanTenantId}:`, reErr.message)
           })
-        }, 2000)
+        }, backoffDelayMs)
       }
     } catch (updateErr) {
       console.error(`[WhatsAppQR] Error handling connection.update for tenant ${cleanTenantId}:`, updateErr)
@@ -1140,39 +1343,40 @@ async function startSession(tenantId, options = {}) {
  * Disconnects and logs out a tenant's WhatsApp Web session cleanly
  */
 async function disconnectSession(tenantId) {
-  const cleanTenantId = String(tenantId).trim()
+  const cleanTenantId = String(tenantId || "").trim()
   if (!cleanTenantId) return { success: false, error: "tenantId required" }
 
-  sessionEpochs.set(cleanTenantId, (sessionEpochs.get(cleanTenantId) || 0) + 1)
+  return withTenantConnectionLock(cleanTenantId, async () => {
+    sessionEpochs.set(cleanTenantId, (sessionEpochs.get(cleanTenantId) || 0) + 1)
 
-  const entry = activeSessions.get(cleanTenantId)
-  await cleanupSessionEntry(cleanTenantId, entry, { logout: true })
+    const entry = activeSessions.get(cleanTenantId)
+    await cleanupSessionEntry(cleanTenantId, entry, { logout: true })
 
-  // Delete all auth state from MongoDB & disk
-  await purgeTenantAuthState(cleanTenantId)
+    // Explicit user disconnect purges all auth state from MongoDB & disk
+    await purgeTenantAuthState(cleanTenantId)
 
-  // Update session document
-  const updatedSession = await WhatsAppQrSession.findOneAndUpdate(
-    { tenantId: cleanTenantId },
-    {
-      $set: {
-        status: "disconnected",
-        qrDataUrl: "",
-        phoneNumber: "",
-        pushName: "",
-        connectedAt: null,
-        lastError: null,
+    const updatedSession = await WhatsAppQrSession.findOneAndUpdate(
+      { tenantId: cleanTenantId },
+      {
+        $set: {
+          status: "disconnected",
+          qrDataUrl: "",
+          phoneNumber: "",
+          pushName: "",
+          connectedAt: null,
+          lastError: null,
+        },
       },
-    },
-    { upsert: true, new: true }
-  ).setOptions({ skipTenantFilter: true }).lean()
+      { upsert: true, new: true }
+    ).setOptions({ skipTenantFilter: true }).lean()
 
-  console.log(`[WhatsAppQR] Session cleanly disconnected for tenant: ${cleanTenantId}`)
+    console.log(`[WhatsAppQR] Session cleanly disconnected for tenant: ${cleanTenantId}`)
 
-  return {
-    success: true,
-    data: updatedSession,
-  }
+    return {
+      success: true,
+      data: updatedSession,
+    }
+  })
 }
 
 /**
@@ -1210,31 +1414,64 @@ async function getSessionStatus(tenantId) {
 }
 
 /**
- * Restores previously connected WhatsApp sessions on server startup
+ * Restores previously paired (connected / reconnecting) WhatsApp sessions on server startup
  */
-async function restoreConnectedSessions() {
+async function restoreConnectedSessions(options = {}) {
   try {
-    const connectedSessions = await WhatsAppQrSession.find({ status: "connected" })
+    const candidateSessions = await WhatsAppQrSession.find({
+      status: { $in: ["connected", "reconnecting", "connecting"] },
+    })
       .setOptions({ skipTenantFilter: true })
       .lean()
 
-    if (!connectedSessions || connectedSessions.length === 0) {
+    if (!candidateSessions || candidateSessions.length === 0) {
       console.log("ℹ️ [WhatsAppQR] No active WhatsApp QR sessions to restore on startup.")
-      return
+      return []
     }
 
-    console.log(`ℹ️ [WhatsAppQR] Restoring ${connectedSessions.length} active WhatsApp QR session(s)...`)
+    const restoredTenants = []
+    console.log(`ℹ️ [WhatsAppQR] Checking ${candidateSessions.length} WhatsApp QR session(s) for startup restore...`)
 
-    for (const session of connectedSessions) {
+    for (const session of candidateSessions) {
       try {
-        console.log(`ℹ️ [WhatsAppQR] Reconnecting session for tenant: ${session.tenantId} (${session.phoneNumber})`)
-        await startSession(session.tenantId, { isAutoRestore: true })
+        const hasCreds = await tenantHasRegisteredCreds(session.tenantId)
+        if (!hasCreds) {
+          if (session.status !== "disconnected") {
+            await WhatsAppQrSession.updateOne(
+              { _id: session._id },
+              {
+                $set: {
+                  status: "disconnected",
+                  qrDataUrl: "",
+                },
+              }
+            ).setOptions({ skipTenantFilter: true })
+          }
+          continue
+        }
+
+        console.log(`ℹ️ [WhatsAppQR] Restoring paired session for tenant: ${session.tenantId} (${session.phoneNumber || "paired"})`)
+        await startSession(session.tenantId, {
+          isAutoRestore: true,
+          _preserveAuth: true,
+          _wasPaired: true,
+          workspaceId: session.workspaceId || null,
+          ...(options._baileys ? { _baileys: options._baileys } : {}),
+          ...(options._reconnectDelaysMs ? { _reconnectDelaysMs: options._reconnectDelaysMs } : {}),
+        })
+        restoredTenants.push(session.tenantId)
       } catch (sessErr) {
         console.warn(`⚠️ [WhatsAppQR] Failed to restore session for tenant ${session.tenantId}:`, sessErr.message)
       }
     }
+
+    if (restoredTenants.length === 0) {
+      console.log("ℹ️ [WhatsAppQR] No paired WhatsApp QR credentials needed restoration on startup.")
+    }
+    return restoredTenants
   } catch (err) {
     console.error("⚠️ [WhatsAppQR] Error restoring connected sessions:", err.message)
+    return []
   }
 }
 
@@ -1250,5 +1487,7 @@ module.exports = {
   useMongoAuthState,
   purgeTenantAuthState,
   getCachedBaileysVersion,
+  getReconnectDelayMs,
+  RECONNECT_BACKOFF_DELAYS_MS,
   activeSessions,
 }

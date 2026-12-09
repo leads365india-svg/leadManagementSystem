@@ -57,6 +57,13 @@ const {
   connectShopifyIntegration,
   getShopifyStatus,
 } = require("../controllers/shopifyController")
+const {
+  getDirectoryStatus,
+  saveDirectoryConfig,
+  rotateDirectoryKey,
+  sendDirectoryTestLead,
+  handleDirectoryWebhook,
+} = require("../controllers/directoryLeadFeedController")
 const { authenticate, requireAccountAdmin } = require("../middleware/authMiddleware")
 
 const router = express.Router()
@@ -154,6 +161,27 @@ router.get("/whatsapp-qr/status", authenticate, getQrStatus)
 router.post("/whatsapp-qr/connect", authenticate, requireAccountAdmin, connectQrSession)
 router.post("/whatsapp-qr/disconnect", authenticate, requireAccountAdmin, disconnectQrSession)
 router.post("/whatsapp-qr/sync-contacts", authenticate, syncContacts)
+
+// 9e. Directory & Portal Lead Feeds (Justdial, 99acres, Housing.com, Yellow Pages)
+const DIRECTORY_PROVIDERS = ["justdial", "99acres", "housing", "yellowpages"]
+const withDirectoryProvider = (provider) => (req, _res, next) => {
+  req.params.provider = provider
+  next()
+}
+for (const provider of DIRECTORY_PROVIDERS) {
+  const setProv = withDirectoryProvider(provider)
+  router.post(`/webhooks/${provider}/:tenantId/:webhookToken`, webhookLimiter, setProv, handleDirectoryWebhook)
+  router.get(`/webhooks/${provider}/:tenantId/:webhookToken`, webhookLimiter, setProv, handleDirectoryWebhook)
+  router.post(`/webhooks/${provider}/:tenantId`, webhookLimiter, setProv, handleDirectoryWebhook)
+  router.get(`/webhooks/${provider}/:tenantId`, webhookLimiter, setProv, handleDirectoryWebhook)
+  router.post(`/webhooks/${provider}`, webhookLimiter, setProv, handleDirectoryWebhook)
+  router.get(`/webhooks/${provider}`, webhookLimiter, setProv, handleDirectoryWebhook)
+  router.get(`/${provider}/status`, authenticate, setProv, getDirectoryStatus)
+  router.put(`/${provider}/config`, authenticate, requireAccountAdmin, setProv, saveDirectoryConfig)
+  router.post(`/${provider}/connect`, authenticate, requireAccountAdmin, setProv, saveDirectoryConfig)
+  router.post(`/${provider}/rotate-key`, authenticate, requireAccountAdmin, setProv, rotateDirectoryKey)
+  router.post(`/${provider}/test`, authenticate, requireAccountAdmin, setProv, sendDirectoryTestLead)
+}
 
 // 10. Phase 11 Multi-Tenant Integration Connectors CRUD
 router.get("/", authenticate, listIntegrations)

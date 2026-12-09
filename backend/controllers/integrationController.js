@@ -1093,7 +1093,20 @@ const listEvents = async (req, res) => {
     const filter = { tenantId }
     if (status) filter.status = status
     if (integrationId) filter.integrationId = integrationId
-    if (source) filter.source = source
+    if (source) {
+      const SOURCE_PROVIDER_MAP = {
+        Justdial: "justdial",
+        "99acres": "99acres",
+        "Housing.com": "housing",
+        "Yellow Pages": "yellowpages",
+        Generic: "generic",
+      }
+      if (SOURCE_PROVIDER_MAP[source]) {
+        filter.$or = [{ source }, { integrationType: SOURCE_PROVIDER_MAP[source] }]
+      } else {
+        filter.source = source
+      }
+    }
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1)
     const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20))

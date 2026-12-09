@@ -67,6 +67,38 @@ const DEFAULT_CANONICAL_SOURCES = [
     description: "B2B buyer inquiries synced from IndiaMART marketplace",
   },
   {
+    name: "Justdial",
+    code: "justdial",
+    aliases: ["jd", "just_dial", "justdial_lead", "justdial_webhook"],
+    color: "#f97316",
+    isSystem: true,
+    description: "Local business and service buyer inquiries captured from Justdial",
+  },
+  {
+    name: "99acres",
+    code: "99acres",
+    aliases: ["99_acres", "ninety_nine_acres", "99acres_lead", "99acres_webhook"],
+    color: "#0284c7",
+    isSystem: true,
+    description: "Real estate buyer and tenant property inquiries from 99acres",
+  },
+  {
+    name: "Housing.com",
+    code: "housing",
+    aliases: ["housing", "housing.com", "housing_com", "housing_lead", "housing_webhook"],
+    color: "#7c3aed",
+    isSystem: true,
+    description: "Real estate buyer and tenant property inquiries from Housing.com",
+  },
+  {
+    name: "Yellow Pages",
+    code: "yellowpages",
+    aliases: ["yellow_pages", "yp", "yellowpages_lead", "yellow_pages_webhook"],
+    color: "#eab308",
+    isSystem: true,
+    description: "Directory listing customer inquiries from Yellow Pages",
+  },
+  {
     name: "Referral",
     code: "referral",
     aliases: ["word_of_mouth", "client_referral", "partner", "ref"],
@@ -260,6 +292,18 @@ async function normalizeSource(tenantId, rawSource) {
   }
   if (slugified.includes("indiamart") || slugified.includes("imart")) {
     return "IndiaMART"
+  }
+  if (slugified === "justdial" || slugified === "just_dial" || slugified === "jd") {
+    return "Justdial"
+  }
+  if (slugified === "99acres" || slugified === "99_acres" || slugified === "ninety_nine_acres") {
+    return "99acres"
+  }
+  if (slugified === "housing" || slugified === "housing_com" || slugified === "housing.com") {
+    return "Housing.com"
+  }
+  if (slugified === "yellowpages" || slugified === "yellow_pages" || slugified === "yp") {
+    return "Yellow Pages"
   }
   if (
     slugified.includes("google") ||
