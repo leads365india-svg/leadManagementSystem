@@ -146,10 +146,18 @@ export default function LeadDetailDrawer({
   const [customFieldDefinitions, setCustomFieldDefinitions] = useState({})
   const [loadingCustomFields, setLoadingCustomFields] = useState(false)
 
-  // WhatsApp Message Mirror State
+  // WhatsApp Message Mirror & Cloud API Direct Send State
   const [whatsappMessages, setWhatsappMessages] = useState([])
   const [loadingWhatsApp, setLoadingWhatsApp] = useState(false)
   const [whatsAppError, setWhatsAppError] = useState(null)
+  const [whatsAppCloudStatus, setWhatsAppCloudStatus] = useState({
+    loaded: false,
+    active: false,
+    configured: false,
+    displayPhoneNumber: "",
+  })
+  const [whatsAppDraft, setWhatsAppDraft] = useState("")
+  const [sendingWhatsApp, setSendingWhatsApp] = useState(false)
   const chatBottomRef = useRef(null)
 
   // Staff Assignment State
@@ -698,6 +706,52 @@ export default function LeadDetailDrawer({
     }
   }, [leadId])
 
+  // Fetch WhatsApp Cloud API capability once per open drawer session when WhatsApp tab opens
+  const fetchWhatsAppCloudStatus = useCallback(async () => {
+    try {
+      const res = await apiClient.getWhatsAppCloudStatus()
+      if (res && res.success && res.data) {
+        setWhatsAppCloudStatus({
+          loaded: true,
+          active: Boolean(res.data.active),
+          configured: Boolean(res.data.configured),
+          displayPhoneNumber: res.data.displayPhoneNumber || "",
+        })
+      } else {
+        setWhatsAppCloudStatus({ loaded: true, active: false, configured: false, displayPhoneNumber: "" })
+      }
+    } catch (_err) {
+      setWhatsAppCloudStatus({ loaded: true, active: false, configured: false, displayPhoneNumber: "" })
+    }
+  }, [])
+
+  const handleSendWhatsAppMessage = async (e) => {
+    if (e && typeof e.preventDefault === "function") e.preventDefault()
+    const cleanText = whatsAppDraft.trim()
+    if (!cleanText || !leadId || sendingWhatsApp) return
+
+    try {
+      setSendingWhatsApp(true)
+      setWhatsAppError(null)
+      const res = await apiClient.sendLeadWhatsAppMessage(leadId, cleanText)
+      if (res && res.success && res.data) {
+        setWhatsappMessages((prev) => [...prev, res.data])
+        setWhatsAppDraft("")
+        toast.success("WhatsApp message sent")
+      } else {
+        const errMsg = res?.error || "Failed to send WhatsApp message"
+        setWhatsAppError(errMsg)
+        toast.error(errMsg)
+      }
+    } catch (err) {
+      const errMsg = err?.message || "Failed to send WhatsApp message"
+      setWhatsAppError(errMsg)
+      toast.error(errMsg)
+    } finally {
+      setSendingWhatsApp(false)
+    }
+  }
+
   // Fetch lead quotations (Phase 1)
   const fetchLeadQuotations = useCallback(async () => {
     if (!leadId) return
@@ -745,8 +799,15 @@ export default function LeadDetailDrawer({
   useEffect(() => {
     if (isOpen && leadId) {
       fetchWhatsAppMessages()
+      setWhatsAppDraft("")
     }
   }, [isOpen, leadId, fetchWhatsAppMessages])
+
+  useEffect(() => {
+    if (isOpen && activeTab === "whatsapp" && !whatsAppCloudStatus.loaded) {
+      fetchWhatsAppCloudStatus()
+    }
+  }, [isOpen, activeTab, whatsAppCloudStatus.loaded, fetchWhatsAppCloudStatus])
 
   useEffect(() => {
     if (isOpen && leadId && activeTab === "documents") {
@@ -3333,7 +3394,11 @@ export default function LeadDetailDrawer({
                       </div>
                       <div className="text-[10px] text-emerald-600 font-medium flex items-center gap-1">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block animate-pulse"></span>
-                        <span>WhatsApp Message Mirror</span>
+                        <span>
+                          {whatsAppCloudStatus.active
+                            ? `WhatsApp Cloud API${whatsAppCloudStatus.displayPhoneNumber ? ` (${whatsAppCloudStatus.displayPhoneNumber})` : ""}`
+                            : "WhatsApp Message Mirror"}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -3483,14 +3548,48 @@ export default function LeadDetailDrawer({
                   )}
                 </div>
 
-                {/* Read-Only Mirror Footer */}
-                <div className="px-4 py-2.5 bg-white border-t border-slate-200 flex items-center justify-between text-xs text-slate-500 shrink-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                    <span className="text-[11px] text-slate-600 font-medium">Read-only message mirror synced from linked phone WhatsApp</span>
+                {/* Direct Cloud API Reply Composer OR Read-Only QR Mirror Footer */}
+                {whatsAppCloudStatus.active && canEditLead && (lead?.phoneNormalized || lead?.phone) ? (
+                  <form
+                    onSubmit={handleSendWhatsAppMessage}
+                    className="p-3 bg-white border-t border-slate-200 flex items-end gap-2 shrink-0"
+                  >
+                    <textarea
+                      rows={1}
+                      value={whatsAppDraft}
+                      onChange={(e) => setWhatsAppDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault()
+                          handleSendWhatsAppMessage(e)
+                        }
+                      }}
+                      disabled={sendingWhatsApp}
+                      placeholder="Type a WhatsApp reply... (Enter to send, Shift+Enter for new line)"
+                      className="flex-1 resize-none bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 disabled:opacity-60 max-h-24"
+                    />
+                    <button
+                      type="submit"
+                      disabled={sendingWhatsApp || !whatsAppDraft.trim()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                    >
+                      {sendingWhatsApp ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      <span>{sendingWhatsApp ? "Sending" : "Send"}</span>
+                    </button>
+                  </form>
+                ) : (
+                  <div className="px-4 py-2.5 bg-white border-t border-slate-200 flex items-center justify-between text-xs text-slate-500 shrink-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                      <span className="text-[11px] text-slate-600 font-medium">Read-only message mirror synced from linked phone WhatsApp</span>
+                    </div>
+                    <span className="text-[10px] text-slate-400">Replies are sent directly from your phone</span>
                   </div>
-                  <span className="text-[10px] text-slate-400">Replies are sent directly from your phone</span>
-                </div>
+                )}
               </div>
             )}
 

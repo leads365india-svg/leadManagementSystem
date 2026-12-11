@@ -593,7 +593,7 @@ async function run() {
       .lean()
     assert(
       leadWaCloud &&
-        leadWaCloud.attribution?.firstTouch?.source === "whatsapp_cloud" &&
+        leadWaCloud.attribution?.firstTouch?.source === "whatsapp_ads" &&
         leadWaCloud.attribution?.firstTouch?.medium === "ctwa_ad" &&
         leadWaCloud.attribution?.firstTouch?.campaign === "CTWA Smile Makeover" &&
         leadWaCloud.attribution?.firstTouch?.content === "ctwa_ad_555" &&

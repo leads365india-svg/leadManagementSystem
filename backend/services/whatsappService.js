@@ -1,10 +1,12 @@
 const crypto = require("crypto")
 const { Integration } = require("../models/Integration")
+const { IntegrationEvent } = require("../models/IntegrationEvent")
 const { WhatsAppMessage } = require("../models/WhatsAppMessage")
 const { Activity } = require("../models/Activity")
 const Lead = require("../models/Lead")
 const Account = require("../models/Account")
 const SystemConfig = require("../models/SystemConfig")
+const leadService = require("./leadService")
 const { encrypt, decrypt, maskSecret } = require("../utils/cryptoUtils")
 const { normalizePhoneE164 } = require("../utils/phoneNormalizer")
 const { runWithTenantContext } = require("../middleware/tenantContext")
@@ -116,15 +118,34 @@ async function updateGlobalConfig({ verifyToken, appSecret, graphApiVersion }) {
 }
 
 /**
- * Verifies incoming Meta Webhook handshake (GET)
+ * Verifies incoming Meta Webhook handshake (GET), supporting optional per-tenant Meta Apps.
  */
-async function verifyWebhookHandshake(query = {}) {
+async function verifyWebhookHandshake(query = {}, tenantId = null) {
   const mode = query["hub.mode"]
   const token = query["hub.verify_token"]
   const challenge = query["hub.challenge"]
 
-  const config = await getGlobalConfig()
-  const expectedToken = config.verifyToken
+  let expectedToken = ""
+  if (tenantId) {
+    const cleanTenantId = String(tenantId).trim()
+    const tenantIntg = await Integration.findOne({
+      tenantId: cleanTenantId,
+      type: "whatsapp",
+    }).setOptions({ skipTenantFilter: true })
+    if (tenantIntg) {
+      try {
+        const creds = tenantIntg.getDecryptedCredentials()
+        if (creds?.verifyToken) {
+          expectedToken = creds.verifyToken
+        }
+      } catch (_) {}
+    }
+  }
+
+  if (!expectedToken) {
+    const config = await getGlobalConfig()
+    expectedToken = config.verifyToken
+  }
 
   if (mode === "subscribe" && token && expectedToken && token.trim() === expectedToken.trim()) {
     return {
@@ -137,6 +158,31 @@ async function verifyWebhookHandshake(query = {}) {
     isValid: false,
     challenge: null,
   }
+}
+
+/**
+ * Resolves the App Secret for X-Hub-Signature-256 verification.
+ * Uses tenant-specific encrypted App Secret when scoped by :tenantId, falling back to global Meta App Secret.
+ */
+async function getWebhookVerificationSecret(tenantId = null) {
+  if (tenantId) {
+    const cleanTenantId = String(tenantId).trim()
+    const tenantIntg = await Integration.findOne({
+      tenantId: cleanTenantId,
+      type: "whatsapp",
+    }).setOptions({ skipTenantFilter: true })
+    if (tenantIntg) {
+      try {
+        const creds = tenantIntg.getDecryptedCredentials()
+        if (creds?.appSecret) {
+          return creds.appSecret
+        }
+      } catch (_) {}
+    }
+  }
+
+  const globalConfig = await getGlobalConfig()
+  return globalConfig.appSecret || ""
 }
 
 /**
@@ -187,28 +233,64 @@ function verifyWebhookSignature(rawBody, signatureHeader, appSecret) {
 }
 
 /**
- * Looks up the active tenant owning an exact WhatsApp phoneNumberId.
+ * Looks up the active tenant owning an incoming webhook event by phoneNumberId, wabaId, or scoped tenantId.
  * ALWAYS bypasses tenant filter because webhook caller has no prior tenant context.
  */
+async function findActiveTenantForWebhook({ phoneNumberId = "", wabaId = "", tenantId = null } = {}) {
+  const cleanPhoneId = phoneNumberId ? String(phoneNumberId).trim() : ""
+  const cleanWabaId = wabaId ? String(wabaId).trim() : ""
+
+  if (tenantId) {
+    const scoped = await Integration.findOne({
+      tenantId: String(tenantId).trim(),
+      type: "whatsapp",
+      status: "active",
+    }).setOptions({ skipTenantFilter: true })
+
+    if (scoped) {
+      // Guard against mismatch only if both have distinct phoneNumberIds
+      if (cleanPhoneId && scoped.phoneNumberId && scoped.phoneNumberId !== cleanPhoneId) {
+        return null
+      }
+      return scoped
+    }
+  }
+
+  if (cleanPhoneId) {
+    const byPhone = await Integration.findOne({
+      type: "whatsapp",
+      phoneNumberId: cleanPhoneId,
+      status: "active",
+    }).setOptions({ skipTenantFilter: true })
+    if (byPhone) return byPhone
+  }
+
+  if (cleanWabaId) {
+    const byWaba = await Integration.findOne({
+      type: "whatsapp",
+      wabaId: cleanWabaId,
+      status: "active",
+    }).setOptions({ skipTenantFilter: true })
+    if (byWaba) return byWaba
+  }
+
+  return null
+}
+
+/**
+ * Legacy alias: Looks up the active tenant owning an exact WhatsApp phoneNumberId.
+ */
 async function findActiveTenantByPhoneNumberId(phoneNumberId) {
-  if (!phoneNumberId) return null
-  const cleanId = String(phoneNumberId).trim()
-
-  const integration = await Integration.findOne({
-    type: "whatsapp",
-    phoneNumberId: cleanId,
-    status: "active",
-  }).setOptions({ skipTenantFilter: true })
-
-  return integration
+  return findActiveTenantForWebhook({ phoneNumberId })
 }
 
 /**
  * Ingests incoming WhatsApp Cloud API webhook notifications.
- * Evaluates phone_number_id, drops unmapped numbers silently, and partitions data
- * under the owning tenant via runWithTenantContext.
+ * Evaluates phone_number_id / waba_id, drops unmapped numbers silently, partitions data
+ * under the owning tenant via runWithTenantContext, captures CTWA referrals via leadService,
+ * and records IntegrationEvent entries.
  */
-async function processWebhookPayload(body = {}) {
+async function processWebhookPayload(body = {}, options = {}) {
   const results = {
     processed: false,
     messagesCount: 0,
@@ -221,17 +303,25 @@ async function processWebhookPayload(body = {}) {
     return results
   }
 
+  const scopedTenantId = options?.scopedTenantId || null
+  const webhookHeaders = options?.headers || {}
+
   for (const entry of body.entry) {
+    const wabaId = entry.id ? String(entry.id).trim() : ""
     const changes = entry.changes || []
     for (const change of changes) {
       if (change.field !== "messages") continue
 
       const val = change.value || {}
-      const phoneNumberId = val.metadata?.phone_number_id
-      if (!phoneNumberId) continue
+      const phoneNumberId = val.metadata?.phone_number_id ? String(val.metadata.phone_number_id).trim() : ""
+      if (!phoneNumberId && !wabaId) continue
 
       // Look up owning tenant
-      const integration = await findActiveTenantByPhoneNumberId(phoneNumberId)
+      const integration = await findActiveTenantForWebhook({
+        phoneNumberId,
+        wabaId,
+        tenantId: scopedTenantId,
+      })
 
       // Silent drop if not found or inactive — NEVER route to default or Super Admin tenant
       if (!integration) {
@@ -292,111 +382,6 @@ async function processWebhookPayload(body = {}) {
             ? new Date(Number(msg.timestamp) * 1000)
             : new Date()
 
-          // Find or create active Lead for this tenant
-          let lead = null
-          if (normalizedSender) {
-            lead = await Lead.findOne({
-              tenantId,
-              deletedAt: null,
-              $or: [
-                { phoneNormalized: normalizedSender },
-                { phone: normalizedSender },
-                { phone: rawSender },
-              ],
-            }).setOptions({ skipTenantFilter: true })
-          }
-
-          if (!lead) {
-            // Locate contact profile name if provided by Meta (enforce Lead minlength >= 2)
-            const contactObj = contacts.find(
-              (c) => c.wa_id === rawSender || c.wa_id === normalizedSender?.replace(/^\+/, "")
-            )
-            const rawProfileName = contactObj?.profile?.name?.trim() || ""
-            const profileName = rawProfileName.length >= 2 ? rawProfileName.slice(0, 100) : "WhatsApp Lead"
-
-            let routing = null
-            try {
-              const assignmentService = require("./assignmentService")
-              routing = await assignmentService.resolveLeadAssignment({ source: "WhatsApp Cloud API" }, tenantId)
-            } catch (assignErr) {
-              console.warn(`[WhatsAppCloud] Assignment lookup notice for tenant ${tenantId}:`, assignErr.message)
-            }
-
-            const referral = msg.referral || null
-            const waCloudAttr = buildNonWebsiteLeadAttribution(
-              { landingUrl: referral?.source_url || "" },
-              {
-                source: "whatsapp_cloud",
-                medium: referral ? "ctwa_ad" : "whatsapp_inbound",
-                campaign: referral?.headline || referral?.source_id || "WhatsApp Inbound",
-                content: referral?.source_id || phoneNumberId || "whatsapp_cloud",
-                term: referral?.source_type || "",
-                fbclid: referral?.ctwa_clid || "",
-                adId: referral?.source_id || "",
-                campaignName: referral?.headline || "",
-                landingPage: referral?.source_url || "WhatsApp Cloud API",
-                referrer: referral ? "Meta Click-to-WhatsApp Ad" : "WhatsApp Cloud API",
-              }
-            )
-
-            lead = new Lead({
-              name: profileName,
-              phone: normalizedSender || rawSender,
-              phoneNormalized: normalizedSender || "",
-              tenantId,
-              ...(defaultWorkspaceId ? { workspaceId: defaultWorkspaceId } : {}),
-              ...(routing?.ownerId
-                ? {
-                    ownerId: routing.ownerId,
-                    assignedStaffId: routing.assignedStaffId,
-                    assignedTo: routing.assignedTo,
-                    teamId: routing.teamId || null,
-                    assignmentHistory: [
-                      {
-                        fromOwnerId: null,
-                        fromOwnerName: "Unassigned Pool",
-                        toOwnerId: routing.ownerId,
-                        toOwnerName: routing.assignedTo,
-                        teamId: routing.teamId || null,
-                        assignedBy: null,
-                        assignedByName: "System",
-                        assignedAt: msgTimestamp,
-                        reason: routing.reason || "WhatsApp Cloud API auto-assignment",
-                      },
-                    ],
-                  }
-                : {}),
-              source: "WhatsApp Cloud API",
-              status: "New",
-              attribution: {
-                firstTouch: waCloudAttr.attributionTouch,
-                lastTouch: waCloudAttr.attributionTouch,
-              },
-              metadata: {
-                receivedVia: "whatsapp_cloud_api",
-                phoneNumberId: String(phoneNumberId),
-                ...(referral ? { ctwaReferral: referral } : {}),
-                ...waCloudAttr.metadataFields,
-              },
-              lastContactedAt: msgTimestamp,
-              lastInteractionAt: msgTimestamp,
-              lastActivityAt: msgTimestamp,
-            })
-            await lead.save({ skipTenantFilter: true })
-          } else {
-            lead.lastContactedAt = msgTimestamp
-            if (!lead.lastInteractionAt || lead.lastInteractionAt < msgTimestamp) {
-              lead.lastInteractionAt = msgTimestamp
-            }
-            if (!lead.lastActivityAt || lead.lastActivityAt < msgTimestamp) {
-              lead.lastActivityAt = msgTimestamp
-            }
-            if (defaultWorkspaceId && !lead.workspaceId) {
-              lead.workspaceId = defaultWorkspaceId
-            }
-            await lead.save({ skipTenantFilter: true })
-          }
-
           // Extract body and message type
           let messageType = "text"
           let messageBody = ""
@@ -430,17 +415,112 @@ async function processWebhookPayload(body = {}) {
             messageBody = `[${msg.type || "Message"}]`
           }
 
+          // Contact profile name if provided by Meta (enforce Lead minlength >= 2)
+          const contactObj = contacts.find(
+            (c) => c.wa_id === rawSender || c.wa_id === normalizedSender?.replace(/^\+/, "")
+          )
+          const rawProfileName = contactObj?.profile?.name?.trim() || ""
+          const profileName = rawProfileName.length >= 2 ? rawProfileName.slice(0, 100) : "WhatsApp Lead"
+
+          // Build Click-to-WhatsApp Ads (msg.referral) or inbound UTM attribution
+          const referral = msg.referral || null
+          const resolvedPhoneId = phoneNumberId || integration.phoneNumberId || ""
+          const waCloudAttr = buildNonWebsiteLeadAttribution(
+            { landingUrl: referral?.source_url || "" },
+            {
+              source: referral ? "whatsapp_ads" : "whatsapp_cloud",
+              medium: referral ? "ctwa_ad" : "whatsapp_inbound",
+              campaign: referral?.headline || referral?.source_id || "WhatsApp Inbound",
+              content: referral?.source_id || resolvedPhoneId || "whatsapp_cloud",
+              term: referral?.source_type || (referral ? "ad" : ""),
+              fbclid: referral?.ctwa_clid || "",
+              adId: referral?.source_id || "",
+              adName: referral?.headline || "",
+              campaignName: referral?.headline || "",
+              landingPage: referral?.source_url || "WhatsApp Cloud API",
+              referrer: referral ? "Meta Click-to-WhatsApp Ad" : "WhatsApp Cloud API",
+            }
+          )
+
+          const referralNoteParts = []
+          if (referral) {
+            if (referral.headline) referralNoteParts.push(`Ad Headline: ${referral.headline}`)
+            if (referral.body) referralNoteParts.push(`Ad Copy: ${referral.body}`)
+            if (referral.source_id) referralNoteParts.push(`Ad ID: ${referral.source_id}`)
+            if (referral.source_url) referralNoteParts.push(`Ad URL: ${referral.source_url}`)
+          }
+
+          const serviceResult = await leadService.createOrMergeLead({
+            tenantId,
+            source: "WhatsApp Cloud API",
+            payload: {
+              ...(defaultWorkspaceId ? { workspaceId: defaultWorkspaceId } : {}),
+              name: profileName,
+              phone: normalizedSender || rawSender,
+              message: referralNoteParts.join(" | "),
+              landingPage: referral?.source_url || "WhatsApp Cloud API",
+              referrer: referral ? "Meta Click-to-WhatsApp Ad" : "WhatsApp Cloud API",
+              ...waCloudAttr.payloadFields,
+              metadata: {
+                receivedVia: "whatsapp_cloud_api",
+                phoneNumberId: String(resolvedPhoneId),
+                ...(wabaId || integration.wabaId ? { wabaId: String(wabaId || integration.wabaId) } : {}),
+                ...(referral
+                  ? {
+                      ctwaReferral: referral,
+                      adHeadline: referral.headline || "",
+                      ctwaClid: referral.ctwa_clid || "",
+                    }
+                  : {}),
+                ...waCloudAttr.metadataFields,
+              },
+              lastContactedAt: msgTimestamp,
+            },
+            options: {
+              duplicateHandling: "update",
+            },
+            actor: {
+              role: "system",
+              name: "WhatsApp Cloud API",
+            },
+          })
+
+          const lead = serviceResult.lead
+          if (lead) {
+            let leadNeedsSave = false
+            if (!lead.lastContactedAt || lead.lastContactedAt < msgTimestamp) {
+              lead.lastContactedAt = msgTimestamp
+              leadNeedsSave = true
+            }
+            if (!lead.lastInteractionAt || lead.lastInteractionAt < msgTimestamp) {
+              lead.lastInteractionAt = msgTimestamp
+              leadNeedsSave = true
+            }
+            if (!lead.lastActivityAt || lead.lastActivityAt < msgTimestamp) {
+              lead.lastActivityAt = msgTimestamp
+              leadNeedsSave = true
+            }
+            if (defaultWorkspaceId && !lead.workspaceId) {
+              lead.workspaceId = defaultWorkspaceId
+              leadNeedsSave = true
+            }
+            if (leadNeedsSave) {
+              await lead.save({ skipTenantFilter: true })
+            }
+          }
+
           // Save WhatsAppMessage
           const savedMsg = new WhatsAppMessage({
             tenantId,
-            ...(defaultWorkspaceId || lead.workspaceId ? { workspaceId: defaultWorkspaceId || lead.workspaceId } : {}),
-            leadId: lead._id,
-            phoneNumberId,
-            wabaId: integration.wabaId || "",
+            ...(defaultWorkspaceId || lead?.workspaceId ? { workspaceId: defaultWorkspaceId || lead.workspaceId } : {}),
+            leadId: lead ? lead._id : null,
+            normalizedPhone: normalizedSender || rawSender,
+            phoneNumberId: resolvedPhoneId || "whatsapp_cloud",
+            wabaId: wabaId || integration.wabaId || "",
             externalMessageId: msg.id,
             direction: "inbound",
             senderPhone: normalizedSender || rawSender,
-            recipientPhone: integration.displayPhoneNumber || phoneNumberId,
+            recipientPhone: integration.displayPhoneNumber || resolvedPhoneId,
             messageType,
             body: messageBody,
             status: "received",
@@ -449,25 +529,70 @@ async function processWebhookPayload(body = {}) {
           })
           await savedMsg.save({ skipTenantFilter: true })
 
+          // Record IntegrationEvent for Lead Feeds Event Ledger visibility
+          try {
+            const eventIdempotencyKey = `wa_cloud_${msg.id}`
+            await IntegrationEvent.findOneAndUpdate(
+              { tenantId, idempotencyKey: eventIdempotencyKey },
+              {
+                $setOnInsert: {
+                  tenantId,
+                  integrationId: integration._id,
+                  workspaceId: defaultWorkspaceId || lead?.workspaceId || null,
+                  integrationType: "whatsapp",
+                  idempotencyKey: eventIdempotencyKey,
+                  headers: webhookHeaders,
+                  rawPayload: msg,
+                  normalizedPayload: {
+                    leadId: lead?._id || null,
+                    source: "WhatsApp Cloud API",
+                    utmSource: waCloudAttr.resolved.utmSource,
+                    utmMedium: waCloudAttr.resolved.utmMedium,
+                    utmCampaign: waCloudAttr.resolved.utmCampaign,
+                    utmContent: waCloudAttr.resolved.utmContent,
+                    utmTerm: waCloudAttr.resolved.utmTerm,
+                    adId: waCloudAttr.resolved.adId,
+                  },
+                  source: "WhatsApp Cloud API",
+                  status: "processed",
+                  httpStatus: 200,
+                  result: {
+                    leadId: lead?._id || null,
+                    action: serviceResult.action,
+                    message: referral
+                      ? "Click-to-WhatsApp Ad lead captured"
+                      : "WhatsApp Cloud API message received",
+                  },
+                },
+              },
+              { upsert: true, new: true }
+            ).setOptions({ skipTenantFilter: true })
+          } catch (evtErr) {
+            console.warn(`[WhatsAppCloud] IntegrationEvent log notice for tenant ${tenantId}:`, evtErr.message)
+          }
+
           // Append to Lead Activity Timeline
-          const timelineActivity = new Activity({
-            tenantId,
-            ...(defaultWorkspaceId || lead.workspaceId ? { workspaceId: defaultWorkspaceId || lead.workspaceId } : {}),
-            leadId: lead._id,
-            type: "whatsapp.message_received",
-            actor: {
-              name: lead.name || "WhatsApp Contact",
-              role: "lead",
-            },
-            payload: {
-              messageId: msg.id,
-              text: messageBody,
-              direction: "inbound",
-              senderPhone: normalizedSender || rawSender,
-              messageType,
-            },
-          })
-          await timelineActivity.save({ skipTenantFilter: true })
+          if (lead) {
+            const timelineActivity = new Activity({
+              tenantId,
+              ...(defaultWorkspaceId || lead.workspaceId ? { workspaceId: defaultWorkspaceId || lead.workspaceId } : {}),
+              leadId: lead._id,
+              type: "whatsapp.message_received",
+              actor: {
+                name: lead.name || "WhatsApp Contact",
+                role: "lead",
+              },
+              payload: {
+                messageId: msg.id,
+                text: messageBody,
+                direction: "inbound",
+                senderPhone: normalizedSender || rawSender,
+                messageType,
+                ...(referral ? { referralHeadline: referral.headline, referralAdId: referral.source_id } : {}),
+              },
+            })
+            await timelineActivity.save({ skipTenantFilter: true })
+          }
 
           // Update integration intake stats
           integration.stats = integration.stats || {}
@@ -607,6 +732,7 @@ async function sendOutboundMessage({ tenantId, leadId, text, userId, userName, u
 
         const customError = new Error(userFriendlyMsg)
         customError.metaError = err
+        customError.code = err.code || null
         customError.statusCode = response.status || 400
         throw customError
       }
@@ -621,10 +747,12 @@ async function sendOutboundMessage({ tenantId, leadId, text, userId, userName, u
   const externalMessageId =
     metaResponse?.messages?.[0]?.id || `wamid.out.${Date.now()}`
 
-  // 4. Record outbound message in WhatsAppMessage
+  // 4. Record outbound message in WhatsAppMessage (preserve workspaceId & normalizedPhone parity)
   const outboundMessage = new WhatsAppMessage({
     tenantId,
+    ...(lead.workspaceId ? { workspaceId: lead.workspaceId } : {}),
     leadId: lead._id,
+    normalizedPhone: rawPhone,
     phoneNumberId: integration.phoneNumberId,
     wabaId: integration.wabaId || "",
     externalMessageId,
@@ -643,6 +771,7 @@ async function sendOutboundMessage({ tenantId, leadId, text, userId, userName, u
   // 5. Append outbound message to Lead Activity Timeline
   const activity = new Activity({
     tenantId,
+    ...(lead.workspaceId ? { workspaceId: lead.workspaceId } : {}),
     leadId: lead._id,
     type: "whatsapp.message_sent",
     actor: {
@@ -699,8 +828,18 @@ async function getTenantConfig(tenantId) {
   if (!integration) {
     return {
       configured: false,
+      active: false,
       tenantId,
       status: "inactive",
+      phoneNumberId: "",
+      phoneNumberIdMasked: "",
+      wabaId: "",
+      displayPhoneNumber: "",
+      hasAccessToken: false,
+      accessTokenMasked: "",
+      hasAppSecret: false,
+      appSecretMasked: "",
+      verifyToken: "",
     }
   }
 
@@ -709,24 +848,30 @@ async function getTenantConfig(tenantId) {
     creds = integration.getDecryptedCredentials()
   } catch (_) {}
 
+  const phoneNumberId = integration.phoneNumberId || ""
   return {
     configured: true,
+    active: integration.status === "active",
     id: integration._id,
     tenantId: integration.tenantId,
     name: integration.name,
     status: integration.status,
-    phoneNumberId: integration.phoneNumberId || "",
+    phoneNumberId,
+    phoneNumberIdMasked: phoneNumberId ? maskSecret(phoneNumberId) : "",
     wabaId: integration.wabaId || "",
     displayPhoneNumber: integration.displayPhoneNumber || "",
     hasAccessToken: Boolean(creds?.accessToken),
     accessTokenMasked: creds?.accessToken ? maskSecret(creds.accessToken) : "",
+    hasAppSecret: Boolean(creds?.appSecret),
+    appSecretMasked: creds?.appSecret ? maskSecret(creds.appSecret) : "",
+    verifyToken: creds?.verifyToken || "",
     stats: integration.stats || {},
     updatedAt: integration.updatedAt,
   }
 }
 
 /**
- * Super Admin: Assign or update a tenant's WhatsApp Cloud API credentials
+ * Super Admin / Tenant Admin: Assign or update a tenant's WhatsApp Cloud API credentials
  */
 async function saveTenantConfig(tenantId, payload = {}) {
   if (!tenantId) {
@@ -742,6 +887,8 @@ async function saveTenantConfig(tenantId, payload = {}) {
   const displayPhoneNumber = payload.displayPhoneNumber ? String(payload.displayPhoneNumber).trim() : ""
   const status = payload.status === "inactive" ? "inactive" : "active"
   const accessToken = payload.accessToken ? String(payload.accessToken).trim() : ""
+  const appSecret = payload.appSecret !== undefined ? String(payload.appSecret).trim() : undefined
+  const verifyToken = payload.verifyToken !== undefined ? String(payload.verifyToken).trim() : undefined
 
   // Ensure this phoneNumberId is not already assigned to another tenant
   const existingOther = await Integration.findOne({
@@ -764,6 +911,15 @@ async function saveTenantConfig(tenantId, payload = {}) {
     type: "whatsapp",
   }).setOptions({ skipTenantFilter: true })
 
+  let existingCreds = {}
+  if (integration) {
+    try {
+      existingCreds = integration.getDecryptedCredentials() || {}
+    } catch (_) {
+      existingCreds = {}
+    }
+  }
+
   if (!integration) {
     integration = new Integration({
       tenantId,
@@ -782,12 +938,17 @@ async function saveTenantConfig(tenantId, payload = {}) {
     integration.displayPhoneNumber = displayPhoneNumber
   }
 
-  if (accessToken) {
-    integration.setCredentials({
-      accessToken,
-      phoneNumberId,
-      wabaId,
-    })
+  const mergedCreds = {
+    ...existingCreds,
+    phoneNumberId,
+    wabaId,
+    ...(accessToken ? { accessToken } : {}),
+    ...(appSecret !== undefined && appSecret !== "" ? { appSecret } : {}),
+    ...(verifyToken !== undefined ? { verifyToken } : {}),
+  }
+
+  if (Object.keys(mergedCreds).length > 0) {
+    integration.setCredentials(mergedCreds)
   }
 
   await integration.save({ skipTenantFilter: true })
@@ -849,6 +1010,8 @@ module.exports = {
   updateGlobalConfig,
   verifyWebhookHandshake,
   verifyWebhookSignature,
+  getWebhookVerificationSecret,
+  findActiveTenantForWebhook,
   findActiveTenantByPhoneNumberId,
   processWebhookPayload,
   sendOutboundMessage,

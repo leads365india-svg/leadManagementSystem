@@ -227,6 +227,9 @@ async function createOrMergeLead({
           "campaignId",
           "campaignName",
           "formId",
+          "adHeadline",
+          "ctwaClid",
+          "ctwaReferral",
         ]
         let metaChanged = false
         for (const mk of mirrorKeys) {

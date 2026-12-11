@@ -379,6 +379,44 @@ export default function LeadFeedsClient() {
   const [copiedEventPayload, setCopiedEventPayload] = useState(false)
 
   // ==========================================
+  // Official WhatsApp Cloud API State (Multi-Tenant + Click-to-WhatsApp Ads)
+  // ==========================================
+  const [whatsAppCloudData, setWhatsAppCloudData] = useState({
+    configured: false,
+    active: false,
+    status: "inactive",
+    displayPhoneNumber: "",
+    phoneNumberIdMasked: "",
+    wabaId: "",
+    hasAccessToken: false,
+    accessTokenMasked: "",
+    hasAppSecret: false,
+    appSecretMasked: "",
+    hasGlobalAppSecret: false,
+    verifyToken: "",
+    webhookUrl: "",
+    tenantWebhookUrl: "",
+    stats: {},
+  })
+  const [loadingWhatsAppCloud, setLoadingWhatsAppCloud] = useState(false)
+  const [savingWhatsAppCloud, setSavingWhatsAppCloud] = useState(false)
+  const [disconnectingWhatsAppCloud, setDisconnectingWhatsAppCloud] = useState(false)
+  const [showWaCloudToken, setShowWaCloudToken] = useState(false)
+  const [showWaCloudSecret, setShowWaCloudSecret] = useState(false)
+  const [copiedWaCloudUrl, setCopiedWaCloudUrl] = useState(false)
+  const [copiedWaTenantUrl, setCopiedWaTenantUrl] = useState(false)
+  const [copiedWaVerifyToken, setCopiedWaVerifyToken] = useState(false)
+  const [whatsAppCloudForm, setWhatsAppCloudForm] = useState({
+    phoneNumberId: "",
+    wabaId: "",
+    displayPhoneNumber: "",
+    accessToken: "",
+    appSecret: "",
+    verifyToken: "",
+    status: "active",
+  })
+
+  // ==========================================
   // WhatsApp QR Sync State (Free Multi-Tenant Baileys Sync)
   // ==========================================
   const [whatsAppQrData, setWhatsAppQrData] = useState({
@@ -922,6 +960,105 @@ export default function LeadFeedsClient() {
   }
 
   // ==========================================
+  // Official WhatsApp Cloud API Helpers
+  // ==========================================
+  const loadWhatsAppCloudStatus = useCallback(async () => {
+    try {
+      setLoadingWhatsAppCloud(true)
+      const res = await apiClient.getWhatsAppCloudStatus()
+      if (res && res.success && res.data) {
+        setWhatsAppCloudData(res.data)
+        setWhatsAppCloudForm((prev) => ({
+          ...prev,
+          wabaId: res.data.wabaId || "",
+          displayPhoneNumber: res.data.displayPhoneNumber || "",
+          verifyToken: res.data.verifyToken || "",
+          status: res.data.status || "active",
+          accessToken: "",
+          appSecret: "",
+        }))
+      }
+    } catch (err) {
+      console.warn("Failed to load WhatsApp Cloud API status:", err)
+    } finally {
+      setLoadingWhatsAppCloud(false)
+    }
+  }, [])
+
+  const handleSaveWhatsAppCloud = async (e) => {
+    e.preventDefault()
+    if (!whatsAppCloudForm.phoneNumberId.trim()) {
+      toast.error("Phone Number ID is required")
+      return
+    }
+    try {
+      setSavingWhatsAppCloud(true)
+      const payload = {
+        phoneNumberId: whatsAppCloudForm.phoneNumberId.trim(),
+        wabaId: whatsAppCloudForm.wabaId.trim(),
+        displayPhoneNumber: whatsAppCloudForm.displayPhoneNumber.trim(),
+        status: whatsAppCloudForm.status,
+      }
+      if (whatsAppCloudForm.accessToken.trim()) {
+        payload.accessToken = whatsAppCloudForm.accessToken.trim()
+      }
+      if (whatsAppCloudForm.appSecret.trim()) {
+        payload.appSecret = whatsAppCloudForm.appSecret.trim()
+      }
+      if (whatsAppCloudForm.verifyToken.trim()) {
+        payload.verifyToken = whatsAppCloudForm.verifyToken.trim()
+      }
+
+      const res = await apiClient.connectWhatsAppCloud(payload)
+      if (res && res.success && res.data) {
+        setWhatsAppCloudData(res.data)
+        setWhatsAppCloudForm((prev) => ({
+          ...prev,
+          phoneNumberId: "",
+          accessToken: "",
+          appSecret: "",
+          wabaId: res.data.wabaId || "",
+          displayPhoneNumber: res.data.displayPhoneNumber || "",
+          verifyToken: res.data.verifyToken || "",
+          status: res.data.status || "active",
+        }))
+        toast.success("WhatsApp Cloud API configuration saved!")
+      } else {
+        toast.error(res?.error || "Failed to save WhatsApp Cloud API configuration")
+      }
+    } catch (err) {
+      toast.error(err.message || "Failed to save WhatsApp Cloud API configuration")
+    } finally {
+      setSavingWhatsAppCloud(false)
+    }
+  }
+
+  const handleDisconnectWhatsAppCloud = async () => {
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm(
+        "Unlink Official WhatsApp Cloud API for this organization? Incoming Cloud API webhooks will stop routing until reconnected."
+      )
+    ) {
+      return
+    }
+    try {
+      setDisconnectingWhatsAppCloud(true)
+      const res = await apiClient.disconnectWhatsAppCloud()
+      if (res && res.success) {
+        toast.success("WhatsApp Cloud API unlinked")
+        await loadWhatsAppCloudStatus()
+      } else {
+        toast.error(res?.error || "Failed to disconnect WhatsApp Cloud API")
+      }
+    } catch (err) {
+      toast.error(err.message || "Failed to disconnect WhatsApp Cloud API")
+    } finally {
+      setDisconnectingWhatsAppCloud(false)
+    }
+  }
+
+  // ==========================================
   // WhatsApp QR Sync Helpers
   // ==========================================
   const loadWhatsAppQrStatus = useCallback(async () => {
@@ -1160,6 +1297,7 @@ export default function LeadFeedsClient() {
         loadDirectoryStatus("99acres"),
         loadDirectoryStatus("housing"),
         loadDirectoryStatus("yellowpages"),
+        loadWhatsAppCloudStatus(),
         loadWhatsAppQrStatus(),
         loadEvents(),
       ])
@@ -1174,7 +1312,7 @@ export default function LeadFeedsClient() {
     } finally {
       setRefreshingAll(false)
     }
-  }, [loadSettings, fetchWebsiteIntegrations, loadIndiaMartStatus, loadMetaStatus, loadGoogleStatus, loadGenericStatus, loadDirectoryStatus, loadWhatsAppQrStatus, loadEvents])
+  }, [loadSettings, fetchWebsiteIntegrations, loadIndiaMartStatus, loadMetaStatus, loadGoogleStatus, loadGenericStatus, loadDirectoryStatus, loadWhatsAppCloudStatus, loadWhatsAppQrStatus, loadEvents])
 
   useEffect(() => {
     if (activeTab === "overview") {
@@ -1186,6 +1324,8 @@ export default function LeadFeedsClient() {
       loadIndiaMartStatus()
     } else if (activeTab === "meta") {
       loadMetaStatus()
+    } else if (activeTab === "whatsapp-cloud") {
+      loadWhatsAppCloudStatus()
     } else if (activeTab === "google") {
       loadGoogleStatus()
     } else if (activeTab === "generic") {
@@ -1195,7 +1335,7 @@ export default function LeadFeedsClient() {
     } else if (activeTab === "events") {
       loadEvents()
     }
-  }, [activeTab, loadAllStatuses, loadSettings, fetchWebsiteIntegrations, loadIndiaMartStatus, loadMetaStatus, loadGoogleStatus, loadGenericStatus, loadDirectoryStatus, loadEvents])
+  }, [activeTab, loadAllStatuses, loadSettings, fetchWebsiteIntegrations, loadIndiaMartStatus, loadMetaStatus, loadWhatsAppCloudStatus, loadGoogleStatus, loadGenericStatus, loadDirectoryStatus, loadEvents])
 
   // Save Website changes
   const handleSaveWebsite = async () => {
@@ -1653,6 +1793,18 @@ export default function LeadFeedsClient() {
       setCopiedMetaVerifyToken(true)
       setTimeout(() => setCopiedMetaVerifyToken(false), 2500)
       toast.success("Meta Verify Token copied to clipboard")
+    } else if (type === "waCloudUrl") {
+      setCopiedWaCloudUrl(true)
+      setTimeout(() => setCopiedWaCloudUrl(false), 2500)
+      toast.success("WhatsApp Central Webhook URL copied to clipboard")
+    } else if (type === "waTenantUrl") {
+      setCopiedWaTenantUrl(true)
+      setTimeout(() => setCopiedWaTenantUrl(false), 2500)
+      toast.success("Tenant WhatsApp Webhook URL copied to clipboard")
+    } else if (type === "waVerifyToken") {
+      setCopiedWaVerifyToken(true)
+      setTimeout(() => setCopiedWaVerifyToken(false), 2500)
+      toast.success("WhatsApp Verify Token copied to clipboard")
     } else if (type === "snippet") {
       setCopiedSnippet(true)
       setTimeout(() => setCopiedSnippet(false), 2500)
@@ -1961,6 +2113,32 @@ export default function LeadFeedsClient() {
               : (metaData.status === "error" || metaData.reconnectNeeded || !metaData.subscribed)
               ? "Action Needed"
               : "Connected"}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("whatsapp-cloud")}
+          className={`flex items-center space-x-1.5 py-2.5 px-3 text-xs sm:text-[13px] font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === "whatsapp-cloud"
+              ? "border-emerald-600 text-emerald-700 bg-emerald-50/40 rounded-t-lg"
+              : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
+          }`}
+        >
+          <MessageSquare className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+          <span>WhatsApp Cloud API</span>
+          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+            whatsAppCloudData.active
+              ? "bg-emerald-100 text-emerald-800"
+              : whatsAppCloudData.configured
+              ? "bg-amber-100 text-amber-800"
+              : "bg-slate-200 text-slate-600"
+          }`}>
+            {whatsAppCloudData.active
+              ? "Active"
+              : whatsAppCloudData.configured
+              ? "Paused"
+              : "Not Configured"}
           </span>
         </button>
 
@@ -4149,6 +4327,350 @@ export default function LeadFeedsClient() {
                 <div className="flex justify-between">
                   <span className="text-slate-500">Duplicate Check:</span>
                   <span className="font-semibold text-slate-800">Auto-Deduplicated</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================
+          TAB 3B: OFFICIAL WHATSAPP CLOUD API (CLICK-TO-WHATSAPP ADS & DIRECT REPLY)
+      ======================================================== */}
+      {activeTab === "whatsapp-cloud" && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+          <div className="lg:col-span-2 space-y-6">
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="p-6 bg-emerald-50/40 border-b border-emerald-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-4">
+                  <div className="w-12 h-12 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-bold shadow-sm shrink-0">
+                    <MessageSquare className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      <h2 className="text-base font-bold text-slate-900">Official WhatsApp Cloud API</h2>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                          whatsAppCloudData.active
+                            ? "bg-emerald-100 text-emerald-800"
+                            : whatsAppCloudData.configured
+                            ? "bg-amber-100 text-amber-800"
+                            : "bg-slate-200 text-slate-700"
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            whatsAppCloudData.active
+                              ? "bg-emerald-500 animate-pulse"
+                              : whatsAppCloudData.configured
+                              ? "bg-amber-500"
+                              : "bg-slate-400"
+                          }`}
+                        />
+                        {whatsAppCloudData.active
+                          ? "Active & Connected"
+                          : whatsAppCloudData.configured
+                          ? "Paused (Inactive)"
+                          : "Not Configured"}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-1">
+                      Capture Click-to-WhatsApp Ads (<code className="font-mono">msg.referral</code> UTMs) and reply directly from the CRM Lead Detail Drawer.
+                    </p>
+                  </div>
+                </div>
+
+                {whatsAppCloudData.configured && (
+                  <button
+                    type="button"
+                    onClick={handleDisconnectWhatsAppCloud}
+                    disabled={disconnectingWhatsAppCloud}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{disconnectingWhatsAppCloud ? "Disconnecting..." : "Disconnect"}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="p-6 space-y-6">
+                {/* Webhook URLs & Verify Token */}
+                <div className="space-y-3 bg-slate-50 p-4 rounded-xl border border-slate-200 font-mono text-xs">
+                  <div className="font-sans text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                    <span>Webhook Endpoints &amp; Verification</span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
+                    <div className="min-w-0 flex-1">
+                      <span className="text-slate-400">Tenant Webhook URL (Per-Tenant Meta App): </span>
+                      <span className="font-semibold text-slate-900 select-all break-all">
+                        {whatsAppCloudData.tenantWebhookUrl || `${API_BASE_URL}/integrations/webhooks/whatsapp`}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        copyToClipboard(
+                          whatsAppCloudData.tenantWebhookUrl || `${API_BASE_URL}/integrations/webhooks/whatsapp`,
+                          "waTenantUrl"
+                        )
+                      }
+                      className="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-sans text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      {copiedWaTenantUrl ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedWaTenantUrl ? "Copied" : "Copy"}</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
+                    <div className="min-w-0 flex-1">
+                      <span className="text-slate-400">Central Webhook URL (Shared Meta App): </span>
+                      <span className="font-semibold text-slate-900 select-all break-all">
+                        {whatsAppCloudData.webhookUrl || `${API_BASE_URL}/integrations/webhooks/whatsapp`}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        copyToClipboard(
+                          whatsAppCloudData.webhookUrl || `${API_BASE_URL}/integrations/webhooks/whatsapp`,
+                          "waCloudUrl"
+                        )
+                      }
+                      className="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-sans text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      {copiedWaCloudUrl ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedWaCloudUrl ? "Copied" : "Copy"}</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
+                    <div className="min-w-0 flex-1">
+                      <span className="text-slate-400">Verify Token: </span>
+                      <span className="font-semibold text-slate-900 select-all break-all">
+                        {whatsAppCloudData.verifyToken || "leadflow_whatsapp_verify_token_2026"}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        copyToClipboard(
+                          whatsAppCloudData.verifyToken || "leadflow_whatsapp_verify_token_2026",
+                          "waVerifyToken"
+                        )
+                      }
+                      className="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-sans text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      {copiedWaVerifyToken ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedWaVerifyToken ? "Copied" : "Copy"}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Credentials Form */}
+                <form onSubmit={handleSaveWhatsAppCloud} className="space-y-4 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Phone Number ID <span className="text-rose-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={whatsAppCloudForm.phoneNumberId}
+                        onChange={(e) => setWhatsAppCloudForm({ ...whatsAppCloudForm, phoneNumberId: e.target.value })}
+                        placeholder={
+                          whatsAppCloudData.phoneNumberIdMasked
+                            ? `Configured (${whatsAppCloudData.phoneNumberIdMasked}) — re-enter ID to update`
+                            : "e.g. 100609346426745"
+                        }
+                        className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 font-mono text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        WABA ID (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={whatsAppCloudForm.wabaId}
+                        onChange={(e) => setWhatsAppCloudForm({ ...whatsAppCloudForm, wabaId: e.target.value })}
+                        placeholder="e.g. 104593847291039"
+                        className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 font-mono text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Display Phone Number
+                      </label>
+                      <input
+                        type="text"
+                        value={whatsAppCloudForm.displayPhoneNumber}
+                        onChange={(e) =>
+                          setWhatsAppCloudForm({ ...whatsAppCloudForm, displayPhoneNumber: e.target.value })
+                        }
+                        placeholder="e.g. +91 98765 43210"
+                        className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Connection Status
+                      </label>
+                      <select
+                        value={whatsAppCloudForm.status}
+                        onChange={(e) => setWhatsAppCloudForm({ ...whatsAppCloudForm, status: e.target.value })}
+                        className="w-full bg-white border border-slate-200 rounded-lg p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                      >
+                        <option value="active">Active (Receive &amp; Reply)</option>
+                        <option value="inactive">Inactive (Paused)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Permanent System User Access Token {whatsAppCloudData.hasAccessToken ? `(${whatsAppCloudData.accessTokenMasked})` : ""}
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showWaCloudToken ? "text" : "password"}
+                        value={whatsAppCloudForm.accessToken}
+                        onChange={(e) => setWhatsAppCloudForm({ ...whatsAppCloudForm, accessToken: e.target.value })}
+                        placeholder={
+                          whatsAppCloudData.hasAccessToken
+                            ? "Configured — leave blank to keep existing encrypted token"
+                            : "EAABw... (whatsapp_business_messaging permission)"
+                        }
+                        className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 pr-10 font-mono text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowWaCloudToken((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        {showWaCloudToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Meta App Secret (Optional per-tenant override)
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showWaCloudSecret ? "text" : "password"}
+                          value={whatsAppCloudForm.appSecret}
+                          onChange={(e) => setWhatsAppCloudForm({ ...whatsAppCloudForm, appSecret: e.target.value })}
+                          placeholder={
+                            whatsAppCloudData.hasAppSecret
+                              ? `Configured (${whatsAppCloudData.appSecretMasked})`
+                              : "Leave blank to use Central Meta App Secret"
+                          }
+                          className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 pr-10 font-mono text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowWaCloudSecret((v) => !v)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        >
+                          {showWaCloudSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Custom Verify Token (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={whatsAppCloudForm.verifyToken}
+                        onChange={(e) => setWhatsAppCloudForm({ ...whatsAppCloudForm, verifyToken: e.target.value })}
+                        placeholder="Leave blank for global verify token"
+                        className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 font-mono text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2">
+                    <button
+                      type="submit"
+                      disabled={savingWhatsAppCloud || loadingWhatsAppCloud}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                    >
+                      {savingWhatsAppCloud ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5" />
+                      )}
+                      <span>{savingWhatsAppCloud ? "Saving..." : "Save Cloud API Settings"}</span>
+                    </button>
+                  </div>
+                </form>
+
+                {/* CTWA Attribution Callout */}
+                <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 text-[11px] text-emerald-950 space-y-1">
+                  <div className="font-bold">Click-to-WhatsApp Ads (CTWA) Automatic UTM Attribution</div>
+                  <p>
+                    Inbound messages triggered from Facebook/Instagram Click-to-WhatsApp ads automatically capture{" "}
+                    <code className="font-mono">msg.referral</code> fields: <code className="font-mono">utm_source=&quot;whatsapp_ads&quot;</code>,{" "}
+                    <code className="font-mono">utm_medium=&quot;ctwa_ad&quot;</code>, <code className="font-mono">referral.headline</code> &rarr;{" "}
+                    <code className="font-mono">utm_campaign</code>, <code className="font-mono">referral.source_id</code> &rarr;{" "}
+                    <code className="font-mono">utm_content</code>, and <code className="font-mono">referral.ctwa_clid</code> &rarr;{" "}
+                    <code className="font-mono">fbclid</code>, updating repeat ad clicks automatically.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Sidebar Metrics */}
+          <div className="space-y-6">
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-5">
+              <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+                <div className="flex items-center gap-2">
+                  <MessageSquare className="w-4 h-4 text-emerald-600" />
+                  <h3 className="text-sm font-bold text-slate-900">WhatsApp Cloud Metrics</h3>
+                </div>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                  Cloud API
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-100">
+                  <div className="text-[11px] font-medium text-slate-500 uppercase">Received</div>
+                  <div className="text-2xl font-bold text-slate-900 mt-1">
+                    {whatsAppCloudData.stats?.totalReceived || 0}
+                  </div>
+                </div>
+                <div className="p-3.5 bg-emerald-50/50 rounded-xl border border-emerald-100">
+                  <div className="text-[11px] font-medium text-emerald-700 uppercase">Processed / Sent</div>
+                  <div className="text-2xl font-bold text-emerald-700 mt-1">
+                    {whatsAppCloudData.stats?.totalSuccess || 0}
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-4 bg-slate-50 rounded-xl text-xs space-y-2">
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Display Number:</span>
+                  <span className="font-semibold text-slate-800 truncate">
+                    {whatsAppCloudData.displayPhoneNumber || "Not set"}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">CRM Direct Replies:</span>
+                  <span className={`font-semibold ${whatsAppCloudData.active ? "text-emerald-700" : "text-slate-500"}`}>
+                    {whatsAppCloudData.active ? "Enabled in Lead Drawer" : "Mirror Only"}
+                  </span>
                 </div>
               </div>
             </div>

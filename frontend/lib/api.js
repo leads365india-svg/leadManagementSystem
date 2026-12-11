@@ -360,7 +360,7 @@ class ApiClient {
     return this.request(`/leads/${leadId}/activities${queryString ? `?${queryString}` : ""}`)
   }
 
-  // --- Lead WhatsApp Cloud API Messaging ---
+  // --- Lead WhatsApp Cloud API Messaging & Tenant Config ---
   async getLeadWhatsAppMessages(leadId) {
     return this.request(`/leads/${leadId}/whatsapp-messages`)
   }
@@ -369,6 +369,24 @@ class ApiClient {
     return this.request(`/leads/${leadId}/whatsapp-messages`, {
       method: "POST",
       body: JSON.stringify({ message }),
+    })
+  }
+
+  async getWhatsAppCloudStatus() {
+    return this.request("/integrations/whatsapp-cloud/status")
+  }
+
+  async connectWhatsAppCloud(payload) {
+    return this.request("/integrations/whatsapp-cloud/connect", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    })
+  }
+
+  async disconnectWhatsAppCloud() {
+    return this.request("/integrations/whatsapp-cloud/disconnect", {
+      method: "POST",
+      body: JSON.stringify({}),
     })
   }
 

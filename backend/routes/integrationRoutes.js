@@ -142,13 +142,23 @@ router.post("/webhooks/shopify", webhookLimiter, handleShopifyWebhook)
 router.post("/shopify/connect", authenticate, requireAccountAdmin, connectShopifyIntegration)
 router.get("/shopify/status", authenticate, getShopifyStatus)
 
-// 9c. Central Multi-Tenant WhatsApp Cloud API Webhook Endpoints
+// 9c. Central & Per-Tenant Multi-Tenant WhatsApp Cloud API Webhook & Management Endpoints
 const {
   handleWhatsAppWebhookHandshake,
   handleWhatsAppWebhookNotification,
 } = require("../controllers/whatsappWebhookController")
+const {
+  getTenantWhatsAppCloudStatus,
+  connectTenantWhatsAppCloud,
+  disconnectTenantWhatsAppCloud,
+} = require("../controllers/whatsappController")
 router.get("/webhooks/whatsapp", handleWhatsAppWebhookHandshake)
 router.post("/webhooks/whatsapp", webhookLimiter, handleWhatsAppWebhookNotification)
+router.get("/webhooks/whatsapp/:tenantId", handleWhatsAppWebhookHandshake)
+router.post("/webhooks/whatsapp/:tenantId", webhookLimiter, handleWhatsAppWebhookNotification)
+router.get("/whatsapp-cloud/status", authenticate, getTenantWhatsAppCloudStatus)
+router.post("/whatsapp-cloud/connect", authenticate, requireAccountAdmin, connectTenantWhatsAppCloud)
+router.post("/whatsapp-cloud/disconnect", authenticate, requireAccountAdmin, disconnectTenantWhatsAppCloud)
 
 // 9d. Free Multi-Tenant WhatsApp Web QR Sync Endpoints (Baileys)
 const {

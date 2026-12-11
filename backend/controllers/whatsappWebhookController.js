@@ -10,11 +10,13 @@ const whatsappService = require("../services/whatsappService")
 
 /**
  * GET /api/integrations/webhooks/whatsapp
+ * GET /api/integrations/webhooks/whatsapp/:tenantId
  * Answers Meta's verification handshake challenge
  */
 const handleWhatsAppWebhookHandshake = async (req, res) => {
   try {
-    const handshake = await whatsappService.verifyWebhookHandshake(req.query)
+    const scopedTenantId = req.params?.tenantId || null
+    const handshake = await whatsappService.verifyWebhookHandshake(req.query, scopedTenantId)
 
     if (handshake.isValid) {
       // Must respond with the raw challenge string as text/plain HTTP 200
@@ -30,16 +32,18 @@ const handleWhatsAppWebhookHandshake = async (req, res) => {
 
 /**
  * POST /api/integrations/webhooks/whatsapp
- * Central webhook ingest for all tenant WhatsApp numbers
+ * POST /api/integrations/webhooks/whatsapp/:tenantId
+ * Central or per-tenant webhook ingest for WhatsApp Business numbers
  */
 const handleWhatsAppWebhookNotification = async (req, res) => {
   const body = req.body || {}
   const signature = req.headers["x-hub-signature-256"]
+  const scopedTenantId = req.params?.tenantId || null
 
   // 1. Fail closed unless App Secret is configured AND X-Hub-Signature-256 validates cryptographically
   try {
-    const globalConfig = await whatsappService.getGlobalConfig()
-    if (!globalConfig.appSecret) {
+    const appSecret = await whatsappService.getWebhookVerificationSecret(scopedTenantId)
+    if (!appSecret) {
       return res.status(403).json({
         success: false,
         error: "Forbidden: WhatsApp App Secret is not configured; webhook signature cannot be verified",
@@ -50,7 +54,7 @@ const handleWhatsAppWebhookNotification = async (req, res) => {
     const isAuthentic = whatsappService.verifyWebhookSignature(
       rawBody,
       signature,
-      globalConfig.appSecret
+      appSecret
     )
 
     if (!isAuthentic) {
@@ -65,9 +69,11 @@ const handleWhatsAppWebhookNotification = async (req, res) => {
   }
 
   // 2. Respond HTTP 200 immediately to prevent Meta webhook retry timeouts
-  // We process synchronously or quickly before ending, but ensure status 200 is always sent
   try {
-    const results = await whatsappService.processWebhookPayload(body)
+    const results = await whatsappService.processWebhookPayload(body, {
+      scopedTenantId,
+      headers: req.headers,
+    })
     return res.status(200).json({
       success: true,
       data: results,

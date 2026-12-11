@@ -7,6 +7,8 @@ import { useAuth } from "@/lib/auth-context"
 import { apiClient } from "@/lib/api"
 import { buildCustomDomainUrl } from "@/lib/domain"
 import PlanQuotaModal, { FALLBACK_PLANS, FEATURE_META } from "@/components/super-admin/plan-quota-modal"
+import WhatsAppGlobalModal from "@/components/super-admin/whatsapp-global-modal"
+import WhatsAppTenantModal from "@/components/super-admin/whatsapp-tenant-modal"
 import { toast } from "react-hot-toast"
 import {
   Building2,
@@ -35,6 +37,7 @@ import {
   Sparkles,
   Shield,
   Layers,
+  MessageSquare,
 } from "lucide-react"
 
 function matchesPlanFilter(account, filterValue) {
@@ -152,6 +155,8 @@ export default function SuperAdminDashboardPage() {
   const [isDeleting, setIsDeleting] = useState(false)
   const [isTrialModalOpen, setIsTrialModalOpen] = useState(false)
   const [trialTargetAccount, setTrialTargetAccount] = useState(null)
+  const [isWhatsAppGlobalOpen, setIsWhatsAppGlobalOpen] = useState(false)
+  const [whatsAppTargetAccount, setWhatsAppTargetAccount] = useState(null)
   const [trialAction, setTrialAction] = useState("plan")
 
   // Success Notification Banner State
@@ -1118,6 +1123,15 @@ Please sign in at the URL above to access your dedicated CRM pipeline.`
           </button>
 
           <button
+            type="button"
+            onClick={() => setIsWhatsAppGlobalOpen(true)}
+            className="inline-flex items-center space-x-2 px-3.5 py-2 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg shadow-2xs transition-colors cursor-pointer"
+          >
+            <MessageSquare className="w-4 h-4 text-emerald-600" />
+            <span>WhatsApp Cloud API</span>
+          </button>
+
+          <button
             onClick={() => {
               setFormData({
                 companyName: "",
@@ -1781,6 +1795,16 @@ Please sign in at the URL above to access your dedicated CRM pipeline.`
                               <ExternalLink className="w-3.5 h-3.5 text-emerald-600" />
                             </button>
                           )}
+
+                          <button
+                            type="button"
+                            onClick={() => setWhatsAppTargetAccount(account)}
+                            className="h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-all duration-150 hover:-translate-y-0.5 cursor-pointer text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100"
+                            title="WhatsApp Cloud API"
+                            aria-label="Configure WhatsApp Cloud API"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
+                          </button>
 
                           <button
                             type="button"
@@ -3018,6 +3042,20 @@ Please sign in at the URL above to access your dedicated CRM pipeline.`
           setTrialTargetAccount(null)
         }}
         onSuccess={handlePlanModalSuccess}
+      />
+
+      {/* --- MODAL 7: Global Meta WhatsApp Cloud API Webhook Setup --- */}
+      <WhatsAppGlobalModal
+        isOpen={isWhatsAppGlobalOpen}
+        onClose={() => setIsWhatsAppGlobalOpen(false)}
+      />
+
+      {/* --- MODAL 8: Per-Tenant WhatsApp Cloud API Credentials --- */}
+      <WhatsAppTenantModal
+        isOpen={Boolean(whatsAppTargetAccount)}
+        account={whatsAppTargetAccount}
+        onClose={() => setWhatsAppTargetAccount(null)}
+        onUpdated={() => loadAccounts(debouncedSearch, statusFilter, page, true, planFilter)}
       />
     </div>
   )
