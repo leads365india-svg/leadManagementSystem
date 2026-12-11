@@ -1824,6 +1824,7 @@ class ApiClient {
     return this.request(`/quotations/${quotationId}/send`, {
       method: "POST",
       body: JSON.stringify(payload),
+      timeoutMs: 20000,
     })
   }
 
@@ -1898,6 +1899,7 @@ class ApiClient {
     return this.request("/email-config/test", {
       method: "POST",
       body: JSON.stringify(payload),
+      timeoutMs: 20000,
     })
   }
 
@@ -2363,6 +2365,7 @@ class ApiClient {
     return this.request(`/inventory/invoices/${encodeURIComponent(id)}/send`, {
       method: "POST",
       body: JSON.stringify({ channel, ...(extra || {}) }),
+      timeoutMs: 20000,
     })
   }
 

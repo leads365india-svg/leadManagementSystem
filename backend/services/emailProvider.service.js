@@ -1,30 +1,152 @@
 const nodemailer = require("nodemailer")
 const TenantEmailConfig = require("../models/TenantEmailConfig")
 const { encrypt, decrypt } = require("../utils/cryptoUtils")
+const { getTenantContext } = require("../middleware/tenantContext")
 
 /**
  * Email Provider Service - Phase 3: Tenant Email Provider Integration
- * 
+ *
  * Manages tenant-specific SMTP dispatch with:
  * 1. AES-256-GCM credential decryption.
- * 2. Secure PDF attachment handling.
- * 3. Provider Message-ID capture.
- * 4. Failure handling and retry resilience.
- * 5. Simulation / fallback mode for test environments.
+ * 2. Strict socket/connection/greeting timeouts so blocked ports fail fast (~8s).
+ * 3. Actionable diagnostics for blocked SMTP ports or unconfigured/disabled SMTP.
+ * 4. Simulation / fallback mode for test environments (`leads365-test`).
  */
+
+const SMTP_TIMEOUTS = {
+  connectionTimeout: 8000,
+  greetingTimeout: 8000,
+  socketTimeout: 10000,
+}
+
+function createSmtpTransport({ host, port = 587, secure = false, user = "", pass = "" }) {
+  const numericPort = Number(port) || 587
+  const resolvedSecure = Boolean(secure)
+
+  return nodemailer.createTransport({
+    host: String(host || "").trim(),
+    port: numericPort,
+    secure: resolvedSecure,
+    auth: {
+      user: String(user || "").trim(),
+      pass: String(pass || ""),
+    },
+    ...SMTP_TIMEOUTS,
+    tls: {
+      rejectUnauthorized: process.env.NODE_ENV === "production",
+      minVersion: "TLSv1.2",
+    },
+  })
+}
+
+function formatSmtpTransportError(err, { host = "", port = 587 } = {}) {
+  const rawMessage = String(err?.message || "Unknown SMTP error")
+  const code = String(err?.code || "").toUpperCase()
+  const lower = rawMessage.toLowerCase()
+
+  const isAuthFailure =
+    code === "EAUTH" ||
+    err?.responseCode === 535 ||
+    err?.responseCode === 534 ||
+    lower.includes("invalid login") ||
+    lower.includes("username and password not accepted") ||
+    lower.includes("authentication failed")
+
+  if (isAuthFailure) {
+    const authErr = new Error(
+      `SMTP authentication failed for ${host || "server"}:${port}. Please verify your SMTP username and password / app password.`
+    )
+    authErr.statusCode = 400
+    authErr.code = "SMTP_AUTH_FAILED"
+    authErr.originalError = err
+    return authErr
+  }
+
+  const isTimeoutOrBlocked =
+    code === "ETIMEDOUT" ||
+    code === "ESOCKET" ||
+    code === "ECONNREFUSED" ||
+    code === "ENOTFOUND" ||
+    code === "EHOSTUNREACH" ||
+    code === "ENETUNREACH" ||
+    code === "ECONNRESET" ||
+    lower.includes("timeout") ||
+    lower.includes("timed out") ||
+    lower.includes("greeting never received") ||
+    lower.includes("connection closed") ||
+    lower.includes("econnrefused") ||
+    lower.includes("enotfound")
+
+  if (isTimeoutOrBlocked) {
+    const target = host ? `${host}:${port}` : `port ${port}`
+    const netErr = new Error(
+      `SMTP port blocked or unreachable from server. Try port 2525 or an HTTP email provider like Brevo/SendGrid. (${target}: ${rawMessage})`
+    )
+    netErr.statusCode = 502
+    netErr.code = "SMTP_UNREACHABLE"
+    netErr.originalError = err
+    return netErr
+  }
+
+  const wrapped = new Error(`Email provider transmission failed: ${rawMessage}`)
+  wrapped.statusCode = err?.statusCode || 502
+  wrapped.originalError = err
+  return wrapped
+}
+
+async function findTenantEmailConfigRecord(tenantId, options = {}) {
+  const cleanTenantId = String(tenantId).trim()
+  const ctx = getTenantContext()
+  const explicitWs = options.workspaceId || (ctx?.mode === "single_workspace" ? ctx.workspaceId : null)
+
+  if (explicitWs) {
+    const wsConfig = await TenantEmailConfig.findOne({
+      tenantId: cleanTenantId,
+      workspaceId: explicitWs,
+    })
+      .setOptions({ skipTenantFilter: true })
+      .lean()
+    if (wsConfig) return wsConfig
+  }
+
+  const orgConfig = await TenantEmailConfig.findOne({
+    tenantId: cleanTenantId,
+    $or: [{ workspaceId: null }, { workspaceId: { $exists: false } }],
+  })
+    .setOptions({ skipTenantFilter: true })
+    .lean()
+
+  if (orgConfig) return orgConfig
+
+  return TenantEmailConfig.findOne({ tenantId: cleanTenantId })
+    .setOptions({ skipTenantFilter: true })
+    .lean()
+}
 
 /**
  * Resolves active email configuration for a tenant.
  */
-async function getTenantEmailTransporter(tenantId) {
+async function getTenantEmailTransporter(tenantId, options = {}) {
   if (!tenantId) {
     throw new Error("tenantId is required to resolve email configuration")
   }
 
   const cleanTenantId = String(tenantId).trim()
-  const config = await TenantEmailConfig.findOne({ tenantId: cleanTenantId })
-    .setOptions({ skipTenantFilter: true })
-    .lean()
+  const config = await findTenantEmailConfigRecord(cleanTenantId, options)
+
+  // Tenant explicitly has a saved record that is disabled or missing host/sender
+  if (config && !config.isActive) {
+    return {
+      transporter: null,
+      senderName: config.senderName || "Leads365 CRM",
+      senderEmail: config.senderEmail || "",
+      replyToEmail: config.replyToEmail || config.senderEmail || "",
+      isConfigured: false,
+      disabled: true,
+      provider: "disabled",
+      templates: config.templates || {},
+    }
+  }
 
   // If tenant has an explicitly configured and active SMTP setup
   if (config && config.isActive && config.smtpHost && config.senderEmail) {
@@ -38,21 +160,18 @@ async function getTenantEmailTransporter(tenantId) {
         }
       }
 
-      const transporter = nodemailer.createTransport({
+      const transporter = createSmtpTransport({
         host: config.smtpHost,
         port: config.smtpPort || 587,
         secure: Boolean(config.smtpSecure),
-        auth: {
-          user: config.smtpUser || config.senderEmail,
-          pass: decryptedPassword,
-        },
-        tls: {
-          rejectUnauthorized: process.env.NODE_ENV === "production",
-        },
+        user: config.smtpUser || config.senderEmail,
+        pass: decryptedPassword,
       })
 
       return {
         transporter,
+        smtpHost: config.smtpHost,
+        smtpPort: config.smtpPort || 587,
         senderName: config.senderName || "Leads365 CRM",
         senderEmail: config.senderEmail,
         replyToEmail: config.replyToEmail || config.senderEmail,
@@ -74,25 +193,26 @@ async function getTenantEmailTransporter(tenantId) {
     }
   }
 
-  // Check if system-wide fallback SMTP is configured in environment
+  // Only consider env system fallback when caller didn't demand tenant live SMTP and tenant hasn't saved a config record
   const envHost = process.env.SMTP_HOST
   const envUser = process.env.SMTP_USER
   const envPass = process.env.SMTP_PASS
   const envFrom = process.env.SMTP_FROM || process.env.EMAIL_FROM
 
-  if (envHost && envUser && envPass) {
-    const transporter = nodemailer.createTransport({
+  if (!config && !options.requireLiveSmtp && envHost && envUser && envPass) {
+    const port = parseInt(process.env.SMTP_PORT || "587", 10)
+    const transporter = createSmtpTransport({
       host: envHost,
-      port: parseInt(process.env.SMTP_PORT || "587", 10),
+      port,
       secure: process.env.SMTP_SECURE === "true",
-      auth: {
-        user: envUser,
-        pass: envPass,
-      },
+      user: envUser,
+      pass: envPass,
     })
 
     return {
       transporter,
+      smtpHost: envHost,
+      smtpPort: port,
       senderName: process.env.SMTP_SENDER_NAME || "Leads365 System",
       senderEmail: envFrom || envUser,
       replyToEmail: envFrom || envUser,
@@ -102,13 +222,13 @@ async function getTenantEmailTransporter(tenantId) {
     }
   }
 
-  // Fallback: Test / Mock email provider for development and testing environments
   return {
     transporter: null,
     senderName: config?.senderName || "Leads365 CRM",
     senderEmail: config?.senderEmail || "no-reply@leads365.local",
     replyToEmail: config?.replyToEmail || "support@leads365.local",
     isConfigured: false,
+    disabled: Boolean(config && !config.isActive),
     provider: "simulated_smtp",
     templates: config?.templates || {},
   }
@@ -116,25 +236,18 @@ async function getTenantEmailTransporter(tenantId) {
 
 /**
  * Dispatches an email with optional PDF attachments.
- * 
- * @param {Object} options
- * @param {string} options.tenantId
- * @param {string} options.to
- * @param {string} options.subject
- * @param {string} options.body
- * @param {Array<{ filename: string, content: Buffer, contentType?: string }>} [options.attachments=[]]
- * @param {boolean} [options.requireLiveSmtp=false] - If true, throws if no live SMTP is configured
- * @returns {Promise<{ success: boolean, messageId: string, provider: string }>}
  */
 async function sendEmail({
   tenantId,
+  workspaceId = null,
   to,
   subject,
   body,
   attachments = [],
   requireLiveSmtp = false,
+  smtpOverrides = null,
 }) {
-  if (!to || !to.includes("@")) {
+  if (!to || !String(to).includes("@")) {
     const err = new Error(`Invalid recipient email address: '${to}'`)
     err.statusCode = 400
     throw err
@@ -146,11 +259,82 @@ async function sendEmail({
     throw err
   }
 
-  const { transporter, senderName, senderEmail, replyToEmail, isConfigured, provider } = await getTenantEmailTransporter(tenantId)
+  let resolved
+  if (smtpOverrides && typeof smtpOverrides === "object" && (smtpOverrides.smtpHost || smtpOverrides.host)) {
+    const overrideActive = smtpOverrides.isActive !== undefined
+      ? Boolean(smtpOverrides.isActive)
+      : smtpOverrides.enabled !== undefined
+      ? Boolean(smtpOverrides.enabled)
+      : true
+
+    if (!overrideActive) {
+      const err = new Error("SMTP is not configured or disabled for this organization.")
+      err.statusCode = 400
+      err.code = "EMAIL_NOT_CONFIGURED"
+      throw err
+    }
+
+    const host = String(smtpOverrides.smtpHost || smtpOverrides.host || "").trim()
+    const port = Number(smtpOverrides.smtpPort || smtpOverrides.port) || 587
+    const secure = Boolean(smtpOverrides.smtpSecure ?? smtpOverrides.secure)
+    const user = String(smtpOverrides.smtpUser || smtpOverrides.username || "").trim()
+    const senderEmail = String(smtpOverrides.senderEmail || user || "").trim().toLowerCase()
+    const senderName = String(smtpOverrides.senderName || "Leads365 CRM").trim()
+
+    if (!host || !senderEmail) {
+      const err = new Error("SMTP is not configured or disabled for this organization.")
+      err.statusCode = 400
+      err.code = "EMAIL_NOT_CONFIGURED"
+      throw err
+    }
+
+    let password = typeof smtpOverrides.smtpPassword === "string"
+      ? smtpOverrides.smtpPassword.trim()
+      : typeof smtpOverrides.password === "string"
+      ? smtpOverrides.password.trim()
+      : ""
+
+    if (!password && tenantId) {
+      const storedConfig = await findTenantEmailConfigRecord(tenantId, { workspaceId })
+      if (storedConfig?.smtpPasswordEncrypted) {
+        try {
+          password = decrypt(storedConfig.smtpPasswordEncrypted)
+        } catch (decErr) {
+          console.warn(`[EmailProvider] Could not decrypt stored SMTP password for test:`, decErr.message)
+        }
+      }
+    }
+
+    const isSimulatedHost = host.includes("leads365-test")
+    resolved = {
+      transporter: isSimulatedHost
+        ? null
+        : createSmtpTransport({
+            host,
+            port,
+            secure,
+            user: user || senderEmail,
+            pass: password,
+          }),
+      smtpHost: host,
+      smtpPort: port,
+      senderName,
+      senderEmail,
+      replyToEmail: smtpOverrides.replyToEmail || smtpOverrides.replyTo || senderEmail,
+      isConfigured: true,
+      provider: isSimulatedHost ? "simulated_smtp" : "smtp",
+    }
+  } else {
+    resolved = await getTenantEmailTransporter(tenantId, { workspaceId, requireLiveSmtp })
+  }
+
+  const { transporter, smtpHost, smtpPort, senderName, senderEmail, replyToEmail, isConfigured, provider } = resolved
 
   if (requireLiveSmtp && !isConfigured) {
-    const err = new Error("Email integration is not configured. Please configure SMTP in Settings before sending.")
-    err.statusCode = 422
+    const err = new Error(
+      "SMTP is not configured or disabled for this organization. Email integration is not configured. Please configure SMTP in Settings before sending."
+    )
+    err.statusCode = 400
     err.code = "EMAIL_NOT_CONFIGURED"
     throw err
   }
@@ -180,10 +364,11 @@ async function sendEmail({
         provider,
       }
     } catch (sendErr) {
-      const err = new Error(`Email provider transmission failed: ${sendErr.message}`)
-      err.originalError = sendErr
-      err.provider = provider
-      throw err
+      throw formatSmtpTransportError(sendErr, { host: smtpHost, port: smtpPort })
+    } finally {
+      try {
+        transporter.close()
+      } catch (_) {}
     }
   }
 
@@ -209,6 +394,9 @@ function decryptPassword(ciphertext) {
 }
 
 module.exports = {
+  SMTP_TIMEOUTS,
+  createSmtpTransport,
+  formatSmtpTransportError,
   getTenantEmailTransporter,
   sendEmail,
   encryptPassword,

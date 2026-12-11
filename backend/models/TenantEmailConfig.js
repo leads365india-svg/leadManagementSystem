@@ -119,7 +119,15 @@ Best regards,
         delete ret.__v
         // Never expose encrypted password to caller
         delete ret.smtpPasswordEncrypted
-        ret.hasPasswordConfigured = Boolean(doc.smtpPasswordEncrypted)
+        const hasPwd = Boolean(doc.smtpPasswordEncrypted)
+        ret.hasPassword = hasPwd
+        ret.hasPasswordConfigured = hasPwd
+        ret.host = ret.smtpHost || ""
+        ret.port = ret.smtpPort || 587
+        ret.secure = Boolean(ret.smtpSecure)
+        ret.username = ret.smtpUser || ""
+        ret.replyTo = ret.replyToEmail || ""
+        ret.enabled = Boolean(ret.isActive)
         return ret
       },
     },

@@ -46,24 +46,37 @@ export default function EmailIntegrationClient() {
     isActive: true,
   })
 
+  const hydrateConfigState = useCallback((res) => {
+    const cfg = res?.data?.config || res?.data || null
+    if (!cfg) return null
+    setConfig(cfg)
+    const resolvedActive =
+      cfg.isActive !== undefined
+        ? Boolean(cfg.isActive)
+        : cfg.enabled !== undefined
+        ? Boolean(cfg.enabled)
+        : true
+    setFormData({
+      provider: cfg.provider || "smtp",
+      smtpHost: cfg.smtpHost ?? cfg.host ?? "",
+      smtpPort: Number(cfg.smtpPort ?? cfg.port) || 587,
+      smtpSecure: Boolean(cfg.smtpSecure ?? cfg.secure),
+      smtpUser: cfg.smtpUser ?? cfg.username ?? "",
+      smtpPassword: "", // Never populate encrypted password
+      senderName: cfg.senderName || "",
+      senderEmail: cfg.senderEmail || "",
+      replyToEmail: cfg.replyToEmail ?? cfg.replyTo ?? "",
+      isActive: resolvedActive,
+    })
+    return cfg
+  }, [])
+
   const fetchEmailConfig = useCallback(async () => {
     try {
       setLoading(true)
       const res = await apiClient.getEmailConfig()
       if (res && res.success && res.data) {
-        setConfig(res.data)
-        setFormData({
-          provider: res.data.provider || "smtp",
-          smtpHost: res.data.smtpHost || "",
-          smtpPort: res.data.smtpPort || 587,
-          smtpSecure: !!res.data.smtpSecure,
-          smtpUser: res.data.smtpUser || "",
-          smtpPassword: "", // Do not populate encrypted password
-          senderName: res.data.senderName || "",
-          senderEmail: res.data.senderEmail || "",
-          replyToEmail: res.data.replyToEmail || "",
-          isActive: res.data.isActive !== undefined ? !!res.data.isActive : true,
-        })
+        hydrateConfigState(res)
       }
     } catch (err) {
       console.error("Failed to load email config:", err)
@@ -71,11 +84,13 @@ export default function EmailIntegrationClient() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [hydrateConfigState])
 
   useEffect(() => {
     fetchEmailConfig()
   }, [fetchEmailConfig])
+
+  const hasSavedPassword = Boolean(config?.hasPassword || config?.hasPasswordConfigured)
 
   const handleSaveConfig = async (e) => {
     e.preventDefault()
@@ -92,18 +107,22 @@ export default function EmailIntegrationClient() {
       setSaving(true)
       const payload = {
         ...formData,
+        smtpHost: formData.smtpHost.trim(),
         smtpPort: Number(formData.smtpPort) || 587,
+        smtpUser: formData.smtpUser.trim(),
+        senderName: formData.senderName.trim(),
+        senderEmail: formData.senderEmail.trim(),
+        replyToEmail: formData.replyToEmail.trim(),
       }
-      // If password was left blank, don't overwrite existing
-      if (!payload.smtpPassword) {
+      // If password was left blank, preserve existing encrypted password in DB
+      if (!payload.smtpPassword || !payload.smtpPassword.trim()) {
         delete payload.smtpPassword
       }
 
       const res = await apiClient.updateEmailConfig(payload)
       if (res && res.success) {
         toast.success("Email configuration saved securely (AES-256-GCM encrypted)")
-        setConfig(res.data)
-        setFormData((prev) => ({ ...prev, smtpPassword: "" }))
+        hydrateConfigState(res)
       } else {
         toast.error(res?.error || "Failed to save email settings")
         if (res?.code === "FEATURE_LOCKED_PLAN") setUpgradeModalOpen(true)
@@ -139,6 +158,7 @@ export default function EmailIntegrationClient() {
         smtpPassword: formData.smtpPassword || undefined,
         senderName: formData.senderName || undefined,
         senderEmail: formData.senderEmail || undefined,
+        isActive: formData.isActive,
       })
 
       if (res && res.success) {
@@ -283,22 +303,30 @@ export default function EmailIntegrationClient() {
               </div>
 
               <div className="space-y-1">
-                <label className="font-semibold text-slate-700 block">
-                  SMTP Password / API Key
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="font-semibold text-slate-700 block">
+                    SMTP Password / API Key
+                  </label>
+                  {hasSavedPassword && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                      <span>Password Saved</span>
+                    </span>
+                  )}
+                </div>
                 <div className="relative">
                   <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-3" />
                   <input
                     type="password"
                     value={formData.smtpPassword}
                     onChange={(e) => setFormData({ ...formData, smtpPassword: e.target.value })}
-                    placeholder={config?.hasPassword ? "•••••••• (Password stored securely)" : "Enter SMTP password or API token"}
+                    placeholder={hasSavedPassword ? "•••••••• (Password stored securely)" : "Enter SMTP password or API token"}
                     className="w-full pl-8 pr-3 py-2.5 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-600 font-mono"
                   />
                 </div>
-                {config?.hasPassword && (
-                  <span className="text-[10px] text-slate-400 block">
-                    Password already configured. Leave empty to keep existing password.
+                {hasSavedPassword && (
+                  <span className="text-[10px] text-slate-500 block">
+                    Password Saved in AES-256-GCM vault. Leave blank to keep existing password.
                   </span>
                 )}
               </div>
