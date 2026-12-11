@@ -10,6 +10,10 @@ const { normalizeSource } = require("../models/LeadSource")
 const { runWithTenantContext } = require("../middleware/tenantContext")
 const leadService = require("./leadService")
 const { hashApiKey, maskSecret } = require("../utils/cryptoUtils")
+const {
+  isUtmOrTrackingKey,
+  buildNonWebsiteLeadAttribution,
+} = require("../utils/leadAttribution")
 
 /**
  * Leads-365 CRM - Generic Connector Service (Phase 24)
@@ -61,8 +65,17 @@ function verifyGenericApiKey(incomingKey, expectedKey) {
  * @param {Array} [fieldMappings] - Optional custom field mappings configured on integration
  * @returns {object} Normalized lead fields
  */
-function normalizeGenericPayload(payload = {}, fieldMappings = []) {
+function normalizeGenericPayload(payload = {}, fieldMappingsOrIntegration = [], query = {}) {
   if (!payload || typeof payload !== "object") return {}
+
+  const isIntegrationObj =
+    fieldMappingsOrIntegration &&
+    !Array.isArray(fieldMappingsOrIntegration) &&
+    typeof fieldMappingsOrIntegration === "object"
+  const fieldMappings = isIntegrationObj
+    ? (fieldMappingsOrIntegration.fieldMapping || [])
+    : (Array.isArray(fieldMappingsOrIntegration) ? fieldMappingsOrIntegration : [])
+  const integrationObj = isIntegrationObj ? fieldMappingsOrIntegration : null
 
   // 1. Apply custom field mappings if defined
   const mappedPayload = { ...payload }
@@ -161,21 +174,66 @@ function normalizeGenericPayload(payload = {}, fieldMappings = []) {
     mappedPayload.leadSource ||
     mappedPayload.platform ||
     mappedPayload.utm_source ||
+    query?.utm_source ||
+    query?.utmSource ||
     ""
   if (rawSource) {
     source = String(rawSource).trim()
   }
 
-  // 9. Attribution Touch extraction
-  const utm_source = String(mappedPayload.utm_source || source || "").toLowerCase().trim()
-  const utm_medium = String(mappedPayload.utm_medium || mappedPayload.medium || "webhook").toLowerCase().trim()
-  const utm_campaign = String(mappedPayload.utm_campaign || mappedPayload.campaign || "").trim()
-  const utm_term = String(mappedPayload.utm_term || mappedPayload.term || "").trim()
-  const utm_content = String(mappedPayload.utm_content || mappedPayload.content || "").trim()
-  const gclid = String(mappedPayload.gclid || mappedPayload.gcl_id || "").trim()
-  const fbclid = String(mappedPayload.fbclid || "").trim()
-  const campaignId = String(mappedPayload.campaign_id || mappedPayload.campaignId || "").trim()
-  const adId = String(mappedPayload.ad_id || mappedPayload.adId || "").trim()
+  // 9. Attribution Touch extraction (explicit query/body UTMs + campaign/ad fallbacks)
+  const sourceTag = String(mappedPayload.source_tag || mappedPayload.sourceTag || "").trim()
+  const connectorSlug = String(
+    integrationObj?.settings?.slug ||
+    (integrationObj?.name ? integrationObj.name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") : "")
+  ).trim()
+  const campaignName = String(
+    mappedPayload.campaign_name ||
+    mappedPayload.campaignName ||
+    mappedPayload.campaign ||
+    mappedPayload.form_name ||
+    mappedPayload.formName ||
+    ""
+  ).trim()
+  const adName = String(mappedPayload.ad_name || mappedPayload.adName || "").trim()
+  const adIdRaw = String(mappedPayload.ad_id || mappedPayload.adId || "").trim()
+  const adSetId = String(mappedPayload.adset_id || mappedPayload.adSetId || mappedPayload.adsetId || "").trim()
+  const adsetName = String(mappedPayload.adset_name || mappedPayload.adsetName || mappedPayload.adSetName || "").trim()
+  const campaignIdRaw = String(mappedPayload.campaign_id || mappedPayload.campaignId || "").trim()
+  const formId = String(mappedPayload.form_id || mappedPayload.formId || "").trim()
+
+  const attr = buildNonWebsiteLeadAttribution(
+    { query, body: mappedPayload },
+    {
+      source: sourceTag || connectorSlug || String(source || "zapier").toLowerCase(),
+      medium: String(mappedPayload.medium || "webhook_feed").toLowerCase().trim(),
+      campaign: campaignName,
+      content: adName || adIdRaw || String(mappedPayload.content || "").trim(),
+      term: adsetName || adSetId || String(mappedPayload.term || "").trim(),
+      adId: adIdRaw,
+      adName,
+      adSetId,
+      adsetName,
+      campaignId: campaignIdRaw,
+      campaignName,
+      formId,
+      sourceTag,
+      gclid: String(mappedPayload.gclid || mappedPayload.gcl_id || "").trim(),
+      fbclid: String(mappedPayload.fbclid || "").trim(),
+      landingPage: "Generic Webhook Intake",
+    }
+  )
+
+  const utm_source = attr.payloadFields.utm_source || "generic"
+  const utm_medium = attr.payloadFields.utm_medium || "webhook_feed"
+  const utm_campaign = attr.payloadFields.utm_campaign
+  const utm_term = attr.payloadFields.utm_term
+  const utm_content = attr.payloadFields.utm_content
+  const utm_id = attr.payloadFields.utm_id
+  const gclid = attr.payloadFields.gclid
+  const fbclid = attr.payloadFields.fbclid
+  const campaignId = attr.payloadFields.campaignId
+  const adId = attr.payloadFields.adId
 
   // 10. Idempotency Key / Provider Lead ID
   const idempotencyKey = String(
@@ -197,9 +255,14 @@ function normalizeGenericPayload(payload = {}, fieldMappings = []) {
     "company", "company_name", "companyName", "organization", "org",
     "city", "location", "town",
     "message", "notes", "query", "description", "comment", "comments",
-    "source", "lead_source", "leadSource", "platform",
-    "utm_source", "utm_medium", "utm_campaign", "campaign", "utm_term", "term", "utm_content", "content",
+    "source", "lead_source", "leadSource", "platform", "source_tag", "sourceTag",
+    "utm_source", "utmSource", "utm_medium", "utmMedium", "medium",
+    "utm_campaign", "utmCampaign", "campaign", "campaign_name", "campaignName",
+    "utm_term", "utmTerm", "term", "utm_content", "utmContent", "content",
+    "utm_id", "utmId",
     "gclid", "gcl_id", "fbclid", "campaign_id", "campaignId", "ad_id", "adId",
+    "ad_name", "adName", "adset_id", "adSetId", "adsetId", "adset_name", "adsetName", "adSetName",
+    "form_id", "formId", "form_name", "formName",
     "idempotency_key", "idempotencyKey", "event_id", "eventId", "lead_id", "leadId", "id",
     "api_key", "apiKey", "key",
   ])
@@ -207,7 +270,7 @@ function normalizeGenericPayload(payload = {}, fieldMappings = []) {
   const customFields = {}
   const extraDetails = []
   for (const [k, v] of Object.entries(mappedPayload)) {
-    if (!knownKeys.has(k) && v !== undefined && v !== null && v !== "") {
+    if (!knownKeys.has(k) && !isUtmOrTrackingKey(k) && v !== undefined && v !== null && v !== "") {
       const stringVal = typeof v === "object" ? JSON.stringify(v) : String(v)
       customFields[k] = v
       extraDetails.push(`${k}: ${stringVal}`)
@@ -227,15 +290,19 @@ function normalizeGenericPayload(payload = {}, fieldMappings = []) {
     city,
     message,
     source,
-    utm_source: utm_source || "generic",
+    utm_source,
     utm_medium,
     utm_campaign,
     utm_term,
     utm_content,
+    utm_id,
     gclid,
     fbclid,
     campaignId,
     adId,
+    adSetId: attr.payloadFields.adSetId,
+    formId: attr.payloadFields.formId || "",
+    attributionMetadata: attr.metadataFields,
     idempotencyKey,
     customFields,
   }
@@ -254,10 +321,13 @@ function normalizeGenericPayload(payload = {}, fieldMappings = []) {
  */
 async function processGenericLead({
   payload = {},
+  query = {},
   integration,
   tenantId,
   headers = {},
   ip = "unknown",
+  isReplay = false,
+  existingEvent = null,
 }) {
   if (!tenantId) {
     return { success: false, status: 400, error: "Missing required tenant context" }
@@ -275,8 +345,7 @@ async function processGenericLead({
     }
 
     // 2. Normalize payload
-    const fieldMappings = integration?.fieldMapping || []
-    const normalized = normalizeGenericPayload(payload, fieldMappings)
+    const normalized = normalizeGenericPayload(payload, integration || [], query)
     const { idempotencyKey } = normalized
 
     // 3. Contact information validation (require email or phone)
@@ -288,8 +357,8 @@ async function processGenericLead({
       }
     }
 
-    // 4. Idempotency Check
-    if (idempotencyKey) {
+    // 4. Idempotency Check (skip when replaying)
+    if (idempotencyKey && !isReplay) {
       const existingLead = await Lead.findOne({
         tenantId,
         $or: [
@@ -310,18 +379,21 @@ async function processGenericLead({
       }
     }
 
-    // 5. Append-only IntegrationEvent ledger record
-    const event = new IntegrationEvent({
-      tenantId,
-      integrationId: integration?._id || null,
-      integrationType: "generic",
-      idempotencyKey: idempotencyKey || null,
-      headers,
-      rawPayload: payload,
-      source: normalized.source || "Generic Connector",
-      status: "received",
-    })
-    await event.save()
+    // 5. Append-only IntegrationEvent ledger record (reuse existing on replay)
+    let event = existingEvent
+    if (!event) {
+      event = new IntegrationEvent({
+        tenantId,
+        integrationId: integration?._id || null,
+        integrationType: "generic",
+        idempotencyKey: idempotencyKey || null,
+        headers,
+        rawPayload: payload,
+        source: normalized.source || "Generic Connector",
+        status: "received",
+      })
+      await event.save()
+    }
 
     // 6. Resolve Staff Assignment
     let assignedStaffId = "unassigned"
@@ -352,6 +424,7 @@ async function processGenericLead({
       ipAddress: ip,
       integrationId: integration?._id || null,
       customFields: normalized.customFields,
+      ...(normalized.attributionMetadata || {}),
     }
 
     const duplicateHandling = integration?.settings?.duplicateHandling || "update"
@@ -370,12 +443,15 @@ async function processGenericLead({
         gclid: normalized.gclid,
         fbclid: normalized.fbclid,
         campaignId: normalized.campaignId,
+        adSetId: normalized.adSetId,
         adId: normalized.adId,
+        formId: normalized.formId || undefined,
         utm_source: normalized.utm_source,
         utm_medium: normalized.utm_medium,
         utm_campaign: normalized.utm_campaign,
         utm_term: normalized.utm_term,
         utm_content: normalized.utm_content,
+        utm_id: normalized.utm_id,
         landingPage: "Generic Webhook Intake",
         referrer: headers["referer"] || headers["origin"] || "Webhook Connector",
         assignedTo,
@@ -386,6 +462,7 @@ async function processGenericLead({
       },
       options: {
         duplicateHandling,
+        isReplay: Boolean(isReplay),
       },
       actor: {
         role: "system",

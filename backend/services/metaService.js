@@ -10,6 +10,10 @@ const assignmentService = require("./assignmentService")
 const audit = require("./auditService")
 const { normalizeSource } = require("../models/LeadSource")
 const { runWithTenantContext } = require("../middleware/tenantContext")
+const {
+  isUtmOrTrackingKey,
+  buildNonWebsiteLeadAttribution,
+} = require("../utils/leadAttribution")
 
 /**
  * Leads-365 CRM - Meta (Facebook + Instagram) Lead Ads Service (Phase 12)
@@ -681,7 +685,7 @@ function mapMetaLeadToCrmPayload(metaLead = {}, integration = {}, adDetails = nu
   ])
   const customResponses = []
   for (const [key, val] of Object.entries(answers)) {
-    if (!standardKeys.has(key) && val) {
+    if (!standardKeys.has(key) && !isUtmOrTrackingKey(key) && val) {
       customResponses.push(`${key}: ${val}`)
     }
   }
@@ -715,6 +719,32 @@ function mapMetaLeadToCrmPayload(metaLead = {}, integration = {}, adDetails = nu
   const rawAdId = metaLead.ad_id && String(metaLead.ad_id).trim() !== "0" ? String(metaLead.ad_id).trim() : ""
   const resolvedFormId = metaLead.form_id ? String(metaLead.form_id).trim() : ""
   const resolvedPageId = metaLead.page_id ? String(metaLead.page_id).trim() : ""
+  const landingPage = `https://facebook.com/leadgen/${resolvedFormId}`
+
+  const attr = buildNonWebsiteLeadAttribution(
+    {
+      fieldData: metaLead.field_data,
+      trackingParameters: metaLead.tracking_parameters,
+      body: metaLead,
+    },
+    {
+      source: platformSource.toLowerCase(),
+      medium: "paid_social",
+      campaign: campaignName,
+      content: adName || rawAdId,
+      term: adsetName,
+      adId: rawAdId,
+      adName,
+      adSetId: adSetId ? String(adSetId) : "",
+      adsetName,
+      campaignId: campaignId ? String(campaignId) : "",
+      campaignName,
+      formId: resolvedFormId,
+      fbclid: rawAdId || metaLead.id || "",
+      landingPage,
+      referrer: platformSource === "Instagram" ? "https://www.instagram.com" : "https://www.facebook.com",
+    }
+  )
 
   return {
     name: (fullName || "Meta Lead").slice(0, 100),
@@ -724,16 +754,9 @@ function mapMetaLeadToCrmPayload(metaLead = {}, integration = {}, adDetails = nu
     city,
     message: message.slice(0, 2000),
     formId: resolvedFormId,
-    landingPage: `https://facebook.com/leadgen/${resolvedFormId}`,
-    utm_source: platformSource.toLowerCase(),
-    utm_medium: "paid_social",
-    utm_campaign: campaignName,
-    utm_content: adName,
-    utm_term: adsetName,
-    fbclid: rawAdId || metaLead.id,
-    adId: rawAdId,
-    adSetId: adSetId ? String(adSetId) : "",
-    campaignId: campaignId ? String(campaignId) : "",
+    landingPage,
+    referrer: platformSource === "Instagram" ? "https://www.instagram.com" : "https://www.facebook.com",
+    ...attr.payloadFields,
     platform: platformSource,
     metadata: {
       metaLeadId: metaLead.id,
@@ -747,6 +770,7 @@ function mapMetaLeadToCrmPayload(metaLead = {}, integration = {}, adDetails = nu
       adsetName,
       campaignId: campaignId || undefined,
       campaignName,
+      ...attr.metadataFields,
       isOrganic: typeof metaLead.is_organic === "boolean" ? metaLead.is_organic : undefined,
       createdTime: metaLead.created_time,
       receivedVia: "meta_lead_ads",
@@ -784,6 +808,8 @@ async function processMetaLeadIntake({
   adId,
   createdTime,
   customFetch = null,
+  prefetchedMetaLead = null,
+  isReplay = false,
 }) {
   if (!tenantId || !leadgenId) {
     throw new Error("Missing required tenantId or leadgenId for Meta lead intake")
@@ -836,7 +862,7 @@ async function processMetaLeadIntake({
     throw new Error(reason)
   }
 
-  if (!creds || !creds.pageAccessToken) {
+  if (!creds || (!creds.pageAccessToken && !prefetchedMetaLead)) {
     const reason = "Meta integration missing decrypted pageAccessToken. Reconnection required."
     markIntegrationReconnectState(integration, creds, reason)
     integration.stats.totalReceived = (integration.stats.totalReceived || 0) + 1
@@ -900,51 +926,53 @@ async function processMetaLeadIntake({
         }
       }
 
-      // 2. Fetch full lead payload from Meta Graph API
-      let metaLead = null
-      try {
-        metaLead = await fetchLeadgenDetails(cleanLeadgenId, creds.pageAccessToken, customFetch)
-      } catch (apiErr) {
-        // Check for token expiry / OAuthException (Code 190) or token/permission failure (210/200/10)
-        if (isTokenOrPermissionError(apiErr)) {
-          const isExpired = apiErr.metaCode === 190 || (apiErr.message && apiErr.message.includes("OAuthException"))
-          const reconnectMsg = isExpired
-            ? "Page access token expired or permissions revoked. Reconnection required."
-            : redactMetaSecrets(apiErr.message || "Invalid Meta Page token or missing permissions. Reconnection required.")
+      // 2. Fetch full lead payload from Meta Graph API (or use prefetched payload on replay)
+      let metaLead = prefetchedMetaLead ? { ...prefetchedMetaLead } : null
+      if (!metaLead) {
+        try {
+          metaLead = await fetchLeadgenDetails(cleanLeadgenId, creds.pageAccessToken, customFetch)
+        } catch (apiErr) {
+          // Check for token expiry / OAuthException (Code 190) or token/permission failure (210/200/10)
+          if (isTokenOrPermissionError(apiErr)) {
+            const isExpired = apiErr.metaCode === 190 || (apiErr.message && apiErr.message.includes("OAuthException"))
+            const reconnectMsg = isExpired
+              ? "Page access token expired or permissions revoked. Reconnection required."
+              : redactMetaSecrets(apiErr.message || "Invalid Meta Page token or missing permissions. Reconnection required.")
 
-          markIntegrationReconnectState(integration, creds, reconnectMsg)
-          integration.stats.totalReceived = (integration.stats.totalReceived || 0) + 1
-          integration.stats.totalErrors = (integration.stats.totalErrors || 0) + 1
-          integration.stats.lastReceivedAt = new Date()
-          integration.stats.lastErrorAt = new Date()
-          integration.stats.lastErrorMessage = reconnectMsg
-          await integration.save()
+            markIntegrationReconnectState(integration, creds, reconnectMsg)
+            integration.stats.totalReceived = (integration.stats.totalReceived || 0) + 1
+            integration.stats.totalErrors = (integration.stats.totalErrors || 0) + 1
+            integration.stats.lastReceivedAt = new Date()
+            integration.stats.lastErrorAt = new Date()
+            integration.stats.lastErrorMessage = reconnectMsg
+            await integration.save()
 
-          if (event) {
-            event.status = "failed"
-            event.httpStatus = apiErr.status || (isExpired ? 401 : 403)
-            event.errorMessage = isExpired ? "Meta Page access token expired. Reconnect needed." : reconnectMsg
-            await event.save()
+            if (event) {
+              event.status = "failed"
+              event.httpStatus = apiErr.status || (isExpired ? 401 : 403)
+              event.errorMessage = isExpired ? "Meta Page access token expired. Reconnect needed." : reconnectMsg
+              await event.save()
+            }
+
+            logMetaEvent("error", "lead_fetch_auth_failed", {
+              tenantId: cleanTenantId,
+              integrationId: integration._id.toString(),
+              leadgenId: cleanLeadgenId,
+              pageId: pageId || creds.pageId,
+              metaCode: apiErr.metaCode,
+              reconnectNeeded: true,
+              error: reconnectMsg,
+            })
+
+            return {
+              success: false,
+              reconnectNeeded: true,
+              metaCode: apiErr.metaCode || null,
+              error: isExpired ? "Meta token expired" : reconnectMsg,
+            }
           }
-
-          logMetaEvent("error", "lead_fetch_auth_failed", {
-            tenantId: cleanTenantId,
-            integrationId: integration._id.toString(),
-            leadgenId: cleanLeadgenId,
-            pageId: pageId || creds.pageId,
-            metaCode: apiErr.metaCode,
-            reconnectNeeded: true,
-            error: reconnectMsg,
-          })
-
-          return {
-            success: false,
-            reconnectNeeded: true,
-            metaCode: apiErr.metaCode || null,
-            error: isExpired ? "Meta token expired" : reconnectMsg,
-          }
+          throw apiErr
         }
-        throw apiErr
       }
 
       // Attach form_id, page_id, ad_id, created_time if missing in raw lead
@@ -956,7 +984,7 @@ async function processMetaLeadIntake({
 
       // 3. Fetch optional ad attribution (skip dummy "0" ad IDs used by Meta Testing Tool)
       let adDetails = null
-      if (metaLead.ad_id && String(metaLead.ad_id).trim() !== "0") {
+      if (!prefetchedMetaLead && creds.pageAccessToken && metaLead.ad_id && String(metaLead.ad_id).trim() !== "0") {
         adDetails = await fetchAdDetails(metaLead.ad_id, creds.pageAccessToken, customFetch)
       }
 
@@ -995,6 +1023,7 @@ async function processMetaLeadIntake({
         },
         options: {
           duplicateHandling,
+          isReplay: Boolean(isReplay),
         },
         actor: {
           role: "system",
@@ -1127,7 +1156,7 @@ async function reconcileMetaLeads(integrationId, options = {}, customFetch = nul
 
   const tenantId = integration.tenantId
   const creds = integration.getDecryptedCredentials()
-  if (!creds || !creds.pageAccessToken) {
+  if (!creds || (!creds.pageAccessToken && !prefetchedMetaLead)) {
     const msg = "Meta integration has no page access token"
     markIntegrationReconnectState(integration, creds, msg)
     await integration.save()

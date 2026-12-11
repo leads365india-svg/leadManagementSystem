@@ -307,6 +307,7 @@ const handleIndiaMartWebhook = async (req, res) => {
 
     const result = await indiamartService.processIndiaMartInquiry({
       inquiry: payload,
+      query: req.query || {},
       integration,
       tenantId: integration.tenantId,
     })

@@ -27,6 +27,7 @@ const handleShopifyWebhook = async (req, res) => {
       rawBody,
       headers,
       body,
+      query: req.query || {},
       ip,
     })
 

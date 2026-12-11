@@ -11,6 +11,10 @@ const { runWithTenantContext } = require("../middleware/tenantContext")
 const leadService = require("./leadService")
 const { normalizePhoneE164 } = require("../utils/phoneNormalizer")
 const { hashApiKey, maskSecret } = require("../utils/cryptoUtils")
+const {
+  isUtmOrTrackingKey,
+  buildNonWebsiteLeadAttribution,
+} = require("../utils/leadAttribution")
 
 /**
  * Leads-365 CRM - Directory & Portal Lead Feeds Service
@@ -219,7 +223,7 @@ function collectExtraMetadata(payload = {}, consumedNormalizedKeys = new Set()) 
   for (const [k, v] of Object.entries(payload)) {
     if (v === undefined || v === null || v === "") continue
     const normKey = String(k).toLowerCase().replace(/[\s_-]+/g, "")
-    if (SECRET_OR_INTERNAL_KEYS.has(normKey) || consumedNormalizedKeys.has(normKey)) {
+    if (SECRET_OR_INTERNAL_KEYS.has(normKey) || consumedNormalizedKeys.has(normKey) || isUtmOrTrackingKey(k)) {
       continue
     }
     extraFields[k] = v
@@ -307,7 +311,9 @@ const PROVIDER_NORMALIZERS = {
       city,
       externalRefId,
       parentid,
-      utmCampaign: category || keyword || "justdial_directory",
+      utmCampaign: category || keyword || company || "Justdial Enquiry",
+      utmContent: leadtype || category || "",
+      utmTerm: [city, area].filter(Boolean).join(" - ") || city || area || "",
       messageLines,
       providerMetadata: {
         prefix: prefix || undefined,
@@ -388,7 +394,9 @@ const PROVIDER_NORMALIZERS = {
       company,
       city,
       externalRefId,
-      utmCampaign: projectName || propertyType || "99acres_property_inquiry",
+      utmCampaign: projectName || propertyType || "99acres Property Enquiry",
+      utmContent: propertyId || responseType || propertyType || "",
+      utmTerm: [city, locality].filter(Boolean).join(" - ") || city || locality || "",
       messageLines,
       providerMetadata: {
         propertyId: propertyId || undefined,
@@ -466,7 +474,9 @@ const PROVIDER_NORMALIZERS = {
       company,
       city,
       externalRefId,
-      utmCampaign: projectName || propertyType || "housing_property_inquiry",
+      utmCampaign: projectName || propertyType || "Housing.com Property Enquiry",
+      utmContent: listingId || bhk || propertyType || "",
+      utmTerm: [city, locality].filter(Boolean).join(" - ") || city || locality || "",
       messageLines,
       providerMetadata: {
         projectName: projectName || undefined,
@@ -530,7 +540,9 @@ const PROVIDER_NORMALIZERS = {
       company,
       city,
       externalRefId,
-      utmCampaign: category || service || "yellowpages_listing_inquiry",
+      utmCampaign: category || service || company || "Yellow Pages Directory Enquiry",
+      utmContent: service || category || company || "",
+      utmTerm: [city, locality].filter(Boolean).join(" - ") || city || locality || "",
       messageLines,
       providerMetadata: {
         category: category || undefined,
@@ -573,6 +585,18 @@ function normalizeDirectoryPayload(provider, payload = {}, integration = {}) {
       : cfg.defaultSource
 
   const message = extracted.messageLines.filter(Boolean).join("\n").slice(0, 2000)
+  const attr = buildNonWebsiteLeadAttribution(
+    { body: payload },
+    {
+      source: cfg.utmSource || provider,
+      medium: cfg.utmMedium || "directory",
+      campaign: extracted.utmCampaign,
+      content: extracted.utmContent || "",
+      term: extracted.utmTerm || "",
+      campaignName: extracted.utmCampaign,
+      landingPage: `${cfg.displayName} Lead Feed`,
+    }
+  )
 
   return {
     provider,
@@ -586,15 +610,14 @@ function normalizeDirectoryPayload(provider, payload = {}, integration = {}) {
     externalRefId,
     parentid: extracted.parentid || "",
     source: configuredSource,
-    utm_source: cfg.utmSource,
-    utm_medium: cfg.utmMedium,
-    utm_campaign: extracted.utmCampaign,
+    ...attr.payloadFields,
     metadata: {
       integrationType: provider,
       receivedVia: `${provider}_webhook`,
       providerLeadId: externalRefId || null,
       externalRefId: externalRefId || null,
       ...extracted.providerMetadata,
+      ...attr.metadataFields,
     },
   }
 }
@@ -1263,6 +1286,9 @@ async function processDirectoryLead({
         utm_source: normalized.utm_source,
         utm_medium: normalized.utm_medium,
         utm_campaign: normalized.utm_campaign,
+        utm_content: normalized.utm_content,
+        utm_term: normalized.utm_term,
+        utm_id: normalized.utm_id,
         sourceId: normalized.externalRefId || "",
         metadata: leadMetadata,
         isTest: false,

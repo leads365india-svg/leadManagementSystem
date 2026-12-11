@@ -187,6 +187,8 @@ export default function LeadFeedsClient() {
   const [testResult, setTestResult] = useState(null)
   const [copiedKey, setCopiedKey] = useState(false)
   const [copiedUrl, setCopiedUrl] = useState(false)
+  const [copiedMetaUrl, setCopiedMetaUrl] = useState(false)
+  const [copiedMetaVerifyToken, setCopiedMetaVerifyToken] = useState(false)
   const [activeDocTab, setActiveDocTab] = useState("wordpress")
 
   // Phase 22: Website Snippet, Allowed Origins & Attribution State
@@ -1643,6 +1645,14 @@ export default function LeadFeedsClient() {
       setCopiedSiteKey(true)
       setTimeout(() => setCopiedSiteKey(false), 2500)
       toast.success("Public Site Key copied to clipboard")
+    } else if (type === "metaUrl") {
+      setCopiedMetaUrl(true)
+      setTimeout(() => setCopiedMetaUrl(false), 2500)
+      toast.success("Meta Callback URL copied to clipboard")
+    } else if (type === "metaVerifyToken") {
+      setCopiedMetaVerifyToken(true)
+      setTimeout(() => setCopiedMetaVerifyToken(false), 2500)
+      toast.success("Meta Verify Token copied to clipboard")
     } else if (type === "snippet") {
       setCopiedSnippet(true)
       setTimeout(() => setCopiedSnippet(false), 2500)
@@ -3765,6 +3775,12 @@ export default function LeadFeedsClient() {
                 <li>Copy the key, return to Leads-365, and click <strong>Connect IndiaMART</strong> above.</li>
                 <li>Paste the key and save. Inbound B2B buyer leads will now synchronize automatically.</li>
               </ol>
+              <div className="p-3 rounded-lg bg-amber-50/70 border border-amber-200/80 text-[11px] text-amber-900 space-y-1">
+                <div className="font-semibold">Automatic Per-Inquiry UTM Attribution</div>
+                <p>
+                  IndiaMART product, subject, enquiry type, and buyer city automatically map to <code className="font-mono">utm_campaign</code>, <code className="font-mono">utm_content</code>, and <code className="font-mono">utm_term</code>. Push webhooks also accept explicit <code className="font-mono">utm_source</code>, <code className="font-mono">utm_medium</code>, <code className="font-mono">utm_campaign</code>, <code className="font-mono">utm_content</code>, <code className="font-mono">utm_term</code>, and <code className="font-mono">utm_id</code> parameters.
+                </p>
+              </div>
             </div>
           </div>
 
@@ -4037,23 +4053,62 @@ export default function LeadFeedsClient() {
               <p className="text-xs text-slate-600">
                 In your Meta App Dashboard &rarr; Webhooks &rarr; Page &rarr; Edit Subscription:
               </p>
-              <div className="space-y-2 bg-slate-50 p-3.5 rounded-xl border border-slate-200 font-mono text-xs">
-                <div>
-                  <span className="text-slate-400">Callback URL: </span>
-                  <span className="font-semibold text-slate-900 select-all">
-                    {metaData.webhookUrl || `${API_BASE_URL}/integrations/webhooks/meta`}
-                  </span>
+              <div className="space-y-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200 font-mono text-xs">
+                <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
+                  <div className="min-w-0 flex-1">
+                    <span className="text-slate-400">Callback URL: </span>
+                    <span className="font-semibold text-slate-900 select-all break-all">
+                      {metaData.webhookUrl || `${API_BASE_URL}/integrations/webhooks/meta`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyToClipboard(
+                        metaData.webhookUrl || `${API_BASE_URL}/integrations/webhooks/meta`,
+                        "metaUrl"
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-sans text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    {copiedMetaUrl ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedMetaUrl ? "Copied" : "Copy"}</span>
+                  </button>
                 </div>
-                <div>
-                  <span className="text-slate-400">Verify Token: </span>
-                  <span className="font-semibold text-slate-900 select-all">
-                    {metaData.verifyToken || "leadflow_meta_verify_token_2026"}
-                  </span>
+                <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
+                  <div className="min-w-0 flex-1">
+                    <span className="text-slate-400">Verify Token: </span>
+                    <span className="font-semibold text-slate-900 select-all break-all">
+                      {metaData.verifyToken || "leadflow_meta_verify_token_2026"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyToClipboard(
+                        metaData.verifyToken || "leadflow_meta_verify_token_2026",
+                        "metaVerifyToken"
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-sans text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    {copiedMetaVerifyToken ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedMetaVerifyToken ? "Copied" : "Copy"}</span>
+                  </button>
                 </div>
                 <div>
                   <span className="text-slate-400">Fields to Subscribe: </span>
                   <span className="font-semibold text-indigo-700">leadgen</span>
                 </div>
+                <div className="font-sans text-[11px] text-amber-800 bg-amber-50 border border-amber-200/80 rounded-lg px-2.5 py-1.5">
+                  <strong>Signature Verification:</strong> Configure your <strong>Meta App Secret</strong> in the Connect Meta modal (or <code className="font-mono">META_APP_SECRET</code> on the server) so incoming <code className="font-mono">X-Hub-Signature-256</code> webhook payloads verify cleanly.
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-blue-50/70 border border-blue-200/80 text-[11px] text-blue-900 space-y-1">
+                <div className="font-semibold">Per-Ad &amp; UTM Attribution Ready</div>
+                <p>
+                  Every Facebook/Instagram lead automatically captures <code className="font-mono">campaign_name</code> &rarr; <code className="font-mono">utm_campaign</code>, <code className="font-mono">ad_name</code> &rarr; <code className="font-mono">utm_content</code>, <code className="font-mono">adset_name</code> &rarr; <code className="font-mono">utm_term</code>, plus <code className="font-mono">ad_id</code>. Hidden form fields or tracking params named <code className="font-mono">utm_source</code>, <code className="font-mono">utm_medium</code>, <code className="font-mono">utm_campaign</code>, <code className="font-mono">utm_content</code>, <code className="font-mono">utm_term</code>, or <code className="font-mono">utm_id</code> override fallbacks cleanly without cluttering notes.
+                </p>
               </div>
             </div>
           </div>
@@ -4273,6 +4328,9 @@ export default function LeadFeedsClient() {
                     <p>4. Expand the <strong>Lead delivery option</strong> section and choose <strong>Manage leads with a webhook</strong>.</p>
                     <p>5. Copy and paste the <strong>Google Webhook Delivery URL</strong> and your <strong>Webhook Key</strong> from above.</p>
                     <p>6. Click <strong>Send test data</strong> in Google Ads to verify the connection. Our endpoint will respond with HTTP 200 without creating junk CRM leads.</p>
+                    <div className="mt-2 p-3 rounded-lg bg-emerald-50/70 border border-emerald-200/80 text-[11px] text-emerald-900">
+                      <strong>Per-Ad UTM Tracking:</strong> Maps <code className="font-mono">campaign_name</code> / <code className="font-mono">campaign_id</code> &rarr; <code className="font-mono">utm_campaign</code>, <code className="font-mono">creative_id</code> &rarr; <code className="font-mono">utm_content</code>, <code className="font-mono">adgroup_id</code> &rarr; <code className="font-mono">utm_term</code>, and extracts explicit <code className="font-mono">utm_source</code>, <code className="font-mono">utm_medium</code>, <code className="font-mono">utm_campaign</code>, <code className="font-mono">utm_content</code>, <code className="font-mono">utm_term</code>, and <code className="font-mono">utm_id</code> from query params, body, or form columns cleanly.
+                    </div>
                   </div>
                 </div>
               </div>
@@ -4645,8 +4703,8 @@ export default function LeadFeedsClient() {
                     </tr>
                     <tr>
                       <td className="py-2 px-3 font-semibold text-slate-900">Attribution</td>
-                      <td className="py-2 px-3 font-mono text-[11px]">utm_source, utm_medium, utm_campaign, gclid, fbclid</td>
-                      <td className="py-2 px-3 text-slate-400">Preserved in Multi-Touch</td>
+                      <td className="py-2 px-3 font-mono text-[11px]">utm_source, utm_medium, utm_campaign, utm_content, utm_term, utm_id, ad_name, ad_id, adset_name, gclid, fbclid</td>
+                      <td className="py-2 px-3 text-slate-400">Query or Body (Stripped from notes)</td>
                     </tr>
                     <tr>
                       <td className="py-2 px-3 font-semibold text-slate-900">Custom Fields</td>
@@ -5042,7 +5100,7 @@ export default function LeadFeedsClient() {
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  Meta App Secret (Optional)
+                  Meta App Secret (Recommended for Signature Validation)
                 </label>
                 <input
                   type="password"
@@ -5051,6 +5109,9 @@ export default function LeadFeedsClient() {
                   placeholder="Leave blank to use server META_APP_SECRET"
                   className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 font-mono text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                 />
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Required to verify incoming <code className="font-mono">X-Hub-Signature-256</code> Meta webhook signatures unless <code className="font-mono">META_APP_SECRET</code> is set on the server.
+                </p>
               </div>
 
               <div>

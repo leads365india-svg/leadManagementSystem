@@ -97,20 +97,34 @@ const ALL_STATUSES = ["New", "Engaged", "Proposal Sent", "Closed-Won", "Closed-L
 
 const LEAD_SOURCES = [
   "Website",
+  "Facebook",
+  "Instagram",
+  "Meta Ads",
+  "Google Ads",
   "IndiaMART",
   "Justdial",
   "99acres",
   "Housing.com",
   "Yellow Pages",
+  "Zapier",
+  "Shopify",
   "WhatsApp",
   "WhatsApp Cloud API",
   "Referral",
   "Cold Outreach",
-  "Google Ads",
-  "Meta Ads",
   "Inbound Call",
   "Manual Entry",
 ]
+
+const getLeadUtmSummary = (lead) => {
+  const first = lead?.attribution?.firstTouch || {}
+  const meta = lead?.metadata || {}
+  const campaign = meta.utmCampaign || first.campaign || meta.campaignName || ""
+  const ad = meta.utmContent || first.content || meta.adName || first.adId || meta.adId || ""
+  const source = meta.utmSource || first.source || ""
+  const medium = meta.utmMedium || first.medium || ""
+  return { campaign, ad, source, medium }
+}
 
 export default function LeadsClient() {
   const router = useRouter()
@@ -130,6 +144,11 @@ export default function LeadsClient() {
   const currentSearch = searchParams.get("search") || ""
   const currentStatus = searchParams.get("status") || "all"
   const currentSource = searchParams.get("source") || "all"
+  const currentUtm =
+    searchParams.get("utm") ||
+    searchParams.get("utmCampaign") ||
+    searchParams.get("utmContent") ||
+    ""
   const currentAssignedTo = searchParams.get("assignedTo") || "all"
   const currentLeadType = searchParams.get("leadType") || "all"
   const currentFromDate = searchParams.get("fromDate") || ""
@@ -144,6 +163,7 @@ export default function LeadsClient() {
     email: searchParams.get("email") || "",
     status: currentStatus,
     source: currentSource,
+    utm: currentUtm,
     assignedTo: currentAssignedTo,
     leadType: currentLeadType,
     fromDate: currentFromDate,
@@ -271,6 +291,15 @@ export default function LeadsClient() {
           email: searchParams.get("email") || undefined,
           status: currentStatus !== "all" ? currentStatus : undefined,
           source: currentSource !== "all" ? currentSource : undefined,
+          utm: currentUtm || undefined,
+          utmSource: searchParams.get("utmSource") || undefined,
+          utmMedium: searchParams.get("utmMedium") || undefined,
+          utmCampaign: searchParams.get("utmCampaign") || undefined,
+          utmContent: searchParams.get("utmContent") || undefined,
+          utmTerm: searchParams.get("utmTerm") || undefined,
+          utmId: searchParams.get("utmId") || undefined,
+          adId: searchParams.get("adId") || undefined,
+          formId: searchParams.get("formId") || undefined,
           assignedTo: currentAssignedTo !== "all" ? currentAssignedTo : undefined,
           leadType: currentLeadType !== "all" ? currentLeadType : undefined,
           fromDate: currentFromDate || undefined,
@@ -304,6 +333,7 @@ export default function LeadsClient() {
     currentSearch,
     currentStatus,
     currentSource,
+    currentUtm,
     currentAssignedTo,
     currentLeadType,
     currentFromDate,
@@ -385,6 +415,11 @@ export default function LeadsClient() {
       email: searchParams.get("email") || "",
       status: searchParams.get("status") || "all",
       source: searchParams.get("source") || "all",
+      utm:
+        searchParams.get("utm") ||
+        searchParams.get("utmCampaign") ||
+        searchParams.get("utmContent") ||
+        "",
       assignedTo: searchParams.get("assignedTo") || "all",
       leadType: searchParams.get("leadType") || "all",
       fromDate: searchParams.get("fromDate") || "",
@@ -409,6 +444,7 @@ export default function LeadsClient() {
     if (filterInputs.email.trim()) params.set("email", filterInputs.email.trim())
     if (filterInputs.status && filterInputs.status !== "all") params.set("status", filterInputs.status)
     if (filterInputs.source && filterInputs.source !== "all") params.set("source", filterInputs.source)
+    if (filterInputs.utm && filterInputs.utm.trim()) params.set("utm", filterInputs.utm.trim())
     if (filterInputs.assignedTo && filterInputs.assignedTo !== "all") params.set("assignedTo", filterInputs.assignedTo)
     if (filterInputs.leadType && filterInputs.leadType !== "all") params.set("leadType", filterInputs.leadType)
     if (filterInputs.fromDate) params.set("fromDate", filterInputs.fromDate)
@@ -442,6 +478,7 @@ export default function LeadsClient() {
       email: "",
       status: "all",
       source: "all",
+      utm: "",
       assignedTo: "all",
       leadType: "all",
       fromDate: "",
@@ -814,6 +851,7 @@ export default function LeadsClient() {
     if (filterInputs.email.trim()) count++
     if (filterInputs.status && filterInputs.status !== "all") count++
     if (filterInputs.source && filterInputs.source !== "all") count++
+    if (filterInputs.utm && filterInputs.utm.trim()) count++
     if (filterInputs.assignedTo && filterInputs.assignedTo !== "all") count++
     if (filterInputs.leadType && filterInputs.leadType !== "all") count++
     if (filterInputs.fromDate) count++
@@ -1064,6 +1102,23 @@ export default function LeadsClient() {
                     </option>
                   ))}
                 </select>
+              </div>
+
+              {/* Campaign / Ad / UTM Filter */}
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Campaign / Ad / UTM
+                </label>
+                <div className="relative">
+                  <Layers className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={filterInputs.utm}
+                    onChange={(e) => setFilterInputs({ ...filterInputs, utm: e.target.value })}
+                    placeholder="e.g. Summer Sale, Ad #1, utm..."
+                    className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:bg-white"
+                  />
+                </div>
               </div>
 
               {/* From Date */}
@@ -1395,6 +1450,38 @@ export default function LeadsClient() {
                         <Tag className="w-2.5 h-2.5 text-slate-400" />
                         <span>{lead.source || "Website Form"}</span>
                       </span>
+                      {(() => {
+                        const utm = getLeadUtmSummary(lead)
+                        if (!utm.campaign && !utm.ad && !(utm.source && utm.medium)) return null
+                        return (
+                          <>
+                            {utm.campaign && (
+                              <span
+                                className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/80 text-[10px] font-medium max-w-[140px] truncate"
+                                title={`Campaign: ${utm.campaign}`}
+                              >
+                                {utm.campaign}
+                              </span>
+                            )}
+                            {utm.ad && (
+                              <span
+                                className="inline-flex items-center px-1.5 py-0.5 rounded bg-violet-50 text-violet-700 border border-violet-200/80 text-[10px] font-medium max-w-[130px] truncate"
+                                title={`Ad: ${utm.ad}`}
+                              >
+                                Ad: {utm.ad}
+                              </span>
+                            )}
+                            {!utm.campaign && !utm.ad && utm.source && utm.medium && (
+                              <span
+                                className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-50 text-slate-500 border border-slate-200 text-[10px] font-mono max-w-[140px] truncate"
+                                title={`${utm.source} • ${utm.medium}`}
+                              >
+                                {utm.source} &bull; {utm.medium}
+                              </span>
+                            )}
+                          </>
+                        )
+                      })()}
                       <span className="truncate max-w-[110px]">
                         {lead.ownerId?.name || (lead.assignedTo && lead.assignedTo !== "Unassigned" ? lead.assignedTo : "Unassigned")}
                       </span>
@@ -1606,15 +1693,49 @@ export default function LeadsClient() {
                         </div>
                       </td>
 
-                      {/* 5. Lead Source */}
+                      {/* 5. Lead Source & UTM / Ad Attribution */}
                       <td className="py-3 px-2 xl:px-2.5">
-                        <span
-                          className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200 max-w-full"
-                          title={lead.source || "Website Form"}
-                        >
-                          <Tag className="w-2.5 h-2.5 text-slate-400 shrink-0" />
-                          <span className="truncate">{lead.source || "Website Form"}</span>
-                        </span>
+                        <div className="flex flex-col items-start gap-1 max-w-full">
+                          <span
+                            className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200 max-w-full"
+                            title={lead.source || "Website Form"}
+                          >
+                            <Tag className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                            <span className="truncate">{lead.source || "Website Form"}</span>
+                          </span>
+                          {(() => {
+                            const utm = getLeadUtmSummary(lead)
+                            if (!utm.campaign && !utm.ad && !(utm.source && utm.medium)) return null
+                            return (
+                              <div className="flex flex-wrap items-center gap-1 max-w-full">
+                                {utm.campaign && (
+                                  <span
+                                    className="inline-flex items-center px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/70 text-[10px] font-medium max-w-full truncate"
+                                    title={`Campaign: ${utm.campaign}`}
+                                  >
+                                    {utm.campaign}
+                                  </span>
+                                )}
+                                {utm.ad && (
+                                  <span
+                                    className="inline-flex items-center px-1.5 py-0.2 rounded bg-violet-50 text-violet-700 border border-violet-200/70 text-[10px] font-medium max-w-full truncate"
+                                    title={`Ad: ${utm.ad}`}
+                                  >
+                                    Ad: {utm.ad}
+                                  </span>
+                                )}
+                                {!utm.campaign && !utm.ad && utm.source && utm.medium && (
+                                  <span
+                                    className="inline-flex items-center px-1.5 py-0.2 rounded bg-slate-50 text-slate-500 border border-slate-200 text-[10px] font-mono max-w-full truncate"
+                                    title={`${utm.source} • ${utm.medium}`}
+                                  >
+                                    {utm.source} &bull; {utm.medium}
+                                  </span>
+                                )}
+                              </div>
+                            )
+                          })()}
+                        </div>
                       </td>
 
                       {/* Pipeline Status (Compact Enterprise Pill) */}

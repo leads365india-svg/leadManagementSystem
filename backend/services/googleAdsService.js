@@ -10,6 +10,10 @@ const { normalizeSource } = require("../models/LeadSource")
 const { runWithTenantContext } = require("../middleware/tenantContext")
 const leadService = require("./leadService")
 const { hashApiKey, maskSecret, generateApiKey } = require("../utils/cryptoUtils")
+const {
+  isUtmOrTrackingKey,
+  buildNonWebsiteLeadAttribution,
+} = require("../utils/leadAttribution")
 
 /**
  * Leads-365 CRM - Google Ads Lead Form Webhook Service (Phase 23)
@@ -71,12 +75,15 @@ function verifyGoogleWebhookKey(incomingKey, expectedKey) {
  * @param {object} payload 
  * @returns {object} Normalized lead fields and attribution
  */
-function normalizeGoogleLeadPayload(payload = {}) {
+function normalizeGoogleLeadPayload(payload = {}, query = {}) {
   const leadId = String(payload.lead_id || payload.leadId || "").trim()
   const formId = String(payload.form_id || payload.formId || "").trim()
   const campaignId = String(payload.campaign_id || payload.campaignId || "").trim()
+  const campaignName = String(payload.campaign_name || payload.campaignName || "").trim()
   const adgroupId = String(payload.adgroup_id || payload.adgroupId || "").trim()
-  const creativeId = String(payload.creative_id || payload.creativeId || "").trim()
+  const adgroupName = String(payload.adgroup_name || payload.adgroupName || "").trim()
+  const creativeId = String(payload.creative_id || payload.creativeId || payload.asset_id || payload.assetId || "").trim()
+  const creativeName = String(payload.creative_name || payload.creativeName || payload.ad_name || payload.adName || "").trim()
   const apiVersion = String(payload.api_version || payload.apiVersion || "").trim()
   const gclid = String(payload.gcl_id || payload.gclid || "").trim()
   const isTest = Boolean(
@@ -143,11 +150,13 @@ function normalizeGoogleLeadPayload(payload = {}) {
           postalCode = val
           break
         default:
-          customQuestions.push({
-            id: colId,
-            question: col.column_name || colId,
-            answer: val,
-          })
+          if (!isUtmOrTrackingKey(colId) && !isUtmOrTrackingKey(col.column_name)) {
+            customQuestions.push({
+              id: colId,
+              question: col.column_name || colId,
+              answer: val,
+            })
+          }
           break
       }
     }
@@ -203,11 +212,38 @@ function normalizeGoogleLeadPayload(payload = {}) {
 
   const message = messageParts.join("\n")
 
+  const attr = buildNonWebsiteLeadAttribution(
+    {
+      query,
+      body: payload,
+      userColumnData: payload.user_column_data,
+    },
+    {
+      source: "google",
+      medium: "cpc",
+      campaign: campaignName || campaignId || "google_lead_ad",
+      content: creativeName || creativeId || "",
+      term: adgroupName || adgroupId || "",
+      gclid: gclid || "",
+      adId: creativeId || "",
+      adName: creativeName || "",
+      adSetId: adgroupId || "",
+      adsetName: adgroupName || "",
+      campaignId: campaignId || "",
+      campaignName: campaignName || "",
+      formId: formId || "",
+      landingPage: "Google Ads Lead Form",
+      referrer: "https://www.google.com",
+    }
+  )
+
   return {
     leadId: leadId || null,
-    formId: formId || null,
-    campaignId: campaignId || null,
-    gclid: gclid || null,
+    formId: attr.payloadFields.formId || formId || null,
+    campaignId: attr.payloadFields.campaignId || campaignId || null,
+    adgroupId: adgroupId || null,
+    creativeId: creativeId || null,
+    gclid: attr.payloadFields.gclid || gclid || null,
     isTest,
     name: name || "Google Ads Lead",
     email,
@@ -219,11 +255,8 @@ function normalizeGoogleLeadPayload(payload = {}) {
     message,
     customQuestions,
     source: "Google Ads",
-    utm_source: "google",
-    utm_medium: "cpc",
-    utm_campaign: campaignId || "google_lead_ad",
-    utm_term: payload.utm_term || "",
-    utm_content: payload.utm_content || "",
+    ...attr.payloadFields,
+    attributionMetadata: attr.metadataFields,
   }
 }
 
@@ -241,11 +274,14 @@ function normalizeGoogleLeadPayload(payload = {}) {
  */
 async function processGoogleLead({
   payload = {},
+  query = {},
   integration,
   legacyConfig = null,
   tenantId,
   headers = {},
   ip = "unknown",
+  isReplay = false,
+  existingEvent = null,
 }) {
   if (!tenantId) {
     return { success: false, status: 400, error: "Missing required tenant context" }
@@ -264,7 +300,7 @@ async function processGoogleLead({
     }
 
     // 3. Normalize incoming Google lead
-    const normalized = normalizeGoogleLeadPayload(payload)
+    const normalized = normalizeGoogleLeadPayload(payload, query)
     const { leadId, isTest } = normalized
 
     // 4. Validate that at least email or phone is present
@@ -276,8 +312,8 @@ async function processGoogleLead({
       }
     }
 
-    // 5. Idempotency Check on Google's lead_id
-    if (leadId) {
+    // 5. Idempotency Check on Google's lead_id (skip when replaying)
+    if (leadId && !isReplay) {
       const existingLead = await Lead.findOne({
         tenantId,
         $or: [
@@ -298,18 +334,21 @@ async function processGoogleLead({
       }
     }
 
-    // 6. Record append-only IntegrationEvent ledger record
-    const event = new IntegrationEvent({
-      tenantId,
-      integrationId: integration?._id || null,
-      integrationType: "google_ads",
-      idempotencyKey: leadId || null,
-      headers,
-      rawPayload: payload,
-      source: "Google Ads",
-      status: "received",
-    })
-    await event.save()
+    // 6. Record append-only IntegrationEvent ledger record (reuse existing on replay)
+    let event = existingEvent
+    if (!event) {
+      event = new IntegrationEvent({
+        tenantId,
+        integrationId: integration?._id || null,
+        integrationType: "google_ads",
+        idempotencyKey: leadId || null,
+        headers,
+        rawPayload: payload,
+        source: "Google Ads",
+        status: "received",
+      })
+      await event.save()
+    }
 
     // 7. Handle Google Ads diagnostic test submission ('send test data' button in Google Ads UI)
     if (isTest) {
@@ -374,11 +413,14 @@ async function processGoogleLead({
       idempotencyKey: leadId || null,
       formId: normalized.formId || null,
       campaignId: normalized.campaignId || null,
+      adgroupId: normalized.adgroupId || null,
+      creativeId: normalized.creativeId || null,
       gclid: normalized.gclid || null,
       submittedAt: new Date(),
       ipAddress: ip,
       customQuestions: normalized.customQuestions,
       integrationId: integration?._id || null,
+      ...(normalized.attributionMetadata || {}),
     }
 
     const duplicateHandling =
@@ -399,12 +441,15 @@ async function processGoogleLead({
         message: normalized.message,
         formId: normalized.formId,
         campaignId: normalized.campaignId,
+        adSetId: normalized.adSetId,
+        adId: normalized.adId,
         gclid: normalized.gclid,
         utm_source: normalized.utm_source,
         utm_medium: normalized.utm_medium,
         utm_campaign: normalized.utm_campaign,
         utm_term: normalized.utm_term,
         utm_content: normalized.utm_content,
+        utm_id: normalized.utm_id,
         landingPage: "Google Ads Lead Form",
         referrer: "https://www.google.com",
         assignedTo,
@@ -415,6 +460,7 @@ async function processGoogleLead({
       },
       options: {
         duplicateHandling,
+        isReplay: Boolean(isReplay),
       },
       actor: {
         role: "system",

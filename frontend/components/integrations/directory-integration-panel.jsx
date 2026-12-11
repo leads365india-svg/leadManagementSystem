@@ -542,6 +542,15 @@ Sales Operations Team`
                   ? `Your tenant ID and webhook security token are embedded directly in this URL so ${meta.shortName} can push leads immediately without custom HTTP headers.`
                   : `Click "Save Configuration" below to generate your Ready-to-Use URL with an embedded security token.`}
               </p>
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 text-[11px] text-slate-600">
+                <strong className="text-slate-800">UTM Attribution Support:</strong> Optional query or body keys{" "}
+                <code className="font-mono text-slate-800">utm_source</code>,{" "}
+                <code className="font-mono text-slate-800">utm_medium</code>,{" "}
+                <code className="font-mono text-slate-800">utm_campaign</code>,{" "}
+                <code className="font-mono text-slate-800">utm_content</code>,{" "}
+                <code className="font-mono text-slate-800">utm_term</code>, and{" "}
+                <code className="font-mono text-slate-800">utm_id</code> override default portal UTMs cleanly; otherwise category/project/property and city/locality map automatically.
+              </div>
 
               {/* Justdial Browser GET Test URL Button */}
               {provider === "justdial" && (

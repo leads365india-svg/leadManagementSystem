@@ -1456,7 +1456,7 @@ async function replayEvent(eventId, { tenantId, actor }) {
 
   // Execute intake with rawPayload (pass options.isReplay to suppress duplicate notifications)
   const directoryService = require("./directoryLeadFeedService")
-  const resolvedProviderType = event.integrationType || integration.type
+  const resolvedProviderType = String(event.integrationType || integration.type || "").toLowerCase()
   let result
 
   if (directoryService.isDirectoryProvider(resolvedProviderType)) {
@@ -1468,6 +1468,73 @@ async function replayEvent(eventId, { tenantId, actor }) {
       headers: event.headers || {},
       isReplay: true,
       existingEvent: event,
+    })
+  } else if (resolvedProviderType === "meta") {
+    const metaService = require("./metaService")
+    const raw = event.rawPayload || {}
+    const changeVal = raw?.entry?.[0]?.changes?.[0]?.value || {}
+    const leadgenId =
+      raw.leadgen_id ||
+      changeVal.leadgen_id ||
+      raw.id ||
+      ""
+    const prefetchedMetaLead = Array.isArray(raw.field_data) ? raw : null
+    result = await metaService.processMetaLeadIntake({
+      tenantId,
+      eventId: event._id,
+      integrationId: integration._id,
+      leadgenId,
+      formId: raw.form_id || changeVal.form_id || "",
+      pageId: raw.page_id || changeVal.page_id || "",
+      adId: raw.ad_id || changeVal.ad_id || "",
+      createdTime: raw.created_time || changeVal.created_time || null,
+      prefetchedMetaLead,
+      isReplay: true,
+    })
+  } else if (resolvedProviderType === "google_ads") {
+    const googleAdsService = require("./googleAdsService")
+    result = await googleAdsService.processGoogleLead({
+      payload: event.rawPayload || {},
+      integration,
+      tenantId,
+      headers: event.headers || {},
+      isReplay: true,
+      existingEvent: event,
+    })
+  } else if (resolvedProviderType === "generic") {
+    const genericConnectorService = require("./genericConnectorService")
+    result = await genericConnectorService.processGenericLead({
+      payload: event.rawPayload || {},
+      integration,
+      tenantId,
+      headers: event.headers || {},
+      isReplay: true,
+      existingEvent: event,
+    })
+  } else if (resolvedProviderType === "indiamart") {
+    const indiamartService = require("./indiamartService")
+    const imResult = await indiamartService.processIndiaMartInquiry({
+      inquiry: event.rawPayload || {},
+      integration,
+      tenantId,
+      isReplay: true,
+      existingEvent: event,
+    })
+    result = {
+      success: Boolean(imResult && imResult.leadId),
+      ...imResult,
+    }
+  } else if (resolvedProviderType === "shopify") {
+    const shopifyService = require("./shopifyService")
+    const raw = event.rawPayload || {}
+    result = await shopifyService.processShopifyWebhook({
+      rawBody: JSON.stringify(raw),
+      headers: event.headers || {},
+      body: raw,
+      isReplay: true,
+      existingEvent: event,
+      skipSignatureVerify: true,
+      integrationOverride: integration,
     })
   } else {
     result = await processIntakePayload({

@@ -2719,48 +2719,171 @@ export default function LeadDetailDrawer({
                       <span className="text-[11px] font-bold text-indigo-700 block">First Touch Attribution</span>
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono text-[11px]">
                         <div>
-                          <span className="text-slate-400 block text-[10px]">Source</span>
-                          <span className="font-semibold text-slate-800">{lead?.attribution?.firstTouch?.source || lead?.source || "—"}</span>
+                          <span className="text-slate-400 block text-[10px]">UTM Source</span>
+                          <span className="font-semibold text-slate-800 break-all">
+                            {lead?.attribution?.firstTouch?.source || lead?.metadata?.utmSource || lead?.source || "—"}
+                          </span>
                         </div>
                         <div>
-                          <span className="text-slate-400 block text-[10px]">Medium</span>
-                          <span className="text-slate-800">{lead?.attribution?.firstTouch?.medium || "—"}</span>
+                          <span className="text-slate-400 block text-[10px]">UTM Medium</span>
+                          <span className="text-slate-800 break-all">
+                            {lead?.attribution?.firstTouch?.medium || lead?.metadata?.utmMedium || "—"}
+                          </span>
                         </div>
                         <div>
-                          <span className="text-slate-400 block text-[10px]">Campaign</span>
-                          <span className="text-slate-800">{lead?.attribution?.firstTouch?.campaign || "—"}</span>
+                          <span className="text-slate-400 block text-[10px]">UTM Campaign</span>
+                          <span className="text-slate-800 break-words">
+                            {lead?.attribution?.firstTouch?.campaign ||
+                              lead?.metadata?.utmCampaign ||
+                              lead?.metadata?.campaignName ||
+                              "—"}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block text-[10px]">UTM Content (Ad Name)</span>
+                          <span className="text-slate-800 break-words">
+                            {lead?.attribution?.firstTouch?.content ||
+                              lead?.metadata?.utmContent ||
+                              lead?.metadata?.adName ||
+                              "—"}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block text-[10px]">UTM Term (Ad Set / Locality)</span>
+                          <span className="text-slate-800 break-words">
+                            {lead?.attribution?.firstTouch?.term ||
+                              lead?.metadata?.utmTerm ||
+                              lead?.metadata?.adsetName ||
+                              "—"}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block text-[10px]">UTM ID</span>
+                          <span className="text-slate-800 truncate block">
+                            {lead?.attribution?.firstTouch?.utmId || lead?.metadata?.utmId || "—"}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block text-[10px]">Ad ID</span>
+                          <span className="text-slate-800 truncate block">
+                            {lead?.attribution?.firstTouch?.adId || lead?.metadata?.adId || "—"}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block text-[10px]">Ad Set ID</span>
+                          <span className="text-slate-800 truncate block">
+                            {lead?.attribution?.firstTouch?.adSetId || lead?.metadata?.adsetId || "—"}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block text-[10px]">Campaign ID</span>
+                          <span className="text-slate-800 truncate block">
+                            {lead?.attribution?.firstTouch?.campaignId || lead?.metadata?.campaignId || "—"}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block text-[10px]">Form ID</span>
+                          <span className="text-slate-800 truncate block">
+                            {lead?.formId || lead?.metadata?.formId || "—"}
+                          </span>
                         </div>
                         <div>
                           <span className="text-slate-400 block text-[10px]">GCLID</span>
-                          <span className="text-slate-800 truncate block">{lead?.attribution?.firstTouch?.gclid || "—"}</span>
+                          <span className="text-slate-800 truncate block">
+                            {lead?.attribution?.firstTouch?.gclid || "—"}
+                          </span>
                         </div>
                         <div>
                           <span className="text-slate-400 block text-[10px]">FBCLID</span>
-                          <span className="text-slate-800 truncate block">{lead?.attribution?.firstTouch?.fbclid || "—"}</span>
+                          <span className="text-slate-800 truncate block">
+                            {lead?.attribution?.firstTouch?.fbclid || "—"}
+                          </span>
                         </div>
-                        <div>
+                        <div className="col-span-2 sm:col-span-3">
                           <span className="text-slate-400 block text-[10px]">Landing Page</span>
-                          <span className="text-slate-800 truncate block">{lead?.attribution?.firstTouch?.landingPage || lead?.landingPage || "—"}</span>
+                          <span className="text-slate-800 break-all block">
+                            {lead?.attribution?.firstTouch?.landingPage || lead?.landingPage || "—"}
+                          </span>
                         </div>
                       </div>
                     </div>
 
-                    {/* Last Touch if different */}
+                    {/* Last Touch if present */}
                     {lead?.attribution?.lastTouch?.source && (
                       <div className="p-3 bg-white rounded-lg border border-slate-200 space-y-2">
                         <span className="text-[11px] font-bold text-slate-700 block">Last Touch Attribution</span>
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono text-[11px]">
                           <div>
-                            <span className="text-slate-400 block text-[10px]">Source</span>
-                            <span className="font-semibold text-slate-800">{lead.attribution.lastTouch.source}</span>
+                            <span className="text-slate-400 block text-[10px]">UTM Source</span>
+                            <span className="font-semibold text-slate-800 break-all">
+                              {lead.attribution.lastTouch.source}
+                            </span>
                           </div>
                           <div>
-                            <span className="text-slate-400 block text-[10px]">Medium</span>
-                            <span className="text-slate-800">{lead.attribution.lastTouch.medium || "—"}</span>
+                            <span className="text-slate-400 block text-[10px]">UTM Medium</span>
+                            <span className="text-slate-800 break-all">
+                              {lead.attribution.lastTouch.medium || "—"}
+                            </span>
                           </div>
                           <div>
-                            <span className="text-slate-400 block text-[10px]">Campaign</span>
-                            <span className="text-slate-800">{lead.attribution.lastTouch.campaign || "—"}</span>
+                            <span className="text-slate-400 block text-[10px]">UTM Campaign</span>
+                            <span className="text-slate-800 break-words">
+                              {lead.attribution.lastTouch.campaign || "—"}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block text-[10px]">UTM Content (Ad Name)</span>
+                            <span className="text-slate-800 break-words">
+                              {lead.attribution.lastTouch.content || "—"}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block text-[10px]">UTM Term</span>
+                            <span className="text-slate-800 break-words">
+                              {lead.attribution.lastTouch.term || "—"}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block text-[10px]">UTM ID</span>
+                            <span className="text-slate-800 truncate block">
+                              {lead.attribution.lastTouch.utmId || "—"}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block text-[10px]">Ad ID</span>
+                            <span className="text-slate-800 truncate block">
+                              {lead.attribution.lastTouch.adId || "—"}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block text-[10px]">Ad Set ID</span>
+                            <span className="text-slate-800 truncate block">
+                              {lead.attribution.lastTouch.adSetId || "—"}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block text-[10px]">Campaign ID</span>
+                            <span className="text-slate-800 truncate block">
+                              {lead.attribution.lastTouch.campaignId || "—"}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block text-[10px]">GCLID</span>
+                            <span className="text-slate-800 truncate block">
+                              {lead.attribution.lastTouch.gclid || "—"}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block text-[10px]">FBCLID</span>
+                            <span className="text-slate-800 truncate block">
+                              {lead.attribution.lastTouch.fbclid || "—"}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block text-[10px]">Landing Page</span>
+                            <span className="text-slate-800 truncate block">
+                              {lead.attribution.lastTouch.landingPage || "—"}
+                            </span>
                           </div>
                         </div>
                       </div>

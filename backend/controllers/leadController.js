@@ -12,6 +12,16 @@ const escapeRegex = (str) => {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
+// Safely append an $and condition without clobbering existing $or (RBAC / search)
+const pushAndCondition = (query, condition) => {
+  if (query.$or) {
+    query.$and = [...(query.$and || []), { $or: query.$or }, condition]
+    delete query.$or
+  } else {
+    query.$and = [...(query.$and || []), condition]
+  }
+}
+
 const ALLOWED_SORT_FIELDS = ["name", "email", "phone", "city", "source", "status", "assignedTo", "createdAt", "updatedAt", "lastInteractionAt", "lastActivityAt", "lastContactedAt"]
 const { getEffectiveTenant } = require("../middleware/tenantContext")
 const { scopeFilter, checkDirectObjectAccess } = require("../utils/rbacScope")
@@ -89,7 +99,7 @@ const getLeads = async (req, res) => {
       query.$or = rbacQuery.$or
     }
 
-    // Search functionality across name, email, phone, and company with sanitized regex
+    // Search functionality across name, email, phone, company, and attribution/ad fields with sanitized regex
     if (typeof search === "string" && search.trim()) {
       const sanitizedSearch = escapeRegex(search.trim())
       const searchConditions = [
@@ -98,15 +108,21 @@ const getLeads = async (req, res) => {
         { phone: { $regex: sanitizedSearch, $options: "i" } },
         { city: { $regex: sanitizedSearch, $options: "i" } },
         { "metadata.company": { $regex: sanitizedSearch, $options: "i" } },
+        { formId: { $regex: sanitizedSearch, $options: "i" } },
+        { "attribution.firstTouch.campaign": { $regex: sanitizedSearch, $options: "i" } },
+        { "attribution.firstTouch.content": { $regex: sanitizedSearch, $options: "i" } },
+        { "attribution.firstTouch.term": { $regex: sanitizedSearch, $options: "i" } },
+        { "attribution.firstTouch.adId": { $regex: sanitizedSearch, $options: "i" } },
+        { "attribution.lastTouch.campaign": { $regex: sanitizedSearch, $options: "i" } },
+        { "attribution.lastTouch.content": { $regex: sanitizedSearch, $options: "i" } },
+        { "metadata.utmCampaign": { $regex: sanitizedSearch, $options: "i" } },
+        { "metadata.utmContent": { $regex: sanitizedSearch, $options: "i" } },
+        { "metadata.adName": { $regex: sanitizedSearch, $options: "i" } },
+        { "metadata.adId": { $regex: sanitizedSearch, $options: "i" } },
+        { "metadata.campaignName": { $regex: sanitizedSearch, $options: "i" } },
       ]
 
-      if (query.$or) {
-        // Combine scope $or and search $or with $and
-        query.$and = [{ $or: query.$or }, { $or: searchConditions }]
-        delete query.$or
-      } else {
-        query.$or = searchConditions
-      }
+      pushAndCondition(query, { $or: searchConditions })
     }
 
     // Direct phone filter
@@ -141,21 +157,165 @@ const getLeads = async (req, res) => {
       query.status = { $ne: "New" }
     }
 
-    // Source filter
+    // Source filter (align combined labels like Meta Ads / WhatsApp while preserving exact per-platform filters)
     if (source && source !== "all") {
-      query.source = source
+      const trimmedSource = String(source).trim()
+      if (trimmedSource === "Meta Ads") {
+        query.source = { $in: ["Facebook", "Instagram", "Meta Ads"] }
+      } else if (trimmedSource === "WhatsApp") {
+        query.source = { $in: ["WhatsApp", "WhatsApp Cloud API"] }
+      } else {
+        query.source = trimmedSource
+      }
+    }
+
+    // Unified & granular UTM / Ad / Campaign filters
+    const buildMultiFieldRegexOr = (fields, rawVal) => {
+      const rx = { $regex: escapeRegex(String(rawVal).trim()), $options: "i" }
+      return { $or: fields.map((f) => ({ [f]: rx })) }
+    }
+
+    const utmSourceVal = req.query?.utmSource
+    if (typeof utmSourceVal === "string" && utmSourceVal.trim()) {
+      pushAndCondition(
+        query,
+        buildMultiFieldRegexOr(
+          ["attribution.firstTouch.source", "attribution.lastTouch.source", "metadata.utmSource"],
+          utmSourceVal
+        )
+      )
+    }
+
+    const utmMediumVal = req.query?.utmMedium
+    if (typeof utmMediumVal === "string" && utmMediumVal.trim()) {
+      pushAndCondition(
+        query,
+        buildMultiFieldRegexOr(
+          ["attribution.firstTouch.medium", "attribution.lastTouch.medium", "metadata.utmMedium"],
+          utmMediumVal
+        )
+      )
+    }
+
+    const utmCampaignVal = req.query?.utmCampaign || req.query?.campaign
+    if (typeof utmCampaignVal === "string" && utmCampaignVal.trim()) {
+      pushAndCondition(
+        query,
+        buildMultiFieldRegexOr(
+          [
+            "attribution.firstTouch.campaign",
+            "attribution.lastTouch.campaign",
+            "metadata.utmCampaign",
+            "metadata.campaignName",
+          ],
+          utmCampaignVal
+        )
+      )
+    }
+
+    const utmContentVal = req.query?.utmContent || req.query?.ad
+    if (typeof utmContentVal === "string" && utmContentVal.trim()) {
+      pushAndCondition(
+        query,
+        buildMultiFieldRegexOr(
+          [
+            "attribution.firstTouch.content",
+            "attribution.lastTouch.content",
+            "metadata.utmContent",
+            "metadata.adName",
+            "attribution.firstTouch.adId",
+            "metadata.adId",
+          ],
+          utmContentVal
+        )
+      )
+    }
+
+    const utmTermVal = req.query?.utmTerm
+    if (typeof utmTermVal === "string" && utmTermVal.trim()) {
+      pushAndCondition(
+        query,
+        buildMultiFieldRegexOr(
+          [
+            "attribution.firstTouch.term",
+            "attribution.lastTouch.term",
+            "metadata.utmTerm",
+            "metadata.adsetName",
+          ],
+          utmTermVal
+        )
+      )
+    }
+
+    const utmIdVal = req.query?.utmId
+    if (typeof utmIdVal === "string" && utmIdVal.trim()) {
+      pushAndCondition(
+        query,
+        buildMultiFieldRegexOr(
+          ["attribution.firstTouch.utmId", "attribution.lastTouch.utmId", "metadata.utmId"],
+          utmIdVal
+        )
+      )
+    }
+
+    const adIdVal = req.query?.adId
+    if (typeof adIdVal === "string" && adIdVal.trim()) {
+      pushAndCondition(
+        query,
+        buildMultiFieldRegexOr(
+          ["attribution.firstTouch.adId", "attribution.lastTouch.adId", "metadata.adId"],
+          adIdVal
+        )
+      )
+    }
+
+    const formIdVal = req.query?.formId
+    if (typeof formIdVal === "string" && formIdVal.trim()) {
+      pushAndCondition(query, buildMultiFieldRegexOr(["formId", "metadata.formId"], formIdVal))
+    }
+
+    const unifiedUtmVal = req.query?.utm || req.query?.utmQuery
+    if (typeof unifiedUtmVal === "string" && unifiedUtmVal.trim()) {
+      pushAndCondition(
+        query,
+        buildMultiFieldRegexOr(
+          [
+            "attribution.firstTouch.source",
+            "attribution.firstTouch.medium",
+            "attribution.firstTouch.campaign",
+            "attribution.firstTouch.content",
+            "attribution.firstTouch.term",
+            "attribution.firstTouch.utmId",
+            "attribution.firstTouch.adId",
+            "attribution.lastTouch.source",
+            "attribution.lastTouch.medium",
+            "attribution.lastTouch.campaign",
+            "attribution.lastTouch.content",
+            "attribution.lastTouch.term",
+            "attribution.lastTouch.utmId",
+            "attribution.lastTouch.adId",
+            "metadata.utmSource",
+            "metadata.utmMedium",
+            "metadata.utmCampaign",
+            "metadata.utmContent",
+            "metadata.utmTerm",
+            "metadata.utmId",
+            "metadata.adId",
+            "metadata.adName",
+            "metadata.campaignName",
+            "formId",
+            "metadata.formId",
+          ],
+          unifiedUtmVal
+        )
+      )
     }
 
     // AssignedTo filter (supports unassigned pool without clobbering search/RBAC $or)
     if (assignedTo && assignedTo !== "all") {
       if (assignedTo.toLowerCase() === "unassigned") {
         const unassignedOr = [{ ownerId: null }, { assignedStaffId: "unassigned" }, { assignedTo: "Unassigned" }]
-        if (query.$or) {
-          query.$and = [...(query.$and || []), { $or: query.$or }, { $or: unassignedOr }]
-          delete query.$or
-        } else {
-          query.$and = [...(query.$and || []), { $or: unassignedOr }]
-        }
+        pushAndCondition(query, { $or: unassignedOr })
       } else {
         query.assignedTo = assignedTo
       }

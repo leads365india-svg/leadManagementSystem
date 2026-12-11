@@ -9,6 +9,7 @@ const Account = require("../models/Account")
 const { runWithTenantContext } = require("../middleware/tenantContext")
 const leadService = require("./leadService")
 const { maskSecret } = require("../utils/cryptoUtils")
+const { buildNonWebsiteLeadAttribution } = require("../utils/leadAttribution")
 
 /**
  * Leads-365 CRM - IndiaMART Integration Service (Phase 13)
@@ -167,7 +168,7 @@ async function fetchIndiaMartLeads({
  * @param {object} [integration] - Tenant's Integration document
  * @returns {object} Normalized CRM lead payload
  */
-function mapIndiaMartInquiryToCrmPayload(inquiry = {}, integration = {}) {
+function mapIndiaMartInquiryToCrmPayload(inquiry = {}, integration = {}, query = {}) {
   const queryId = String(inquiry.UNIQUE_QUERY_ID || inquiry.query_id || "").trim()
   const senderName = String(inquiry.SENDER_NAME || inquiry.name || "").trim() || "IndiaMART Buyer"
   const senderMobile = String(inquiry.SENDER_MOBILE || inquiry.mobile || inquiry.phone || "").trim()
@@ -212,6 +213,23 @@ function mapIndiaMartInquiryToCrmPayload(inquiry = {}, integration = {}) {
     }
   }
 
+  const attr = buildNonWebsiteLeadAttribution(
+    {
+      query,
+      body: inquiry,
+    },
+    {
+      source: "indiamart",
+      medium: "b2b_marketplace",
+      campaign: productName || subject || "IndiaMART B2B",
+      content: typeLabel,
+      term: senderCity ? `${senderCity}_buyer` : "b2b_buyer",
+      campaignName: productName || subject || "IndiaMART B2B",
+      landingPage: "IndiaMART Lead Manager",
+      referrer: "https://seller.indiamart.com",
+    }
+  )
+
   return {
     name: finalName.slice(0, 100),
     email: senderEmail,
@@ -220,11 +238,7 @@ function mapIndiaMartInquiryToCrmPayload(inquiry = {}, integration = {}) {
     city: senderCity,
     state: senderState,
     message: messageParts.join("\n").slice(0, 2000),
-    utm_source: "indiamart",
-    utm_medium: "b2b_marketplace",
-    utm_campaign: productName || subject || "IndiaMART B2B",
-    utm_content: typeLabel,
-    utm_term: senderCity ? `${senderCity}_buyer` : "b2b_buyer",
+    ...attr.payloadFields,
     metadata: {
       indiamartQueryId: queryId,
       queryType,
@@ -236,6 +250,7 @@ function mapIndiaMartInquiryToCrmPayload(inquiry = {}, integration = {}) {
       countryIso,
       queryTime,
       receivedVia: "indiamart_crm_api",
+      ...attr.metadataFields,
     },
   }
 }
@@ -251,8 +266,11 @@ function mapIndiaMartInquiryToCrmPayload(inquiry = {}, integration = {}) {
  */
 async function processIndiaMartInquiry({
   inquiry,
+  query = {},
   integration,
   tenantId,
+  isReplay = false,
+  existingEvent = null,
 }) {
   const queryId = String(inquiry?.UNIQUE_QUERY_ID || inquiry?.query_id || "").trim()
   if (!queryId) {
@@ -278,37 +296,39 @@ async function processIndiaMartInquiry({
     const idempotencyKey = `indiamart_inquiry_${queryId}`
 
     // 1. Check existing event ledger for idempotency
-    let event = await IntegrationEvent.findOne({
-      tenantId,
-      idempotencyKey,
-    }).setOptions({ skipTenantFilter: true })
+    let event = existingEvent
+    if (!event) {
+      event = await IntegrationEvent.findOne({
+        tenantId,
+        idempotencyKey,
+      }).setOptions({ skipTenantFilter: true })
 
-    if (event && event.status === "processed" && event.result?.leadId) {
-      return {
-        action: "skipped_duplicate",
-        leadId: event.result.leadId.toString(),
-        inquiryId: queryId,
+      if (!isReplay && event && event.status === "processed" && event.result?.leadId) {
+        return {
+          action: "skipped_duplicate",
+          leadId: event.result.leadId.toString(),
+          inquiryId: queryId,
+        }
+      }
+
+      // Create event ledger record if not present
+      if (!event) {
+        event = new IntegrationEvent({
+          tenantId,
+          integrationId: integration._id,
+          integrationType: "indiamart",
+          source: "IndiaMART",
+          status: "received",
+          idempotencyKey,
+          rawPayload: inquiry,
+          headers: { "x-source": "indiamart-api" },
+        })
+        await event.save()
       }
     }
 
-    // Create event ledger record if not present
-    if (!event) {
-      event = new IntegrationEvent({
-        tenantId,
-        integrationId: integration._id,
-        platform: "indiamart",
-        source: "IndiaMART",
-        direction: "inbound",
-        status: "received",
-        idempotencyKey,
-        payload: inquiry,
-        headers: { "x-source": "indiamart-api" },
-      })
-      await event.save()
-    }
-
     // 2. Map payload & normalize source
-    const crmPayload = mapIndiaMartInquiryToCrmPayload(inquiry, integration)
+    const crmPayload = mapIndiaMartInquiryToCrmPayload(inquiry, integration, query)
     const canonicalSource = await normalizeSource(tenantId, "IndiaMART")
 
     // 3. Resolve Assignment
@@ -337,6 +357,7 @@ async function processIndiaMartInquiry({
       },
       options: {
         duplicateHandling,
+        isReplay: Boolean(isReplay),
       },
       actor: {
         role: "system",

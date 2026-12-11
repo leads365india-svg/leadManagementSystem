@@ -8,6 +8,7 @@ const SystemConfig = require("../models/SystemConfig")
 const { encrypt, decrypt, maskSecret } = require("../utils/cryptoUtils")
 const { normalizePhoneE164 } = require("../utils/phoneNormalizer")
 const { runWithTenantContext } = require("../middleware/tenantContext")
+const { buildNonWebsiteLeadAttribution } = require("../utils/leadAttribution")
 
 /**
  * WhatsApp Cloud API Service - Super-Admin-Controlled Multi-Tenant Integration
@@ -321,6 +322,23 @@ async function processWebhookPayload(body = {}) {
               console.warn(`[WhatsAppCloud] Assignment lookup notice for tenant ${tenantId}:`, assignErr.message)
             }
 
+            const referral = msg.referral || null
+            const waCloudAttr = buildNonWebsiteLeadAttribution(
+              { landingUrl: referral?.source_url || "" },
+              {
+                source: "whatsapp_cloud",
+                medium: referral ? "ctwa_ad" : "whatsapp_inbound",
+                campaign: referral?.headline || referral?.source_id || "WhatsApp Inbound",
+                content: referral?.source_id || phoneNumberId || "whatsapp_cloud",
+                term: referral?.source_type || "",
+                fbclid: referral?.ctwa_clid || "",
+                adId: referral?.source_id || "",
+                campaignName: referral?.headline || "",
+                landingPage: referral?.source_url || "WhatsApp Cloud API",
+                referrer: referral ? "Meta Click-to-WhatsApp Ad" : "WhatsApp Cloud API",
+              }
+            )
+
             lead = new Lead({
               name: profileName,
               phone: normalizedSender || rawSender,
@@ -350,6 +368,16 @@ async function processWebhookPayload(body = {}) {
                 : {}),
               source: "WhatsApp Cloud API",
               status: "New",
+              attribution: {
+                firstTouch: waCloudAttr.attributionTouch,
+                lastTouch: waCloudAttr.attributionTouch,
+              },
+              metadata: {
+                receivedVia: "whatsapp_cloud_api",
+                phoneNumberId: String(phoneNumberId),
+                ...(referral ? { ctwaReferral: referral } : {}),
+                ...waCloudAttr.metadataFields,
+              },
               lastContactedAt: msgTimestamp,
               lastInteractionAt: msgTimestamp,
               lastActivityAt: msgTimestamp,

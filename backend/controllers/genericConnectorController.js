@@ -113,6 +113,7 @@ const handleGenericWebhook = async (req, res) => {
     // 6. Process lead ingestion through genericConnectorService
     const result = await genericConnectorService.processGenericLead({
       payload: body,
+      query: req.query || {},
       integration,
       tenantId,
       headers: req.headers,

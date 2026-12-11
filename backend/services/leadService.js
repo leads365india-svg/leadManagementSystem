@@ -16,15 +16,16 @@ const assignmentService = require("./assignmentService")
  * Extracts and normalizes marketing attribution touch parameters
  */
 function extractAttributionPayload(payload = {}, defaultSource = "Direct") {
-  const source = payload.utm_source || payload.source || defaultSource || "Direct"
-  const medium = payload.utm_medium || payload.medium || ""
-  const campaign = payload.utm_campaign || payload.campaign || ""
-  const term = payload.utm_term || payload.term || ""
-  const content = payload.utm_content || payload.content || ""
+  const source = payload.utm_source || payload.utmSource || payload.source || defaultSource || "Direct"
+  const medium = payload.utm_medium || payload.utmMedium || payload.medium || ""
+  const campaign = payload.utm_campaign || payload.utmCampaign || payload.campaign || ""
+  const term = payload.utm_term || payload.utmTerm || payload.term || ""
+  const content = payload.utm_content || payload.utmContent || payload.content || ""
+  const utmId = payload.utm_id || payload.utmId || ""
   const gclid = payload.gclid || ""
   const fbclid = payload.fbclid || ""
   const adId = payload.adId || payload.ad_id || ""
-  const adSetId = payload.adSetId || payload.adset_id || ""
+  const adSetId = payload.adSetId || payload.adset_id || payload.adsetId || ""
   const campaignId = payload.campaignId || payload.campaign_id || ""
   const landingPage = payload.landingPage || payload.landing_page || payload.pageUrl || ""
   const referrer = payload.referrer || payload.referrerUrl || ""
@@ -35,6 +36,7 @@ function extractAttributionPayload(payload = {}, defaultSource = "Direct") {
     campaign: typeof campaign === "string" ? campaign.trim() : "",
     term: typeof term === "string" ? term.trim() : "",
     content: typeof content === "string" ? content.trim() : "",
+    utmId: typeof utmId === "string" ? utmId.trim() : "",
     gclid: typeof gclid === "string" ? gclid.trim() : "",
     fbclid: typeof fbclid === "string" ? fbclid.trim() : "",
     adId: typeof adId === "string" ? adId.trim() : "",
@@ -206,6 +208,37 @@ async function createOrMergeLead({
           existingLead.attribution.firstTouch = attributionTouch
         }
         existingLead.attribution.lastTouch = attributionTouch
+      }
+
+      // Mirror non-empty UTM / Ad / Campaign / Form attribution fields into existingLead.metadata
+      if (payload.metadata && typeof payload.metadata === "object") {
+        if (!existingLead.metadata) existingLead.metadata = {}
+        const mirrorKeys = [
+          "utmSource",
+          "utmMedium",
+          "utmCampaign",
+          "utmContent",
+          "utmTerm",
+          "utmId",
+          "adId",
+          "adName",
+          "adsetId",
+          "adsetName",
+          "campaignId",
+          "campaignName",
+          "formId",
+        ]
+        let metaChanged = false
+        for (const mk of mirrorKeys) {
+          const val = payload.metadata[mk]
+          if (val !== undefined && val !== null && val !== "") {
+            existingLead.metadata[mk] = val
+            metaChanged = true
+          }
+        }
+        if (metaChanged && typeof existingLead.markModified === "function") {
+          existingLead.markModified("metadata")
+        }
       }
 
       // Update verification if verified proof supplied

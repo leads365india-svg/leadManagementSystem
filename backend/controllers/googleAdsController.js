@@ -118,6 +118,7 @@ const handleGoogleWebhook = async (req, res) => {
     // 6. Process lead ingestion through googleAdsService
     const result = await googleAdsService.processGoogleLead({
       payload: body,
+      query: req.query || {},
       integration: targetIntegration,
       legacyConfig,
       tenantId,

@@ -5,6 +5,7 @@ const leadService = require("./leadService")
 const { normalizePhoneE164 } = require("../utils/phoneNormalizer")
 const { decrypt } = require("../utils/cryptoUtils")
 const { runWithTenantContext } = require("../middleware/tenantContext")
+const { buildNonWebsiteLeadAttribution } = require("../utils/leadAttribution")
 const {
   claimIdempotency,
   completeIdempotency,
@@ -113,8 +114,24 @@ async function resolveShopifyIntegration(shopDomain) {
 /**
  * Maps a Shopify webhook topic payload to Leads365 lead fields.
  */
-function mapShopifyTopicToLead({ topic, body = {}, shopDomain }) {
+function mapShopifyTopicToLead({ topic, body = {}, shopDomain, query = {} }) {
   const cleanTopic = String(topic || "").toLowerCase().trim()
+  const attr = buildNonWebsiteLeadAttribution(
+    {
+      query,
+      body,
+      landingUrl: body.landing_site || "",
+    },
+    {
+      source: "shopify",
+      medium: "ecommerce_webhook",
+      campaign: body.referring_site || cleanTopic || "shopify_webhook",
+      content: cleanTopic || "shopify_event",
+      term: "",
+      landingPage: body.landing_site || "",
+      referrer: body.referring_site || shopDomain || "",
+    }
+  )
 
   if (cleanTopic.startsWith("customers/")) {
     const name = `${body.first_name || ""} ${body.last_name || ""}`.trim() || body.email || "Shopify Customer"
@@ -137,12 +154,16 @@ function mapShopifyTopicToLead({ topic, body = {}, shopDomain }) {
         company: body.default_address?.company || "",
         city: body.default_address?.city || "",
         sourceId: body.id ? String(body.id) : "",
+        landingPage: body.landing_site || "",
+        referrer: body.referring_site || "",
+        ...attr.payloadFields,
         metadata: {
           shopifyShopDomain: shopDomain,
           shopifyTopic: topic,
           shopifyCustomerId: body.id,
           ordersCount: body.orders_count || 0,
           totalSpent: body.total_spent || "0.00",
+          ...attr.metadataFields,
         },
       },
     }
@@ -177,8 +198,9 @@ function mapShopifyTopicToLead({ topic, body = {}, shopDomain }) {
         company: billing.company || "",
         city: billing.city || "",
         sourceId: body.id ? String(body.id) : "",
-        utm_source: body.referring_site || "Shopify",
         landingPage: body.landing_site || "",
+        referrer: body.referring_site || "",
+        ...attr.payloadFields,
         metadata: {
           shopifyShopDomain: shopDomain,
           shopifyTopic: topic,
@@ -187,6 +209,7 @@ function mapShopifyTopicToLead({ topic, body = {}, shopDomain }) {
           totalPrice: body.total_price,
           currency: body.currency,
           financialStatus: body.financial_status,
+          ...attr.metadataFields,
         },
       },
     }
@@ -214,11 +237,14 @@ function mapShopifyTopicToLead({ topic, body = {}, shopDomain }) {
         tags: ["shopify", "checkout"],
         sourceId: body.id ? String(body.id) : (body.token ? String(body.token) : ""),
         landingPage: body.landing_site || "",
+        referrer: body.referring_site || "",
+        ...attr.payloadFields,
         metadata: {
           shopifyShopDomain: shopDomain,
           shopifyTopic: topic,
           checkoutToken: body.token,
           abandonedCheckoutUrl: body.abandoned_checkout_url,
+          ...attr.metadataFields,
         },
       },
     }
@@ -234,9 +260,22 @@ function mapShopifyTopicToLead({ topic, body = {}, shopDomain }) {
 /**
  * Processes an incoming Shopify webhook request end-to-end.
  */
-async function processShopifyWebhook({ rawBody, headers = {}, body = {}, ip = "unknown" }) {
+async function processShopifyWebhook({
+  rawBody,
+  headers = {},
+  body = {},
+  query = {},
+  ip = "unknown",
+  isReplay = false,
+  existingEvent = null,
+  skipSignatureVerify = false,
+  integrationOverride = null,
+}) {
   // 1. Extract and validate shop domain
-  const shopDomain = headers["x-shopify-shop-domain"]
+  const shopDomain =
+    headers["x-shopify-shop-domain"] ||
+    integrationOverride?.settings?.shopifyShopDomain ||
+    ""
   if (!shopDomain || !validateShopDomain(shopDomain)) {
     return {
       success: false,
@@ -246,7 +285,13 @@ async function processShopifyWebhook({ rawBody, headers = {}, body = {}, ip = "u
   }
 
   // 2. Resolve server-side integration & secret
-  const resolved = await resolveShopifyIntegration(shopDomain)
+  const resolved = integrationOverride
+    ? {
+        integration: integrationOverride,
+        tenantId: integrationOverride.tenantId,
+        sharedSecret: integrationOverride.settings?.shopifySharedSecret || "",
+      }
+    : await resolveShopifyIntegration(shopDomain)
   if (!resolved) {
     return {
       success: false,
@@ -257,47 +302,49 @@ async function processShopifyWebhook({ rawBody, headers = {}, body = {}, ip = "u
 
   const { integration, tenantId, sharedSecret } = resolved
 
-  // 3. Verify server-side secret exists
-  if (!sharedSecret) {
-    return {
-      success: false,
-      status: 401,
-      error: "Shopify app shared secret is not configured on the server for this store",
+  if (!skipSignatureVerify) {
+    // 3. Verify server-side secret exists
+    if (!sharedSecret) {
+      return {
+        success: false,
+        status: 401,
+        error: "Shopify app shared secret is not configured on the server for this store",
+      }
     }
-  }
 
-  // 4. Verify HMAC signature
-  const signature = headers["x-shopify-hmac-sha256"]
-  if (!signature) {
-    return {
-      success: false,
-      status: 401,
-      error: "Unauthorized: Missing X-Shopify-Hmac-Sha256 header",
+    // 4. Verify HMAC signature
+    const signature = headers["x-shopify-hmac-sha256"]
+    if (!signature) {
+      return {
+        success: false,
+        status: 401,
+        error: "Unauthorized: Missing X-Shopify-Hmac-Sha256 header",
+      }
     }
-  }
 
-  const isAuthentic = verifyShopifyWebhook({
-    rawBody,
-    signatureHeader: signature,
-    sharedSecret,
-  })
+    const isAuthentic = verifyShopifyWebhook({
+      rawBody,
+      signatureHeader: signature,
+      sharedSecret,
+    })
 
-  if (!isAuthentic) {
-    return {
-      success: false,
-      status: 401,
-      error: "Unauthorized: Invalid Shopify webhook HMAC signature",
+    if (!isAuthentic) {
+      return {
+        success: false,
+        status: 401,
+        error: "Unauthorized: Invalid Shopify webhook HMAC signature",
+      }
     }
   }
 
   // 5. Wrap execution in tenant ambient context
   return await runWithTenantContext({ tenantId, isSuperAdmin: false }, async () => {
-    const topic = headers["x-shopify-topic"] || "unknown"
+    const topic = headers["x-shopify-topic"] || existingEvent?.rawPayload?.shopifyTopic || "orders/create"
     const webhookId = (headers["x-shopify-webhook-id"] || "").trim()
 
-    // 6. Delivery Deduplication via idempotency reservation
+    // 6. Delivery Deduplication via idempotency reservation (skip on replay)
     let idempotencyReservationId = null
-    if (webhookId) {
+    if (webhookId && !isReplay) {
       const claimResult = await claimIdempotency({
         tenantId,
         integrationId: integration._id.toString(),
@@ -335,21 +382,24 @@ async function processShopifyWebhook({ rawBody, headers = {}, body = {}, ip = "u
       }
     }
 
-    // 7. Append-only ledger record
-    const event = new IntegrationEvent({
-      tenantId,
-      integrationId: integration._id,
-      integrationType: "shopify",
-      idempotencyKey: webhookId || null,
-      headers,
-      rawPayload: body,
-      source: "Shopify",
-      status: "received",
-    })
-    await event.save()
+    // 7. Append-only ledger record (reuse existing on replay)
+    let event = existingEvent
+    if (!event) {
+      event = new IntegrationEvent({
+        tenantId,
+        integrationId: integration._id,
+        integrationType: "shopify",
+        idempotencyKey: webhookId || null,
+        headers,
+        rawPayload: body,
+        source: "Shopify",
+        status: "received",
+      })
+      await event.save()
+    }
 
     // 8. Map Topic to Lead Payload
-    const mapped = mapShopifyTopicToLead({ topic, body, shopDomain })
+    const mapped = mapShopifyTopicToLead({ topic, body, shopDomain, query })
 
     if (!mapped.shouldCreateLead) {
       event.status = "processed"
@@ -385,6 +435,7 @@ async function processShopifyWebhook({ rawBody, headers = {}, body = {}, ip = "u
       payload: mapped.payload,
       options: {
         duplicateHandling,
+        isReplay: Boolean(isReplay),
       },
       actor: {
         role: "system",

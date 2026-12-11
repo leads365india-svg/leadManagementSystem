@@ -13,6 +13,7 @@ const attributionSubSchema = new mongoose.Schema(
     campaign: { type: String, default: "", trim: true },
     term: { type: String, default: "", trim: true },
     content: { type: String, default: "", trim: true },
+    utmId: { type: String, default: "", trim: true },
     gclid: { type: String, default: "", trim: true },
     fbclid: { type: String, default: "", trim: true },
     adId: { type: String, default: "", trim: true },

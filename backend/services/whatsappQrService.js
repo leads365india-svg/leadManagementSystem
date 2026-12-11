@@ -7,6 +7,7 @@ const TenantPhoneContact = require("../models/TenantPhoneContact")
 const WhatsAppSuppressedNumber = require("../models/WhatsAppSuppressedNumber")
 const { normalizePhoneE164 } = require("../utils/phoneNormalizer")
 const { activity } = require("./activityService")
+const { buildNonWebsiteLeadAttribution } = require("../utils/leadAttribution")
 
 /**
  * Multi-Tenant WhatsApp QR Sync Service (using @whiskeysockets/baileys)
@@ -505,6 +506,19 @@ async function handleMessagesUpsert(tenantId, messages, sessionDoc, sessionSock 
                 console.warn(`[WhatsAppQR] Assignment lookup notice for tenant ${tenantId}:`, assignErr.message)
               }
 
+              const waQrAttr = buildNonWebsiteLeadAttribution(
+                {},
+                {
+                  source: "whatsapp_qr",
+                  medium: "whatsapp_inbound",
+                  campaign: "WhatsApp Inbound",
+                  content: sessionDoc?.phoneNumber || sessionDoc?.deviceLabel || "whatsapp_qr_session",
+                  term: isInbound ? "inbound_chat" : "outbound_chat",
+                  landingPage: "WhatsApp QR Sync",
+                  referrer: "WhatsApp Web QR",
+                }
+              )
+
               lead = new Lead({
                 name: callerName,
                 phone: normalizedPeerPhone,
@@ -534,6 +548,14 @@ async function handleMessagesUpsert(tenantId, messages, sessionDoc, sessionSock 
                   : {}),
                 source: "WhatsApp",
                 status: "New",
+                attribution: {
+                  firstTouch: waQrAttr.attributionTouch,
+                  lastTouch: waQrAttr.attributionTouch,
+                },
+                metadata: {
+                  receivedVia: "whatsapp_qr",
+                  ...waQrAttr.metadataFields,
+                },
                 lastContactedAt: interactionAt,
                 lastInteractionAt: interactionAt,
                 lastActivityAt: interactionAt,
