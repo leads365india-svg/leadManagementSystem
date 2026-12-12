@@ -123,12 +123,36 @@ const DEFAULT_CANONICAL_SOURCES = [
     description: "Leads pushed through Zapier, Make.com, or custom API webhooks",
   },
   {
+    name: "Incoming Call",
+    code: "incoming_call",
+    aliases: ["inbound_call", "incoming", "inbound"],
+    color: "#0ea5e9",
+    isSystem: true,
+    description: "Leads auto-captured from answered inbound phone calls",
+  },
+  {
+    name: "Outbound Call",
+    code: "outbound_call",
+    aliases: ["outbound_call", "outgoing_call", "outgoing", "outbound", "dialer_outbound"],
+    color: "#6366f1",
+    isSystem: true,
+    description: "Leads auto-captured from answered outbound phone calls",
+  },
+  {
+    name: "Missed Call",
+    code: "missed_call",
+    aliases: ["missed_call", "missed", "missed_incoming"],
+    color: "#f43f5e",
+    isSystem: true,
+    description: "Leads auto-captured from missed or rejected inbound calls",
+  },
+  {
     name: "Direct",
     code: "direct",
-    aliases: ["phone_call", "inbound_call", "manual_entry", "manual", "telephony"],
+    aliases: ["phone_call", "manual_entry", "manual", "telephony"],
     color: "#10b981",
     isSystem: true,
-    description: "Direct inbound phone calls or staff manual entries",
+    description: "Direct phone calls or staff manual entries",
   },
 ]
 
@@ -304,6 +328,15 @@ async function normalizeSource(tenantId, rawSource) {
   }
   if (slugified === "yellowpages" || slugified === "yellow_pages" || slugified === "yp") {
     return "Yellow Pages"
+  }
+  if (slugified === "outbound_call" || slugified === "outgoing_call" || slugified === "outbound" || slugified === "dialer_outbound") {
+    return "Outbound Call"
+  }
+  if (slugified === "incoming_call" || slugified === "inbound_call" || slugified === "incoming") {
+    return "Incoming Call"
+  }
+  if (slugified === "missed_call" || slugified === "missed_incoming") {
+    return "Missed Call"
   }
   if (
     slugified.includes("google") ||

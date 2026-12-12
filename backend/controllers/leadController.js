@@ -157,13 +157,15 @@ const getLeads = async (req, res) => {
       query.status = { $ne: "New" }
     }
 
-    // Source filter (align combined labels like Meta Ads / WhatsApp while preserving exact per-platform filters)
+    // Source filter (align combined labels like Meta Ads / WhatsApp / Inbound Call while preserving exact per-platform filters)
     if (source && source !== "all") {
       const trimmedSource = String(source).trim()
       if (trimmedSource === "Meta Ads") {
         query.source = { $in: ["Facebook", "Instagram", "Meta Ads"] }
       } else if (trimmedSource === "WhatsApp") {
         query.source = { $in: ["WhatsApp", "WhatsApp Cloud API"] }
+      } else if (trimmedSource === "Inbound Call" || trimmedSource === "Incoming Call") {
+        query.source = { $in: ["Inbound Call", "Incoming Call"] }
       } else {
         query.source = trimmedSource
       }

@@ -295,42 +295,156 @@ const tenantContextMiddleware = async (req, res, next) => {
 
   // Case B3: Specific workspace ID provided
   if (rawWorkspaceHeader) {
-    if (!mongoose.Types.ObjectId.isValid(rawWorkspaceHeader)) {
-      return res.status(400).json({
-        success: false,
-        error: "Invalid workspace identifier format.",
-        code: "INVALID_WORKSPACE_ID",
+    const requestPath = (req.originalUrl || req.baseUrl || "").split("?")[0]
+    const isMobileRequest =
+      Boolean(req.device) ||
+      Boolean(req.headers?.["x-device-id"]) ||
+      String(req.headers?.["x-client-platform"] || "").toLowerCase() === "android" ||
+      /^\/api\/mobile(\/|$)/.test(requestPath) ||
+      (/^\/api\/calls\/[^/]+\/recording(\/|$)/.test(requestPath) && req.method === "PUT")
+
+    const resolveMobileFallbackWorkspace = async () => {
+      if (isOrgAdmin || isSuperAdmin) {
+        const ws = await Workspace.findOne({
+          tenantId,
+          status: "active",
+          isSystemManaged: { $ne: true },
+        })
+          .setOptions({ skipTenantFilter: true })
+          .sort({ isDefault: -1, createdAt: 1 })
+          .lean()
+        return { workspace: ws || null, membership: null }
+      }
+
+      const memberships = await WorkspaceMembership.find({
+        tenantId,
+        userId: req.user.id || req.user._id,
+        status: "active",
       })
+        .setOptions({ skipTenantFilter: true })
+        .lean()
+
+      if (memberships.length === 0) {
+        return { workspace: null, membership: null }
+      }
+
+      const wsIds = memberships.map((m) => m.workspaceId)
+      const ws = await Workspace.findOne({
+        _id: { $in: wsIds },
+        tenantId,
+        status: "active",
+        isSystemManaged: { $ne: true },
+      })
+        .setOptions({ skipTenantFilter: true })
+        .sort({ isDefault: -1, createdAt: 1 })
+        .lean()
+
+      const matchedMembership = ws
+        ? memberships.find((m) => m.workspaceId.toString() === ws._id.toString()) || null
+        : null
+
+      return { workspace: ws || null, membership: matchedMembership }
     }
 
-    const workspace = await Workspace.findOne({
-      _id: rawWorkspaceHeader,
-      tenantId,
-      status: "active",
-    })
-      .setOptions({ skipTenantFilter: true })
-      .lean()
+    let workspace = null
+    let fallbackMembership = null
+    const isValidWsObjectId = mongoose.Types.ObjectId.isValid(rawWorkspaceHeader)
+
+    if (!isValidWsObjectId) {
+      if (!isMobileRequest) {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid workspace identifier format.",
+          code: "INVALID_WORKSPACE_ID",
+        })
+      }
+      const fb = await resolveMobileFallbackWorkspace()
+      workspace = fb.workspace
+      fallbackMembership = fb.membership
+    } else {
+      workspace = await Workspace.findOne({
+        _id: rawWorkspaceHeader,
+        tenantId,
+        status: "active",
+      })
+        .setOptions({ skipTenantFilter: true })
+        .lean()
+    }
 
     if (!workspace) {
-      return res.status(404).json({
-        success: false,
-        error: "Workspace not found, archived, or does not belong to this organization.",
-        code: "WORKSPACE_NOT_FOUND",
-      })
+      if (!isMobileRequest) {
+        return res.status(404).json({
+          success: false,
+          error: "Workspace not found, archived, or does not belong to this organization.",
+          code: "WORKSPACE_NOT_FOUND",
+        })
+      }
+
+      const fb = await resolveMobileFallbackWorkspace()
+      workspace = fb.workspace
+      fallbackMembership = fb.membership
+
+      if (!workspace) {
+        const activeWsCount = await Workspace.countDocuments({
+          tenantId,
+          status: "active",
+          isSystemManaged: { $ne: true },
+        }).setOptions({ skipTenantFilter: true })
+
+        if (activeWsCount === 0 || isOrgAdmin || isSuperAdmin) {
+          const context = {
+            tenantId,
+            workspaceId: null,
+            mode: isOrgAdmin || isSuperAdmin ? "authorized_all_workspaces" : "standalone",
+            isSuperAdmin,
+            isOrgAdmin,
+            userId: req.user?.id || req.user?._id || null,
+            userRole: req.user?.role || null,
+            userEmail: req.user?.email || null,
+          }
+          if (req.headers?.["x-workspace-id"]) {
+            delete req.headers["x-workspace-id"]
+          }
+          req.tenantContext = context
+          return tenantStorage.run(context, () => next())
+        }
+
+        return res.status(403).json({
+          success: false,
+          error: "Access denied: You have not been assigned to any active workspaces in this organization.",
+          code: "NO_AUTHORIZED_WORKSPACES",
+        })
+      }
+
+      // Update header so downstream handlers observe the resolved active workspace
+      req.headers["x-workspace-id"] = workspace._id.toString()
+      req.workspaceFallback = true
     }
 
     let workspaceRole = isOrgAdmin ? "workspace_admin" : (isSuperAdmin ? "viewer" : null)
     let workspacePermissions = isSuperAdmin ? ["leads.view", "calls.view", "workspaces.view"] : []
 
     if (!isOrgAdmin && !isSuperAdmin) {
-      const membership = await WorkspaceMembership.findOne({
-        tenantId,
-        workspaceId: workspace._id,
-        userId: req.user.id || req.user._id,
-        status: "active",
-      })
-        .setOptions({ skipTenantFilter: true })
-        .lean()
+      let membership =
+        fallbackMembership ||
+        (await WorkspaceMembership.findOne({
+          tenantId,
+          workspaceId: workspace._id,
+          userId: req.user.id || req.user._id,
+          status: "active",
+        })
+          .setOptions({ skipTenantFilter: true })
+          .lean())
+
+      if (!membership && isMobileRequest) {
+        const fb = await resolveMobileFallbackWorkspace()
+        if (fb.workspace && fb.membership) {
+          workspace = fb.workspace
+          membership = fb.membership
+          req.headers["x-workspace-id"] = workspace._id.toString()
+          req.workspaceFallback = true
+        }
+      }
 
       if (!membership) {
         return res.status(403).json({

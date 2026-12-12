@@ -355,45 +355,98 @@ async function reportMobileCall({ tenantId, agentId, deviceId, callData = {} }) 
     await result.call.save()
   }
 
-  // 4. If auto lead capture requested and no lead was matched by logCall (ONLY for genuine inbound calls)
+  // 4. If auto lead capture requested and no lead was matched by logCall
+  // Supports answered inbound/missed calls and answered outgoing calls (duration >= tenant minDuration).
   let autoCreatedLead = false
-  const isInboundAutoCandidate = direction === "inbound" && numericCallType !== 2
-  const shouldAutoCreate = isInboundAutoCandidate && Boolean(callData.autoCreateLead || (callData.leadId && String(callData.leadId).startsWith("lead_auto_")))
-  if (shouldAutoCreate && !result.lead && result.call) {
+  const clientAutoRequested = Boolean(callData.autoCreateLead || callData.auto_create_lead || (callData.leadId && String(callData.leadId).startsWith("lead_auto_")))
+  if (clientAutoRequested && !result.lead && result.call) {
     try {
-      const leadService = require("./leadService")
-      const normNumber = normalizePhoneE164(rawNumber, "+91") || rawNumber
-      const autoRes = await leadService.createOrMergeLead({
-        tenantId,
-        source: "Incoming Call",
-        payload: {
-          name: `Unknown Caller - ${normNumber}`,
-          phone: rawNumber,
-          status: "New",
-          ownerId: agentId,
-          assignedStaffId: agentId.toString(),
-          assignedTo: "Mobile Agent",
-          message: `Auto-captured from answered incoming call (${duration || 0}s)`,
-          metadata: {
-            captureSource: "ANDROID_AUTO_CALL_CAPTURE",
-            autoCaptured: true,
-            initialPhone: rawNumber,
-            capturedAt: Date.now(),
+      const Account = require("../models/Account")
+      const tenantAccount = tenantId
+        ? await Account.findOne({
+            $or: [
+              { accountId: tenantId },
+              ...(mongoose.Types.ObjectId.isValid(tenantId) ? [{ _id: tenantId }] : []),
+            ],
+          }).lean()
+        : null
+
+      const tenantAutoLeadEnabled =
+        tenantAccount?.metadata?.autoLeadCaptureEnabled !== undefined
+          ? Boolean(tenantAccount.metadata.autoLeadCaptureEnabled)
+          : Boolean(tenantAccount)
+      const tenantAutoLeadOutgoingEnabled =
+        tenantAccount?.metadata?.autoLeadCaptureOutgoingEnabled !== undefined
+          ? Boolean(tenantAccount.metadata.autoLeadCaptureOutgoingEnabled)
+          : tenantAutoLeadEnabled
+      const validDurations = [5, 10, 15, 30]
+      const minDuration = validDurations.includes(Number(tenantAccount?.metadata?.autoLeadMinDurationSeconds))
+        ? Number(tenantAccount.metadata.autoLeadMinDurationSeconds)
+        : 10
+
+      const numericDuration = Number(duration) || 0
+      const outcomeToken = `${status || ""} ${disposition || ""}`.toLowerCase()
+      const isMissedOrRejected =
+        normalizedDirToken === "missed" ||
+        normalizedDirToken === "rejected" ||
+        numericCallType === 3 ||
+        numericCallType === 5 ||
+        numericCallType === 6 ||
+        outcomeToken.includes("missed") ||
+        outcomeToken.includes("reject") ||
+        outcomeToken.includes("unanswered") ||
+        outcomeToken.includes("busy") ||
+        outcomeToken.includes("declined")
+      const isOutgoingCall = direction === "outbound" || numericCallType === 2
+      const isAnswered = !isMissedOrRejected && numericDuration >= minDuration
+
+      const isInboundAutoCandidate = tenantAutoLeadEnabled && !isOutgoingCall && ((direction === "inbound" && isAnswered) || isMissedOrRejected)
+      const isOutgoingAutoCandidate = tenantAutoLeadEnabled && tenantAutoLeadOutgoingEnabled && isOutgoingCall && isAnswered
+
+      if (isInboundAutoCandidate || isOutgoingAutoCandidate) {
+        const leadService = require("./leadService")
+        const normNumber = normalizePhoneE164(rawNumber, "+91") || rawNumber
+        const autoSource = isOutgoingAutoCandidate ? "Outbound Call" : (isMissedOrRejected ? "Missed Call" : "Incoming Call")
+        const autoName = isOutgoingAutoCandidate ? `Outbound Contact - ${normNumber}` : `Unknown Caller - ${normNumber}`
+        const autoMessage = isOutgoingAutoCandidate
+          ? `Auto-captured from answered outgoing call (${numericDuration}s)`
+          : (isMissedOrRejected
+            ? "Auto-captured from missed call (0s)"
+            : `Auto-captured from answered incoming call (${numericDuration}s)`)
+
+        const autoRes = await leadService.createOrMergeLead({
+          tenantId,
+          source: autoSource,
+          payload: {
+            name: autoName,
+            phone: rawNumber,
+            status: "New",
+            ownerId: agentId,
+            assignedStaffId: agentId.toString(),
+            assignedTo: "Mobile Agent",
+            message: autoMessage,
+            metadata: {
+              captureSource: "ANDROID_AUTO_CALL_CAPTURE",
+              autoCaptured: true,
+              callDirection: isOutgoingAutoCandidate ? "OUTGOING" : (isMissedOrRejected ? "MISSED" : "INCOMING"),
+              initialPhone: rawNumber,
+              capturedAt: Date.now(),
+            },
           },
-        },
-        options: {
-          duplicateHandling: "merge",
-          overwriteName: false,
-          defaultCountry: "+91",
-        },
-        actor: { id: agentId, role: "agent", name: "Mobile Agent" },
-      })
-      if (autoRes?.lead) {
-        result.lead = autoRes.lead
-        result.call.leadId = autoRes.lead._id
-        result.call.isUnlinked = false
-        await result.call.save()
-        autoCreatedLead = true
+          options: {
+            duplicateHandling: "merge",
+            overwriteName: false,
+            defaultCountry: "+91",
+          },
+          actor: { id: agentId, role: "agent", name: "Mobile Agent" },
+        })
+        if (autoRes?.lead) {
+          result.lead = autoRes.lead
+          result.call.leadId = autoRes.lead._id
+          result.call.isUnlinked = false
+          await result.call.save()
+          autoCreatedLead = true
+        }
       }
     } catch (autoErr) {
       console.warn("Notice: auto lead creation in mobileSyncService:", autoErr.message)

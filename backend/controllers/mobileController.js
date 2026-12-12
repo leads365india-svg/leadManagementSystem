@@ -453,6 +453,9 @@ const reportMobileCall = async (req, res) => {
     const tenantAutoLeadEnabled = tenantAccount?.metadata?.autoLeadCaptureEnabled !== undefined
       ? Boolean(tenantAccount.metadata.autoLeadCaptureEnabled)
       : (tenantAccount ? true : false)
+    const tenantAutoLeadOutgoingEnabled = tenantAccount?.metadata?.autoLeadCaptureOutgoingEnabled !== undefined
+      ? Boolean(tenantAccount.metadata.autoLeadCaptureOutgoingEnabled)
+      : tenantAutoLeadEnabled
     const validDurations = [5, 10, 15, 30]
     const configuredMinDuration = validDurations.includes(Number(tenantAccount?.metadata?.autoLeadMinDurationSeconds))
       ? Number(tenantAccount.metadata.autoLeadMinDurationSeconds)
@@ -500,7 +503,16 @@ const reportMobileCall = async (req, res) => {
 
     // Strictly enforce server-controlled authorization:
     // Tenant must have explicitly enabled the feature; client cannot unilaterally authorize auto-creation.
-    const isAutoLead = tenantAutoLeadEnabled && clientRequestedAutoLead && isValidCallerId && ((isIncomingDirection && isAnsweredCall) || (isMissedOrRejected && !isOutgoingDirection))
+    // Outgoing calls only trigger auto-lead capture when answered (not missed/busy/declined) and duration >= configuredMinDuration.
+    const isInboundAutoLead =
+      tenantAutoLeadEnabled &&
+      ((isIncomingDirection && isAnsweredCall) || (isMissedOrRejected && !isOutgoingDirection))
+    const isOutgoingAutoLead =
+      tenantAutoLeadEnabled &&
+      tenantAutoLeadOutgoingEnabled &&
+      isOutgoingDirection &&
+      isAnsweredCall
+    const isAutoLead = clientRequestedAutoLead && isValidCallerId && (isInboundAutoLead || isOutgoingAutoLead)
 
     let lead = null
     let autoLeadCreated = false
@@ -553,22 +565,32 @@ const reportMobileCall = async (req, res) => {
       } else {
         // 0 matches: create provisional CRM lead
         const leadService = require("../services/leadService")
+        const autoLeadSource = isOutgoingDirection
+          ? "Outbound Call"
+          : (isMissedOrRejected ? "Missed Call" : "Incoming Call")
+        const autoLeadName = isOutgoingDirection
+          ? `Outbound Contact - ${normPhone}`
+          : `Unknown Caller - ${normPhone}`
+        const autoLeadMessage = isOutgoingDirection
+          ? `Auto-captured from answered outgoing call (${duration_seconds || 0}s)`
+          : (isMissedOrRejected
+            ? "Auto-captured from missed call (0s)"
+            : `Auto-captured from answered incoming call (${duration_seconds || 0}s)`)
         const autoLeadResult = await leadService.createOrMergeLead({
           tenantId: targetTenantId,
-          source: isMissedOrRejected ? "Missed Call" : "Incoming Call",
+          source: autoLeadSource,
           payload: {
-            name: `Unknown Caller - ${normPhone}`,
+            name: autoLeadName,
             phone: effectivePhone,
             status: "New",
             ownerId: user.id || user._id,
             assignedStaffId: (user.id || user._id)?.toString(),
             assignedTo: user.name || "Agent",
-            message: isMissedOrRejected
-              ? "Auto-captured from missed call (0s)"
-              : `Auto-captured from answered incoming call (${duration_seconds || 0}s)`,
+            message: autoLeadMessage,
             metadata: {
               captureSource: "ANDROID_AUTO_CALL_CAPTURE",
               autoCaptured: true,
+              callDirection: isOutgoingDirection ? "OUTGOING" : (isMissedOrRejected ? "MISSED" : "INCOMING"),
               initialPhone: effectivePhone,
               capturedAt: Date.now(),
               reportedByDeviceId: sim_id || null,
@@ -761,15 +783,37 @@ const reportMobileCall = async (req, res) => {
         resolvedWorkspaceId = leadWorkspaceId || (explicitWorkspaceId ? explicitWorkspaceId.toString() : null) || simWorkspaceId || agentDefaultWorkspaceId
       }
 
-      // 5. Authorization Check: Agent must be a member of the resolved workspace (unless account admin)
+      // 5. Validate resolvedWorkspaceId belongs to active workspace in tenant; safely fall back if archived/foreign
+      if (resolvedWorkspaceId) {
+        const activeResolvedWs = mongoose.Types.ObjectId.isValid(resolvedWorkspaceId)
+          ? await Workspace.findOne({
+              _id: resolvedWorkspaceId,
+              tenantId: targetTenantId,
+              status: "active",
+            })
+              .setOptions({ skipTenantFilter: true })
+              .select("_id")
+              .lean()
+          : null
+
+        if (!activeResolvedWs) {
+          resolvedWorkspaceId = agentDefaultWorkspaceId || (req.tenantContext?.workspaceId ? req.tenantContext.workspaceId.toString() : null)
+        }
+      }
+
+      // 6. Authorization Check: Agent must be a member of the resolved workspace (unless account admin)
       if (resolvedWorkspaceId && !isAccountAdmin) {
         const isMember = agentMemberships.some((m) => m.workspaceId.toString() === resolvedWorkspaceId.toString())
         if (!isMember) {
-          return res.status(403).json({
-            success: false,
-            code: "FORBIDDEN_WORKSPACE_ACCESS",
-            error: "Access denied: You are not authorized to report calls in this workspace.",
-          })
+          if (agentDefaultWorkspaceId) {
+            resolvedWorkspaceId = agentDefaultWorkspaceId
+          } else {
+            return res.status(403).json({
+              success: false,
+              code: "FORBIDDEN_WORKSPACE_ACCESS",
+              error: "Access denied: You are not authorized to report calls in this workspace.",
+            })
+          }
         }
       }
     }
@@ -1281,6 +1325,76 @@ const getMobileCalls = async (req, res) => {
   }
 }
 
+async function resolveTenantWorkspacesForUser(user, account) {
+  let workspacesList = []
+  let activeWorkspaceId = null
+
+  if (!user || !account || !account.workspaceModeEnabled) {
+    return { workspacesList, activeWorkspaceId }
+  }
+
+  const WorkspaceMembership = require("../models/WorkspaceMembership")
+  const Workspace = require("../models/Workspace")
+
+  const isAccountAdmin = user.role === "account_admin" || user.role === "super_admin"
+  if (isAccountAdmin) {
+    const allWs = await Workspace.find({
+      tenantId: user.tenantId,
+      status: "active",
+      isSystemManaged: { $ne: true },
+    })
+      .setOptions({ skipTenantFilter: true })
+      .sort({ isDefault: -1, name: 1 })
+      .lean()
+    workspacesList = allWs.map((ws) => ({
+      id: ws._id.toString(),
+      name: ws.name,
+      slug: ws.slug,
+      isDefault: Boolean(ws.isDefault),
+      role: "workspace_admin",
+    }))
+  } else {
+    const memberships = await WorkspaceMembership.find({
+      tenantId: user.tenantId,
+      userId: user.id || user._id,
+      status: "active",
+    })
+      .setOptions({ skipTenantFilter: true })
+      .lean()
+
+    if (memberships.length > 0) {
+      const wsIds = memberships.map((m) => m.workspaceId)
+      const wsDocs = await Workspace.find({
+        _id: { $in: wsIds },
+        tenantId: user.tenantId,
+        status: "active",
+        isSystemManaged: { $ne: true },
+      })
+        .setOptions({ skipTenantFilter: true })
+        .sort({ isDefault: -1, name: 1 })
+        .lean()
+
+      const roleMap = new Map()
+      memberships.forEach((m) => roleMap.set(m.workspaceId.toString(), m.role))
+
+      workspacesList = wsDocs.map((ws) => ({
+        id: ws._id.toString(),
+        name: ws.name,
+        slug: ws.slug,
+        isDefault: Boolean(ws.isDefault),
+        role: roleMap.get(ws._id.toString()) || "agent",
+      }))
+    }
+  }
+
+  if (workspacesList.length > 0) {
+    const defaultWs = workspacesList.find((w) => w.isDefault)
+    activeWorkspaceId = defaultWs ? defaultWs.id : workspacesList[0].id
+  }
+
+  return { workspacesList, activeWorkspaceId }
+}
+
 /**
  * POST /api/mobile/v1/auth/login
  * Mobile agent authentication endpoint delivering accessToken, refreshToken, user & agency metadata.
@@ -1411,69 +1525,7 @@ const mobileLogin = async (req, res) => {
       { expiresIn: "30d" }
     )
 
-    let workspacesList = []
-    let activeWorkspaceId = null
-
-    if (account && account.workspaceModeEnabled) {
-      const WorkspaceMembership = require("../models/WorkspaceMembership")
-      const Workspace = require("../models/Workspace")
-
-      const isAccountAdmin = user.role === "account_admin" || user.role === "super_admin"
-      if (isAccountAdmin) {
-        const allWs = await Workspace.find({
-          tenantId: user.tenantId,
-          status: "active",
-          isSystemManaged: { $ne: true },
-        })
-          .setOptions({ skipTenantFilter: true })
-          .sort({ isDefault: -1, name: 1 })
-          .lean()
-        workspacesList = allWs.map((ws) => ({
-          id: ws._id.toString(),
-          name: ws.name,
-          slug: ws.slug,
-          isDefault: Boolean(ws.isDefault),
-          role: "workspace_admin",
-        }))
-      } else {
-        const memberships = await WorkspaceMembership.find({
-          tenantId: user.tenantId,
-          userId: user._id,
-          status: "active",
-        })
-          .setOptions({ skipTenantFilter: true })
-          .lean()
-
-        if (memberships.length > 0) {
-          const wsIds = memberships.map((m) => m.workspaceId)
-          const wsDocs = await Workspace.find({
-            _id: { $in: wsIds },
-            tenantId: user.tenantId,
-            status: "active",
-            isSystemManaged: { $ne: true },
-          })
-            .setOptions({ skipTenantFilter: true })
-            .sort({ isDefault: -1, name: 1 })
-            .lean()
-
-          const roleMap = new Map()
-          memberships.forEach((m) => roleMap.set(m.workspaceId.toString(), m.role))
-
-          workspacesList = wsDocs.map((ws) => ({
-            id: ws._id.toString(),
-            name: ws.name,
-            slug: ws.slug,
-            isDefault: Boolean(ws.isDefault),
-            role: roleMap.get(ws._id.toString()) || "agent",
-          }))
-        }
-      }
-
-      if (workspacesList.length > 0) {
-        const defaultWs = workspacesList.find((w) => w.isDefault)
-        activeWorkspaceId = defaultWs ? defaultWs.id : workspacesList[0].id
-      }
-    }
+    const { workspacesList, activeWorkspaceId } = await resolveTenantWorkspacesForUser(user, account)
 
     return res.status(200).json({
       success: true,
@@ -1642,10 +1694,18 @@ const mobileRefreshToken = async (req, res) => {
       { expiresIn: "30d" }
     )
 
+    const refreshAccount = user.tenantId
+      ? await Account.findOne({ accountId: user.tenantId }).lean()
+      : null
+    const { workspacesList, activeWorkspaceId } = await resolveTenantWorkspacesForUser(user, refreshAccount)
+
     return res.status(200).json({
       accessToken: newAccessToken,
       refreshToken: newRefreshToken,
       expiresInSec: 86400,
+      activeWorkspaceId,
+      active_workspace_id: activeWorkspaceId,
+      workspaces: workspacesList,
     })
   } catch (error) {
     console.error("Error in mobileRefreshToken:", error.message)
@@ -2192,11 +2252,20 @@ const getMobilePolicy = async (req, res) => {
     let allowRecordingPause = true
     let enforceStrictDnr = true
     let autoLeadCaptureEnabled = true
+    let autoLeadCaptureOutgoingEnabled = true
     let autoLeadMinDurationSeconds = 10
+    let activeWorkspaceId = null
+    let workspacesList = []
 
     if (user.tenantId) {
       const account = await Account.findOne({ accountId: user.tenantId }).lean()
       if (account) {
+        const wsResolved = await resolveTenantWorkspacesForUser(
+          { ...user, _id: user._id || user.id },
+          account,
+        )
+        activeWorkspaceId = wsResolved.activeWorkspaceId
+        workspacesList = wsResolved.workspacesList
         agencyName = account.displayName || account.companyName || agencyName
         if (account.metadata?.recordingSyncPaused !== undefined) {
           recordingSyncPaused = Boolean(account.metadata.recordingSyncPaused)
@@ -2209,6 +2278,11 @@ const getMobilePolicy = async (req, res) => {
         }
         if (account.metadata?.autoLeadCaptureEnabled !== undefined) {
           autoLeadCaptureEnabled = Boolean(account.metadata.autoLeadCaptureEnabled)
+        }
+        if (account.metadata?.autoLeadCaptureOutgoingEnabled !== undefined) {
+          autoLeadCaptureOutgoingEnabled = Boolean(account.metadata.autoLeadCaptureOutgoingEnabled)
+        } else {
+          autoLeadCaptureOutgoingEnabled = autoLeadCaptureEnabled
         }
         if (account.metadata?.autoLeadMinDurationSeconds !== undefined) {
           const val = Number(account.metadata.autoLeadMinDurationSeconds)
@@ -2224,12 +2298,15 @@ const getMobilePolicy = async (req, res) => {
       data: {
         agency_id: user.tenantId || "default_agency",
         agency_name: agencyName,
+        active_workspace_id: activeWorkspaceId,
+        workspaces: workspacesList,
         require_consent_reminder: requireConsentReminder,
         consent_notice_text: consentNoticeText,
         allow_recording_pause: allowRecordingPause,
         recording_sync_paused: recordingSyncPaused,
         enforce_strict_dnr: enforceStrictDnr,
         auto_lead_capture_enabled: autoLeadCaptureEnabled,
+        auto_lead_capture_outgoing_enabled: autoLeadCaptureOutgoingEnabled,
         auto_lead_min_duration_seconds: autoLeadMinDurationSeconds,
         server_time: Date.now(),
       },
@@ -2312,12 +2389,19 @@ const setMobileAutoLeadPolicy = async (req, res) => {
       })
     }
 
-    const { enabled, min_duration_seconds } = req.body
+    const { enabled, outgoing_enabled, min_duration_seconds } = req.body
 
     if (enabled !== undefined && typeof enabled !== "boolean") {
       return res.status(400).json({
         success: false,
         error: "Invalid 'enabled' parameter: must be a boolean.",
+      })
+    }
+
+    if (outgoing_enabled !== undefined && typeof outgoing_enabled !== "boolean") {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid 'outgoing_enabled' parameter: must be a boolean.",
       })
     }
 
@@ -2349,6 +2433,9 @@ const setMobileAutoLeadPolicy = async (req, res) => {
     if (enabled !== undefined) {
       account.metadata.autoLeadCaptureEnabled = Boolean(enabled)
     }
+    if (outgoing_enabled !== undefined) {
+      account.metadata.autoLeadCaptureOutgoingEnabled = Boolean(outgoing_enabled)
+    }
     if (min_duration_seconds !== undefined) {
       account.metadata.autoLeadMinDurationSeconds = Number(min_duration_seconds)
     }
@@ -2356,11 +2443,18 @@ const setMobileAutoLeadPolicy = async (req, res) => {
     account.markModified("metadata")
     await account.save()
 
+    const resolvedAutoEnabled = Boolean(account.metadata.autoLeadCaptureEnabled)
+    const resolvedOutgoingEnabled =
+      account.metadata.autoLeadCaptureOutgoingEnabled !== undefined
+        ? Boolean(account.metadata.autoLeadCaptureOutgoingEnabled)
+        : resolvedAutoEnabled
+
     return res.status(200).json({
       success: true,
       message: "Auto-lead capture policy updated successfully.",
       data: {
-        auto_lead_capture_enabled: Boolean(account.metadata.autoLeadCaptureEnabled),
+        auto_lead_capture_enabled: resolvedAutoEnabled,
+        auto_lead_capture_outgoing_enabled: resolvedOutgoingEnabled,
         auto_lead_min_duration_seconds: account.metadata.autoLeadMinDurationSeconds ?? 10,
       },
     })

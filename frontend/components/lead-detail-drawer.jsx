@@ -1622,12 +1622,30 @@ export default function LeadDetailDrawer({
                     </div>
 
                     {/* Auto-Captured Badge */}
-                    {(lead?.metadata?.captureSource === "ANDROID_AUTO_CALL_CAPTURE" || lead?.metadata?.autoCaptured === true) && (
-                      <div className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 shadow-2xs">
-                        <PhoneIncoming className="w-3 h-3 text-amber-600" />
-                        <span>Auto Captured from Incoming Call</span>
-                      </div>
-                    )}
+                    {(lead?.metadata?.captureSource === "ANDROID_AUTO_CALL_CAPTURE" || lead?.metadata?.autoCaptured === true) && (() => {
+                      const isOutboundAuto =
+                        lead?.metadata?.callDirection === "OUTGOING" ||
+                        lead?.source === "Outbound Call"
+                      const isMissedAuto =
+                        lead?.metadata?.callDirection === "MISSED" ||
+                        lead?.source === "Missed Call"
+                      return (
+                        <div className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 shadow-2xs">
+                          {isOutboundAuto ? (
+                            <PhoneOutgoing className="w-3 h-3 text-amber-600" />
+                          ) : (
+                            <PhoneIncoming className="w-3 h-3 text-amber-600" />
+                          )}
+                          <span>
+                            {isOutboundAuto
+                              ? "Auto Captured from Outgoing Call"
+                              : isMissedAuto
+                                ? "Auto Captured from Missed Call"
+                                : "Auto Captured from Incoming Call"}
+                          </span>
+                        </div>
+                      )
+                    })()}
                   </div>
                 </div>
               </div>

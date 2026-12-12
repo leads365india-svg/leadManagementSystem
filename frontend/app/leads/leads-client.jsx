@@ -57,6 +57,7 @@ import {
   MapPin,
   ChevronDown,
   PhoneIncoming,
+  PhoneOutgoing,
 } from "lucide-react"
 
 // Status configurations with accessible color tokens and navigation labels
@@ -113,6 +114,9 @@ const LEAD_SOURCES = [
   "Referral",
   "Cold Outreach",
   "Inbound Call",
+  "Incoming Call",
+  "Outbound Call",
+  "Missed Call",
   "Manual Entry",
 ]
 
@@ -1636,15 +1640,33 @@ export default function LeadsClient() {
                               >
                                 {lead.name}
                               </p>
-                              {(lead.metadata?.captureSource === "ANDROID_AUTO_CALL_CAPTURE" || lead.metadata?.autoCaptured === true) && (
-                                <span
-                                  className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[9px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 shrink-0"
-                                  title="Auto-captured from incoming call"
-                                >
-                                  <PhoneIncoming className="w-2.5 h-2.5 text-amber-600" />
-                                  <span>Auto</span>
-                                </span>
-                              )}
+                              {(lead.metadata?.captureSource === "ANDROID_AUTO_CALL_CAPTURE" || lead.metadata?.autoCaptured === true) && (() => {
+                                const isOutboundAuto =
+                                  lead.metadata?.callDirection === "OUTGOING" ||
+                                  lead.source === "Outbound Call"
+                                const isMissedAuto =
+                                  lead.metadata?.callDirection === "MISSED" ||
+                                  lead.source === "Missed Call"
+                                return (
+                                  <span
+                                    className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[9px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 shrink-0"
+                                    title={
+                                      isOutboundAuto
+                                        ? "Auto-captured from answered outgoing call"
+                                        : isMissedAuto
+                                          ? "Auto-captured from missed call"
+                                          : "Auto-captured from incoming call"
+                                    }
+                                  >
+                                    {isOutboundAuto ? (
+                                      <PhoneOutgoing className="w-2.5 h-2.5 text-amber-600" />
+                                    ) : (
+                                      <PhoneIncoming className="w-2.5 h-2.5 text-amber-600" />
+                                    )}
+                                    <span>Auto</span>
+                                  </span>
+                                )
+                              })()}
                             </div>
                             {lead.company ? (
                               <p className="text-[11px] text-indigo-600 font-medium truncate flex items-center gap-1" title={lead.company}>

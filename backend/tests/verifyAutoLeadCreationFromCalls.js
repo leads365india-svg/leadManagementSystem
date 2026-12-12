@@ -411,9 +411,13 @@ async function runTests() {
     assert(ticketResult.callId?.toString() === recordedCall1._id.toString(), "Ticket callId matches")
 
     // --------------------------------------------------------------------------
-    // TEST 8: Server independently rejects auto_create_lead on OUTGOING call
+    // TEST 8: Server enforces outgoing_enabled policy when disabled on OUTGOING call
     // --------------------------------------------------------------------------
-    console.log("\n[TEST 8] Outgoing call with auto_create_lead = true is NOT auto-created as a lead")
+    console.log("\n[TEST 8] Outgoing call with outgoing_enabled = false is NOT auto-created as a lead")
+    await mobileController.setMobileAutoLeadPolicy(
+      createMockReqRes({ body: { outgoing_enabled: false }, user: agentUserA }).req,
+      createMockReqRes().res
+    )
     const outgoingClientCallId = `call_${testTenantA}_dev1_9876500008_${Date.now()}`
     const { req: req8, res: res8 } = createMockReqRes({
       user: agentUserA,
@@ -423,20 +427,20 @@ async function runTests() {
         call_direction: "OUTGOING",
         start_time_ms: Date.now(),
         duration_seconds: 45,
-        auto_create_lead: true, // Client attempts to auto-create on outgoing
+        auto_create_lead: true, // Client attempts to auto-create while outgoing policy disabled
       },
     })
     await invokeInTenant(agentUserA.tenantId, () => mobileController.reportMobileCall(req8, res8))
     const data8 = res8.getData()
 
     assert(res8.getStatusCode() === 201, `Status code is 201 (got ${res8.getStatusCode()})`)
-    assert(data8.auto_lead_created === false, "auto_lead_created must be false for outgoing call")
+    assert(data8.auto_lead_created === false, "auto_lead_created must be false when outgoing_enabled is false")
     assert(data8.lead_id === null, "lead_id must be null (not linked)")
     const unlinkedOutgoingLead = await Lead.findOne({
       tenantId: testTenantA,
       phone: "+919876500008",
     }).setOptions({ skipTenantFilter: true })
-    assert(unlinkedOutgoingLead === null, "No lead document created for outgoing call")
+    assert(unlinkedOutgoingLead === null, "No lead document created when outgoing_enabled is false")
 
     // --------------------------------------------------------------------------
     // TEST 9: Server independently rejects auto_create_lead on unanswered call (0s)
@@ -559,11 +563,234 @@ async function runTests() {
     assert(data11b.auto_lead_created === false, "Missed call (call_type 3) with ring duration must NOT create lead")
     assert(data11b.lead_id === null, "Missed call lead_id must be null")
 
+    // --------------------------------------------------------------------------
+    // TEST 12: Answered Outgoing Auto-Lead Capture + 0s/Short Guard + Policy Toggle
+    // --------------------------------------------------------------------------
+    console.log("\n[TEST 12] Answered Outgoing Auto-Lead Capture & Guards")
+    // Ensure min_duration_seconds is back to 10 and outgoing_enabled is true
+    const { req: reqPol12, res: resPol12 } = createMockReqRes({
+      body: { enabled: true, outgoing_enabled: true, min_duration_seconds: 10 },
+      user: agentUserA,
+    })
+    await mobileController.setMobileAutoLeadPolicy(reqPol12, resPol12)
+    assert(resPol12.getData().data.auto_lead_capture_outgoing_enabled === true, "outgoing_enabled persisted as true")
+
+    // 12a: 0s unanswered outgoing dial MUST NOT create a lead
+    const { req: req12a, res: res12a } = createMockReqRes({
+      user: agentUserA,
+      body: {
+        client_call_id: `call_${testTenantA}_out_zero_${Date.now()}`,
+        phone_number: "+919876500021",
+        call_direction: "OUTGOING",
+        call_type: 2,
+        start_time_ms: Date.now() - 15000,
+        duration_seconds: 0,
+        auto_create_lead: true,
+      },
+    })
+    await invokeInTenant(agentUserA.tenantId, () => mobileController.reportMobileCall(req12a, res12a))
+    assert(res12a.getData().auto_lead_created === false, "0s outgoing dial must NOT auto-create lead")
+    assert(res12a.getData().lead_id === null, "0s outgoing dial lead_id is null")
+
+    // 12b: Answered outgoing call >= 10s creates lead with source "Outbound Call"
+    const outPhone = "+919876500022"
+    const { req: req12b, res: res12b } = createMockReqRes({
+      user: agentUserA,
+      body: {
+        client_call_id: `call_${testTenantA}_out_ans_${Date.now()}`,
+        lead_id: `lead_auto_9876500022_${Date.now()}`,
+        phone_number: outPhone,
+        call_direction: "OUTGOING",
+        call_type: 2,
+        start_time_ms: Date.now() - 40000,
+        duration_seconds: 25,
+        call_outcome: "Connected",
+        auto_create_lead: true,
+      },
+    })
+    await invokeInTenant(agentUserA.tenantId, () => mobileController.reportMobileCall(req12b, res12b))
+    const data12b = res12b.getData()
+    assert(res12b.getStatusCode() === 201, "Answered outgoing call returns 201")
+    assert(data12b.auto_lead_created === true, "Answered outgoing call >= 10s auto-creates lead")
+    const outLead = await Lead.findById(data12b.lead_id).setOptions({ skipTenantFilter: true })
+    assert(outLead?.source === "Outbound Call", `Auto-created outgoing lead source is 'Outbound Call' (got '${outLead?.source}')`)
+    assert(outLead?.metadata?.callDirection === "OUTGOING", "Auto-created outgoing lead metadata records callDirection=OUTGOING")
+
+    // 12c: Repeat outgoing call to same number reuses existing lead without duplicate
+    const { req: req12c, res: res12c } = createMockReqRes({
+      user: agentUserA,
+      body: {
+        client_call_id: `call_${testTenantA}_out_repeat_${Date.now()}`,
+        phone_number: outPhone,
+        call_direction: "OUTGOING",
+        call_type: 2,
+        start_time_ms: Date.now() - 20000,
+        duration_seconds: 15,
+        auto_create_lead: true,
+      },
+    })
+    await invokeInTenant(agentUserA.tenantId, () => mobileController.reportMobileCall(req12c, res12c))
+    assert(res12c.getData().auto_lead_created === false, "Repeat outgoing call attaches to existing lead without duplicate")
+    assert(res12c.getData().lead_id === data12b.lead_id, "Repeat outgoing call attaches to same lead_id")
+
+    // 12d: Disabling outgoing_enabled blocks outgoing auto-creation while keeping mobileSyncService parity check
+    const { req: reqPol12d, res: resPol12d } = createMockReqRes({
+      body: { outgoing_enabled: false },
+      user: agentUserA,
+    })
+    await mobileController.setMobileAutoLeadPolicy(reqPol12d, resPol12d)
+    const { req: req12d, res: res12d } = createMockReqRes({
+      user: agentUserA,
+      body: {
+        client_call_id: `call_${testTenantA}_out_off_${Date.now()}`,
+        phone_number: "+919876500023",
+        call_direction: "OUTGOING",
+        call_type: 2,
+        start_time_ms: Date.now() - 30000,
+        duration_seconds: 22,
+        auto_create_lead: true,
+      },
+    })
+    await invokeInTenant(agentUserA.tenantId, () => mobileController.reportMobileCall(req12d, res12d))
+    assert(res12d.getData().auto_lead_created === false, "Outgoing auto-create blocked when outgoing_enabled=false")
+
+    // Re-enable outgoing_enabled and verify mobileSyncService.reportMobileCall parity
+    await mobileController.setMobileAutoLeadPolicy(
+      createMockReqRes({ body: { outgoing_enabled: true }, user: agentUserA }).req,
+      createMockReqRes().res
+    )
+    const syncOutRes = await invokeInTenant(agentUserA.tenantId, () =>
+      mobileSyncService.reportMobileCall({
+        tenantId: testTenantA,
+        agentId: agentUserA._id,
+        callData: {
+          clientCallId: `call_sync_out_${Date.now()}`,
+          phoneNumber: "+919876500024",
+          direction: "outbound",
+          callType: 2,
+          duration: 30,
+          autoCreateLead: true,
+        },
+      })
+    )
+    assert(syncOutRes.autoLeadCreated === true, "mobileSyncService auto-creates answered outbound lead")
+    const syncOutLead = await Lead.findById(syncOutRes.lead?.id).setOptions({ skipTenantFilter: true })
+    assert(syncOutLead?.source === "Outbound Call", `mobileSyncService lead source is 'Outbound Call' (got '${syncOutLead?.source}')`)
+
+    // --------------------------------------------------------------------------
+    // TEST 13: WhatsApp Outgoing VoIP Auto-Lead + Mobile Workspace Fallback
+    // --------------------------------------------------------------------------
+    console.log("\n[TEST 13] WhatsApp VoIP Outgoing Auto-Lead & Mobile Workspace Fallback")
+    const Workspace = require("../models/Workspace")
+    const WorkspaceMembership = require("../models/WorkspaceMembership")
+    const { tenantContextMiddleware, invalidateAccountWorkspaceModeCache } = require("../middleware/tenantContext")
+
+    const activeWs = await Workspace.create({
+      tenantId: testTenantA,
+      name: "Default Active Workspace",
+      slug: `ws_active_${Date.now()}`,
+      isDefault: true,
+      status: "active",
+      createdBy: agentUserA._id,
+    })
+    const archivedWs = await Workspace.create({
+      tenantId: testTenantA,
+      name: "Archived Workspace",
+      slug: `ws_arch_${Date.now()}`,
+      isDefault: false,
+      status: "archived",
+      createdBy: agentUserA._id,
+    })
+    await WorkspaceMembership.create({
+      tenantId: testTenantA,
+      workspaceId: activeWs._id,
+      userId: agentUserA.id,
+      role: "agent",
+      status: "active",
+    })
+    await Account.updateOne({ accountId: testTenantA }, { $set: { workspaceModeEnabled: true } })
+    invalidateAccountWorkspaceModeCache(testTenantA)
+
+    // 13a: getMobilePolicy returns active_workspace_id
+    const { req: reqPol13, res: resPol13 } = createMockReqRes({ user: agentUserA })
+    await mobileController.getMobilePolicy(reqPol13, resPol13)
+    assert(
+      resPol13.getData().data.active_workspace_id === activeWs._id.toString(),
+      `getMobilePolicy returns active_workspace_id (${resPol13.getData().data.active_workspace_id})`
+    )
+
+    // 13b: Mobile API with archived x-workspace-id falls back safely to active default workspace
+    let mobileNextCalled = false
+    const { req: reqMobWs, res: resMobWs } = createMockReqRes({
+      method: "POST",
+      url: "/api/mobile/v1/calls",
+      user: agentUserA,
+    })
+    reqMobWs.originalUrl = "/api/mobile/v1/calls"
+    reqMobWs.headers["x-workspace-id"] = archivedWs._id.toString()
+    reqMobWs.headers["x-client-platform"] = "android"
+    await tenantContextMiddleware(reqMobWs, resMobWs, () => {
+      mobileNextCalled = true
+    })
+    assert(mobileNextCalled === true, "Mobile request with archived X-Workspace-Id falls back cleanly")
+    assert(
+      reqMobWs.tenantContext?.workspaceId?.toString() === activeWs._id.toString(),
+      "Mobile request resolves to tenant active default workspace"
+    )
+
+    // 13c: Web CRM request with archived x-workspace-id still returns strict 404 WORKSPACE_NOT_FOUND
+    let webNextCalled = false
+    const { req: reqWebWs, res: resWebWs } = createMockReqRes({
+      method: "GET",
+      url: "/api/leads",
+      user: agentUserA,
+    })
+    reqWebWs.originalUrl = "/api/leads"
+    reqWebWs.headers["x-workspace-id"] = archivedWs._id.toString()
+    await tenantContextMiddleware(reqWebWs, resWebWs, () => {
+      webNextCalled = true
+    })
+    assert(webNextCalled === false, "Web CRM request with archived X-Workspace-Id is rejected")
+    assert(resWebWs.getStatusCode() === 404, `Web CRM archived workspace returns 404 (got ${resWebWs.getStatusCode()})`)
+
+    // 13d: WhatsApp Outgoing VoIP with auto_create_lead = true & valid phone creates Outbound Call lead + links Call
+    const waCallId = `wa_voip_${testTenantA}_dev1_${Date.now()}`
+    const { req: reqWa, res: resWa } = createMockReqRes({
+      user: agentUserA,
+      body: {
+        client_call_id: waCallId,
+        lead_id: `lead_auto_9876500025_${Date.now()}`,
+        phone_number: "+919876500025",
+        call_direction: "OUTGOING",
+        call_type: 2,
+        start_time_ms: Date.now() - 35000,
+        duration_seconds: 26,
+        source: "whatsapp_voip",
+        contact_name: "WhatsApp Test Buyer",
+        source_app: "com.whatsapp",
+        auto_create_lead: true,
+      },
+    })
+    reqWa.tenantContext = reqMobWs.tenantContext
+    await invokeInTenant(agentUserA.tenantId, () => mobileController.reportMobileCall(reqWa, resWa))
+    const dataWa = resWa.getData()
+    assert(resWa.getStatusCode() === 201, `WhatsApp outgoing auto-lead returns 201 (got ${resWa.getStatusCode()})`)
+    assert(dataWa.auto_lead_created === true, "WhatsApp outgoing call auto-creates lead")
+    const waLead = await Lead.findById(dataWa.lead_id).setOptions({ skipTenantFilter: true })
+    const waCall = await Call.findOne({ clientCallId: waCallId }).setOptions({ skipTenantFilter: true })
+    assert(waLead?.source === "Outbound Call", `WhatsApp outgoing auto-lead source is 'Outbound Call' (got '${waLead?.source}')`)
+    assert(waCall?.source === "whatsapp_voip", `WhatsApp Call.source preserved as 'whatsapp_voip' (got '${waCall?.source}')`)
+    assert(waCall?.leadId?.toString() === dataWa.lead_id, "WhatsApp Call linked to created lead")
+
   } finally {
     // Clean up test data
     console.log("\nCleaning up test collections...")
+    const Workspace = require("../models/Workspace")
+    const WorkspaceMembership = require("../models/WorkspaceMembership")
     await Lead.deleteMany({ tenantId: { $in: [testTenantA, testTenantB] } }).setOptions({ skipTenantFilter: true })
     await Call.deleteMany({ tenantId: { $in: [testTenantA, testTenantB] } }).setOptions({ skipTenantFilter: true })
+    await WorkspaceMembership.deleteMany({ tenantId: { $in: [testTenantA, testTenantB] } }).setOptions({ skipTenantFilter: true })
+    await Workspace.deleteMany({ tenantId: { $in: [testTenantA, testTenantB] } }).setOptions({ skipTenantFilter: true })
     await Account.deleteMany({ accountId: { $in: [testTenantA, testTenantB] } })
     await mongoose.disconnect()
     console.log("Disconnected from MongoDB.\n")

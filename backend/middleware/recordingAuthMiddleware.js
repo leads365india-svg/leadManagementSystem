@@ -120,7 +120,8 @@ const authenticateRecordingUpload = async (req, res, next) => {
         req.device = device
       }
 
-      // Enforce call & workspace ownership against DB record + header anti-spoofing
+      // Enforce call & workspace ownership against DB record + safe mobile fallback if workspace was archived/missing
+      const Workspace = mongoose.models.Workspace || require("../models/Workspace")
       const requestedWorkspaceHeader =
         typeof req.headers["x-workspace-id"] === "string" ? req.headers["x-workspace-id"].trim() : null
       let boundWorkspaceId = decoded.workspaceId ? decoded.workspaceId.toString() : null
@@ -158,25 +159,69 @@ const authenticateRecordingUpload = async (req, res, next) => {
 
         if (callDoc.workspaceId) {
           const callWsStr = callDoc.workspaceId.toString()
-          if (boundWorkspaceId && boundWorkspaceId !== callWsStr) {
-            return res.status(403).json({
-              success: false,
-              error: "Recording ticket workspace does not match target call workspace",
-              code: "TICKET_WORKSPACE_MISMATCH",
-            })
-          }
-          if (!boundWorkspaceId) {
-            boundWorkspaceId = callWsStr
+          const activeCallWs = mongoose.Types.ObjectId.isValid(callWsStr)
+            ? await Workspace.findOne({
+                _id: callWsStr,
+                tenantId: user.tenantId,
+                status: "active",
+              })
+                .setOptions({ skipTenantFilter: true })
+                .select("_id")
+                .lean()
+            : null
+
+          if (activeCallWs) {
+            if (boundWorkspaceId && boundWorkspaceId !== callWsStr) {
+              return res.status(403).json({
+                success: false,
+                error: "Recording ticket workspace does not match target call workspace",
+                code: "TICKET_WORKSPACE_MISMATCH",
+              })
+            }
+            if (!boundWorkspaceId) {
+              boundWorkspaceId = callWsStr
+            }
+          } else if (boundWorkspaceId === callWsStr) {
+            // Stale archived workspace in both callDoc & ticket: let tenantContextMiddleware resolve active default
+            boundWorkspaceId = null
           }
         }
       }
 
+      if (boundWorkspaceId) {
+        const activeBoundWs = mongoose.Types.ObjectId.isValid(boundWorkspaceId)
+          ? await Workspace.findOne({
+              _id: boundWorkspaceId,
+              tenantId: user.tenantId,
+              status: "active",
+            })
+              .setOptions({ skipTenantFilter: true })
+              .select("_id")
+              .lean()
+          : null
+        if (!activeBoundWs) {
+          boundWorkspaceId = null
+        }
+      }
+
       if (boundWorkspaceId && requestedWorkspaceHeader && requestedWorkspaceHeader !== boundWorkspaceId) {
-        return res.status(403).json({
-          success: false,
-          error: "Recording ticket workspace mismatch",
-          code: "TICKET_WORKSPACE_MISMATCH",
-        })
+        const activeReqWs = mongoose.Types.ObjectId.isValid(requestedWorkspaceHeader)
+          ? await Workspace.findOne({
+              _id: requestedWorkspaceHeader,
+              tenantId: user.tenantId,
+              status: "active",
+            })
+              .setOptions({ skipTenantFilter: true })
+              .select("_id")
+              .lean()
+          : null
+        if (activeReqWs) {
+          return res.status(403).json({
+            success: false,
+            error: "Recording ticket workspace mismatch",
+            code: "TICKET_WORKSPACE_MISMATCH",
+          })
+        }
       }
 
       if (boundWorkspaceId && !requestedWorkspaceHeader) {
