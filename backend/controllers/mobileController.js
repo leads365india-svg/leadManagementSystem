@@ -1020,15 +1020,23 @@ const reportMobileCall = async (req, res) => {
         existingCall.disposition = call_outcome
         isUpdated = true
       }
-      if (notes && notes.trim() && existingCall.notes !== notes.trim()) {
-        existingCall.notes = notes.trim()
+      const incomingNotes = notes ? notes.trim() : ""
+      const existingNotes = String(existingCall.notes || "").trim()
+      const existingHasAutoNote = existingNotes.includes("Auto-captured")
+      const incomingHasAutoNote = incomingNotes.includes("Auto-captured")
+      if (
+        incomingNotes &&
+        existingNotes !== incomingNotes &&
+        (!existingHasAutoNote || incomingHasAutoNote || incomingNotes.length > existingNotes.length)
+      ) {
+        existingCall.notes = incomingNotes
         isUpdated = true
       }
       if (next_followup_at && typeof next_followup_at === "number" && existingCall.nextFollowUpAt !== next_followup_at) {
         existingCall.nextFollowUpAt = next_followup_at
         isUpdated = true
       }
-      if (duration_seconds && (!existingCall.durationSeconds || existingCall.durationSeconds === 0)) {
+      if (duration_seconds && (!existingCall.durationSeconds || Number(duration_seconds) > Number(existingCall.durationSeconds))) {
         existingCall.durationSeconds = duration_seconds
         existingCall.duration = duration_seconds
         isUpdated = true
@@ -1047,6 +1055,10 @@ const reportMobileCall = async (req, res) => {
       if (lead && (!existingCall.leadId || existingCall.isUnlinked)) {
         existingCall.leadId = lead._id
         existingCall.isUnlinked = false
+        if (existingCall.metadata) {
+          existingCall.metadata.isUnlinked = false
+          existingCall.metadata.attribution = "lead"
+        }
         isUpdated = true
       }
       if (resolvedWorkspaceId && !existingCall.workspaceId) {
@@ -1075,13 +1087,13 @@ const reportMobileCall = async (req, res) => {
         call_id: existingCall._id.toString(),
         lead_id: lead ? lead._id.toString() : (existingCall.leadId ? existingCall.leadId.toString() : null),
         workspace_id: existingCall.workspaceId ? existingCall.workspaceId.toString() : (resolvedWorkspaceId || null),
-        auto_lead_created: false,
+        auto_lead_created: Boolean(autoLeadCreated),
         message: isUpdated ? "Call report updated successfully (idempotent upsert)" : "Call report already received (idempotent)",
         call: existingCall,
       })
     }
 
-    // 2b. Fallback candidate match for existing call without clientCallId or matching signature
+    // 2b. Fallback candidate match for existing call without clientCallId or overlapping WhatsApp VoIP capture
     const minTime = start_time_ms - 5000
     const maxTime = start_time_ms + 5000
     const directionValues = isOutgoingDirection
@@ -1109,15 +1121,69 @@ const reportMobileCall = async (req, res) => {
       }
     }
 
-    const candidateCalls = await Call.find(candidateQuery).setOptions({ skipTenantFilter: true })
+    let candidateCalls = await Call.find(candidateQuery).setOptions({ skipTenantFilter: true })
+    let matchedViaWhatsAppOverlap = false
+
+    // For WhatsApp VoIP calls, also coalesce overlapping captures that may have generated distinct clientCallIds
+    if (candidateCalls.length === 0 && isWhatsAppVoip && start_time_ms) {
+      const incomingDurationMs = Math.max(1, Number(duration_seconds) || 1) * 1000
+      const incomingEndMs = start_time_ms + incomingDurationMs
+      const waOverlapWindowMs = 60000
+      const waPhoneClauses = [
+        { phoneNormalized: normPhone },
+        { phoneNumber: effectivePhone },
+        { number: effectivePhone },
+      ].filter((clause) => Object.values(clause)[0])
+      const last10Digits = String(normPhone || effectivePhone || "").replace(/\D/g, "").slice(-10)
+      if (last10Digits.length >= 7) {
+        waPhoneClauses.push({ phoneNormalized: { $regex: `${last10Digits}$` } })
+        waPhoneClauses.push({ phoneNumber: { $regex: `${last10Digits}$` } })
+      }
+      const waQuery = {
+        tenantId: targetTenantId,
+        agentId: user.id,
+        source: "whatsapp_voip",
+        callDirection: { $in: directionValues },
+        startTimeMs: {
+          $gte: start_time_ms - waOverlapWindowMs,
+          $lte: incomingEndMs + 15000,
+        },
+      }
+      if (waPhoneClauses.length > 0) {
+        waQuery.$or = waPhoneClauses
+      }
+      if (req.tenantContext?.mode === "single_workspace") {
+        const scopedWs = resolvedWorkspaceId || req.tenantContext.workspaceId
+        if (scopedWs) {
+          waQuery.workspaceId = scopedWs
+        }
+      }
+      const rawWaCandidates = await Call.find(waQuery)
+        .sort({ hasRecording: -1, startTimeMs: 1 })
+        .setOptions({ skipTenantFilter: true })
+      const overlappingWa = rawWaCandidates.filter((cand) => {
+        const candStart = Number(cand.startTimeMs) || 0
+        const candEnd = candStart + Math.max(1, Number(cand.durationSeconds || cand.duration) || 1) * 1000
+        const overlaps = candStart <= (incomingEndMs + 15000) && candEnd >= (start_time_ms - 15000)
+        const closeStart = Math.abs(candStart - start_time_ms) <= waOverlapWindowMs
+        return overlaps || closeStart
+      })
+      if (overlappingWa.length >= 1) {
+        candidateCalls = [overlappingWa[0]]
+        matchedViaWhatsAppOverlap = true
+      }
+    }
+
     if (candidateCalls.length === 1) {
       const matchedCall = candidateCalls[0]
       const isUnassigned = !matchedCall.clientCallId
       const isSameClient = matchedCall.clientCallId === trimmedClientCallId
 
-      if (isUnassigned || isSameClient) {
+      if (isUnassigned || isSameClient || matchedViaWhatsAppOverlap) {
         // Unambiguous single match: merge/link to this canonical call record
-        matchedCall.clientCallId = trimmedClientCallId
+        if (isUnassigned) {
+          matchedCall.clientCallId = trimmedClientCallId
+        }
         const prevMatchedOutcome = String(matchedCall.callOutcome || matchedCall.disposition || "").trim().toLowerCase()
         if (
           call_outcome &&
@@ -1127,13 +1193,21 @@ const reportMobileCall = async (req, res) => {
           matchedCall.callOutcome = call_outcome
           matchedCall.disposition = call_outcome
         }
-        if (notes && notes.trim()) {
-          matchedCall.notes = notes.trim()
+        const incomingMatchedNotes = notes ? notes.trim() : ""
+        const prevMatchedNotes = String(matchedCall.notes || "").trim()
+        const prevHasAutoNote = prevMatchedNotes.includes("Auto-captured")
+        const incomingHasAutoNote = incomingMatchedNotes.includes("Auto-captured")
+        if (
+          incomingMatchedNotes &&
+          prevMatchedNotes !== incomingMatchedNotes &&
+          (!prevHasAutoNote || incomingHasAutoNote || incomingMatchedNotes.length > prevMatchedNotes.length)
+        ) {
+          matchedCall.notes = incomingMatchedNotes
         }
         if (next_followup_at) {
           matchedCall.nextFollowUpAt = next_followup_at
         }
-        if (duration_seconds && (!matchedCall.durationSeconds || matchedCall.durationSeconds === 0)) {
+        if (duration_seconds && (!matchedCall.durationSeconds || Number(duration_seconds) > Number(matchedCall.durationSeconds))) {
           matchedCall.durationSeconds = duration_seconds
           matchedCall.duration = duration_seconds
         }
@@ -1146,6 +1220,10 @@ const reportMobileCall = async (req, res) => {
         if (lead && (!matchedCall.leadId || matchedCall.isUnlinked)) {
           matchedCall.leadId = lead._id
           matchedCall.isUnlinked = false
+          if (matchedCall.metadata) {
+            matchedCall.metadata.isUnlinked = false
+            matchedCall.metadata.attribution = "lead"
+          }
         }
         if (resolvedWorkspaceId && !matchedCall.workspaceId) {
           matchedCall.workspaceId = resolvedWorkspaceId
@@ -1168,8 +1246,10 @@ const reportMobileCall = async (req, res) => {
           call_id: matchedCall._id.toString(),
           lead_id: lead ? lead._id.toString() : (matchedCall.leadId ? matchedCall.leadId.toString() : null),
           workspace_id: matchedCall.workspaceId ? matchedCall.workspaceId.toString() : (resolvedWorkspaceId || null),
-          auto_lead_created: false,
-          message: "Matched existing call record by candidate signature (idempotent merge)",
+          auto_lead_created: Boolean(autoLeadCreated),
+          message: matchedViaWhatsAppOverlap
+            ? "Merged overlapping WhatsApp VoIP call into existing canonical record"
+            : "Matched existing call record by candidate signature (idempotent merge)",
           call: matchedCall,
         })
       }

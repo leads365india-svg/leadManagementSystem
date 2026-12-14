@@ -782,6 +782,121 @@ async function runTests() {
     assert(waCall?.source === "whatsapp_voip", `WhatsApp Call.source preserved as 'whatsapp_voip' (got '${waCall?.source}')`)
     assert(waCall?.leadId?.toString() === dataWa.lead_id, "WhatsApp Call linked to created lead")
 
+    // =========================================================================
+    // TEST 14: WhatsApp VoIP duplicate/overlapping race deduplication + auto-lead upgrade
+    // =========================================================================
+    console.log("\n--- TEST 14: WhatsApp VoIP Overlapping Deduplication & Unlinked Auto-Lead Upgrade ---")
+    const dupBaseStart = Date.now() - 40000
+    const dupWaId1 = `wa_voip_${testTenantA}_dev1_${dupBaseStart}`
+    const dupWaId2 = `wa_voip_${testTenantA}_dev1_${dupBaseStart + 3500}`
+    const dupPhone = "+919509009873"
+
+    // 14a: First capture arrives without auto_create_lead (unlinked, holding recording metadata)
+    const { req: reqDup1, res: resDup1 } = createMockReqRes({
+      user: agentUserA,
+      body: {
+        client_call_id: dupWaId1,
+        lead_id: "",
+        phone_number: dupPhone,
+        call_direction: "OUTGOING",
+        call_type: 2,
+        start_time_ms: dupBaseStart,
+        duration_seconds: 29,
+        source: "whatsapp_voip",
+        contact_name: "+91 95090 09873",
+        source_app: "com.whatsapp.w4b",
+        notes: "WhatsApp Business Call • +91 95090 09873",
+        auto_create_lead: false,
+      },
+    })
+    reqDup1.tenantContext = reqMobWs.tenantContext
+    await invokeInTenant(agentUserA.tenantId, () => mobileController.reportMobileCall(reqDup1, resDup1))
+    const dataDup1 = resDup1.getData()
+    assert(resDup1.getStatusCode() === 201, `First unlinked WhatsApp call returns 201 (got ${resDup1.getStatusCode()})`)
+    assert(dataDup1.lead_id === null, "First unlinked WhatsApp call starts with lead_id = null")
+
+    // 14b: Second overlapping capture arrives with DIFFERENT clientCallId and auto_create_lead = true
+    const { req: reqDup2, res: resDup2 } = createMockReqRes({
+      user: agentUserA,
+      body: {
+        client_call_id: dupWaId2,
+        lead_id: `lead_auto_9509009873_${dupBaseStart + 3500}`,
+        phone_number: dupPhone,
+        call_direction: "OUTGOING",
+        call_type: 2,
+        start_time_ms: dupBaseStart + 3500,
+        duration_seconds: 29,
+        source: "whatsapp_voip",
+        contact_name: "+91 95090 09873",
+        source_app: "com.whatsapp.w4b",
+        notes: "WhatsApp Business Call • +91 95090 09873 • Auto-captured from answered outgoing call (29s) [Outbound Call]",
+        auto_create_lead: true,
+      },
+    })
+    reqDup2.tenantContext = reqMobWs.tenantContext
+    await invokeInTenant(agentUserA.tenantId, () => mobileController.reportMobileCall(reqDup2, resDup2))
+    const dataDup2 = resDup2.getData()
+    assert(resDup2.getStatusCode() === 200, `Overlapping WhatsApp call merges with 200 (got ${resDup2.getStatusCode()})`)
+    assert(dataDup2.call_id === dataDup1.call_id, "Overlapping WhatsApp call reuses canonical call_id")
+    assert(dataDup2.auto_lead_created === true, "Overlapping WhatsApp call reports auto_lead_created = true")
+    assert(Boolean(dataDup2.lead_id), "Overlapping WhatsApp call creates and returns lead_id")
+
+    const dupCalls = await Call.find({ tenantId: testTenantA, phoneNormalized: dupPhone }).setOptions({ skipTenantFilter: true })
+    assert(dupCalls.length === 1, `Strictly 1 Call doc exists for ${dupPhone} (got ${dupCalls.length})`)
+    assert(dupCalls[0].clientCallId === dupWaId1, "Canonical clientCallId preserved for recording attachment")
+    assert(dupCalls[0].leadId?.toString() === dataDup2.lead_id, "Canonical Call doc linked to Outbound Call lead")
+    assert(dupCalls[0].isUnlinked === false, "Canonical Call doc marked linked (isUnlinked = false)")
+    const dupLead = await Lead.findById(dataDup2.lead_id).setOptions({ skipTenantFilter: true })
+    assert(dupLead?.source === "Outbound Call", `Merged WhatsApp auto-lead source is 'Outbound Call' (got '${dupLead?.source}')`)
+
+    // 14c: Duplicate SAME clientCallId arriving with auto_create_lead = true on an unlinked call also upgrades & returns auto_lead_created = true
+    const dupSameId = `wa_voip_${testTenantA}_dev1_${Date.now() + 500}`
+    const dupPhone2 = "+919509009874"
+    const { req: reqSame1, res: resSame1 } = createMockReqRes({
+      user: agentUserA,
+      body: {
+        client_call_id: dupSameId,
+        lead_id: "",
+        phone_number: dupPhone2,
+        call_direction: "OUTGOING",
+        call_type: 2,
+        start_time_ms: Date.now() - 25000,
+        duration_seconds: 22,
+        source: "whatsapp_voip",
+        contact_name: "+91 95090 09874",
+        source_app: "com.whatsapp.w4b",
+        auto_create_lead: false,
+      },
+    })
+    reqSame1.tenantContext = reqMobWs.tenantContext
+    await invokeInTenant(agentUserA.tenantId, () => mobileController.reportMobileCall(reqSame1, resSame1))
+    assert(resSame1.getStatusCode() === 201, "14c initial unlinked call returns 201")
+
+    const { req: reqSame2, res: resSame2 } = createMockReqRes({
+      user: agentUserA,
+      body: {
+        client_call_id: dupSameId,
+        lead_id: `lead_auto_9509009874_${Date.now()}`,
+        phone_number: dupPhone2,
+        call_direction: "OUTGOING",
+        call_type: 2,
+        start_time_ms: Date.now() - 25000,
+        duration_seconds: 22,
+        source: "whatsapp_voip",
+        contact_name: "+91 95090 09874",
+        source_app: "com.whatsapp.w4b",
+        auto_create_lead: true,
+      },
+    })
+    reqSame2.tenantContext = reqMobWs.tenantContext
+    await invokeInTenant(agentUserA.tenantId, () => mobileController.reportMobileCall(reqSame2, resSame2))
+    const dataSame2 = resSame2.getData()
+    assert(resSame2.getStatusCode() === 200, "14c same-clientCallId upgrade returns 200")
+    assert(dataSame2.auto_lead_created === true, "14c same-clientCallId upgrade returns auto_lead_created = true")
+    assert(Boolean(dataSame2.lead_id), "14c same-clientCallId upgrade links lead_id")
+    const sameLead = await Lead.findById(dataSame2.lead_id).setOptions({ skipTenantFilter: true })
+    assert(sameLead?.source === "Outbound Call", `14c lead source is 'Outbound Call' (got '${sameLead?.source}')`)
+
   } finally {
     // Clean up test data
     console.log("\nCleaning up test collections...")
