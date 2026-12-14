@@ -15,15 +15,21 @@ const HINDI_NUMBER_WORDS = {
   teen: 3,
   char: 4,
   paanch: 5,
-  panch: 6,
+  panch: 5,
+  paach: 5,
   che: 6,
   chhe: 6,
+  chhah: 6,
   saat: 7,
+  sat: 7,
   aath: 8,
+  ath: 8,
   nau: 9,
   das: 10,
   gyarah: 11,
+  gyara: 11,
   barah: 12,
+  bara: 12,
   one: 1,
   two: 2,
   three: 3,
@@ -177,6 +183,102 @@ function createZonedDate({ year, month, day, hour = 10, minute = 0, second = 0 }
   return new Date(testUtc.getTime() + diffMs)
 }
 
+/**
+ * Formats a Date/timestamp as an IST ISO-8601 string (`YYYY-MM-DDTHH:mm:ss+05:30`).
+ */
+function formatDateToISTIso(dateInput, timezone = DEFAULT_TIMEZONE) {
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput)
+  if (isNaN(d.getTime())) return null
+  const p = getZonedDateParts(d, timezone)
+  const pad = (n) => String(n).padStart(2, "0")
+  const offset = timezone === "Asia/Kolkata" ? "+05:30" : "+05:30"
+  return `${p.year}-${pad(p.month)}-${pad(p.day)}T${pad(p.hour)}:${pad(p.minute)}:${pad(p.second)}${offset}`
+}
+
+/**
+ * Formats the exact call timestamp in IST with day-of-week for LLM prompt anchoring.
+ * Example: "Monday, 14 December 2026, 05:36 PM (2026-12-14T17:36:00+05:30)"
+ */
+function formatCallDateTimeIST(dateInput) {
+  const d = dateInput ? new Date(dateInput) : new Date()
+  const safeDate = isNaN(d.getTime()) ? new Date() : d
+  const isoIST = formatDateToISTIso(safeDate, DEFAULT_TIMEZONE)
+  try {
+    const weekday = new Intl.DateTimeFormat("en-IN", { timeZone: DEFAULT_TIMEZONE, weekday: "long" }).format(safeDate)
+    const day = new Intl.DateTimeFormat("en-IN", { timeZone: DEFAULT_TIMEZONE, day: "2-digit" }).format(safeDate)
+    const month = new Intl.DateTimeFormat("en-IN", { timeZone: DEFAULT_TIMEZONE, month: "long" }).format(safeDate)
+    const year = new Intl.DateTimeFormat("en-IN", { timeZone: DEFAULT_TIMEZONE, year: "numeric" }).format(safeDate)
+    const time12 = new Intl.DateTimeFormat("en-US", {
+      timeZone: DEFAULT_TIMEZONE,
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    }).format(safeDate)
+    return {
+      formatted: `${weekday}, ${day} ${month} ${year}, ${time12} (${isoIST})`,
+      isoIST,
+      date: safeDate,
+    }
+  } catch (_) {
+    return {
+      formatted: isoIST || safeDate.toISOString(),
+      isoIST: isoIST || safeDate.toISOString(),
+      date: safeDate,
+    }
+  }
+}
+
+/**
+ * Safely parses a follow-up ISO-8601 date/time string preserving its `+05:30` IST offset.
+ * If a naive ISO string without timezone suffix is supplied (e.g. "2026-12-15T16:00:00"),
+ * appends "+05:30" so it is NEVER misinterpreted as UTC on Render/Linux servers.
+ */
+function parseFollowUpISOString(input) {
+  if (!input) return null
+  if (input instanceof Date) {
+    if (isNaN(input.getTime())) return null
+    return { date: input, isoIST: formatDateToISTIso(input, DEFAULT_TIMEZONE) }
+  }
+  const raw = String(input).trim()
+  if (!raw) return null
+
+  let normalized = raw
+  // Normalize space separator "YYYY-MM-DD HH:mm(:ss)?" -> "YYYY-MM-DDTHH:mm:ss"
+  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(normalized)) {
+    normalized = normalized.replace(/\s+/, "T")
+  }
+  // Date-only "YYYY-MM-DD" -> default 11:00:00+05:30
+  if (/^\d{4}-\d{2}-\d{2}$/.test(normalized)) {
+    normalized = `${normalized}T11:00:00+05:30`
+  } else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(normalized)) {
+    normalized = `${normalized}:00+05:30`
+  } else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(normalized)) {
+    normalized = `${normalized}+05:30`
+  }
+
+  const parsed = new Date(normalized)
+  if (isNaN(parsed.getTime())) return null
+  return {
+    date: parsed,
+    isoIST: formatDateToISTIso(parsed, DEFAULT_TIMEZONE),
+  }
+}
+
+/**
+ * Resolves the best reference call timestamp from a Call document or object.
+ * Prioritizes mobile epoch startTimeMs over startTime/startedAt/createdAt.
+ */
+function resolveCallReferenceTimestamp(call) {
+  if (!call || typeof call !== "object") return new Date()
+  const candidates = [call.startTimeMs, call.startTime, call.startedAt, call.createdAt]
+  for (const c of candidates) {
+    if (c === null || c === undefined || c === "") continue
+    const d = new Date(c)
+    if (!isNaN(d.getTime())) return d
+  }
+  return new Date()
+}
+
 function normalizeLangCode(lang) {
   if (!lang) return "en"
   const l = String(lang).toLowerCase()
@@ -205,12 +307,16 @@ function extractCallbackIntent(text = "", options = {}) {
 
   // 1. Check if callback intent exists
   const hasCallbackIntent = CALLBACK_INTENT_PATTERNS.some((p) => p.test(lower))
-  const mentionsTime = /(?:kal|parso|aaj|today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|somwar|somvar|mangalwar|budhwar|guruwar|veervar|shukrawar|shaniwar|ravivar|baje|am|pm|subah|shaam|dophar|after\s*lunch|minutes?|ghante?|hours?|कल|परसों|परसो|आज|बजे|सुबह|दोपहर|शाम|रात|\d{1,2}:\d{2})/i.test(lower)
-  const hasFutureAction = /(?:call|phone|baat|connect|ring|speak|talk|reach|schedule|कॉल|फोन|बात|कनेक्ट|फ्री|मिलते|आऊंगा|करूंगा|करूंगी|करेंगे|करना)/i.test(lower)
+  const mentionsTime = /(?:kal|parso|parson|aaj|today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|somwar|somvar|mangalwar|budhwar|guruwar|veervar|shukrawar|shaniwar|ravivar|baje|am|pm|subah|shaam|sham|dopahar|dophar|raat|after\s*lunch|minutes?|mins?|ghante?|ghanta|hours?|hrs?|कल|परसों|परसो|आज|बजे|सुबह|दोपहर|शाम|रात|\d{1,2}:\d{2})/i.test(lower)
+  const hasFutureAction = /(?:call|phone|baat|connect|ring|speak|talk|reach|schedule|follow\s*up|followup|demo|meeting|कॉल|फोन|बात|कनेक्ट|फ्री|मिलते|आऊंगा|करूंगा|करूंगी|करेंगे|करना)/i.test(lower)
 
   if (!hasCallbackIntent && !(mentionsTime && hasFutureAction)) {
     return {
       callbackRequested: false,
+      followUpRequired: false,
+      followUpDateTimeISO: null,
+      followUpTimeExplicit: false,
+      followUpRawPhrase: "",
     }
   }
 
@@ -218,7 +324,7 @@ function extractCallbackIntent(text = "", options = {}) {
   let language = "English"
   if (/[\u0900-\u097F]/.test(text)) {
     language = "Hindi"
-  } else if (/(?:karna|karein|baat|subah|shaam|dophar|baje|parso|aaj|kal|hum|aap|mera|meri|hai|nahi|thik|theek|baad)/i.test(lower)) {
+  } else if (/(?:karna|karein|baat|subah|shaam|sham|dopahar|dophar|raat|baje|parso|aaj|kal|hum|aap|mera|meri|hai|nahi|thik|theek|baad)/i.test(lower)) {
     language = "Hinglish"
   }
 
@@ -226,54 +332,68 @@ function extractCallbackIntent(text = "", options = {}) {
   const refParts = getZonedDateParts(referenceDate, timezone)
 
   let targetDayOffset = 0 // 0 = today, 1 = tomorrow, 2 = day after tomorrow
+  let hasExplicitDayReference = false
   let targetWeekday = null
   let relativeMinutes = null
   let isRelativeOffset = false
+  let rawPhraseMatch = ""
 
   // Determine target date offset
   if (/\b(?:parso|parson|day\s*after\s*tomorrow)\b/i.test(lower) || /परसों|परसो/.test(lower)) {
     targetDayOffset = 2
+    hasExplicitDayReference = true
   } else if (/\b(?:kal|tomorrow)\b/i.test(lower) || /कल/.test(lower)) {
     targetDayOffset = 1
+    hasExplicitDayReference = true
   } else if (/\b(?:aaj|today)\b/i.test(lower) || /आज/.test(lower)) {
     targetDayOffset = 0
+    hasExplicitDayReference = true
   } else {
     // Check for days of week
     for (const [dayName, dayIndex] of Object.entries(DAYS_OF_WEEK)) {
       const regex = new RegExp(`\\b(?:next\\s+)?${dayName}\\b`, "i")
       if (regex.test(lower)) {
         targetWeekday = dayIndex
+        hasExplicitDayReference = true
         break
       }
     }
   }
 
-  // Check for relative time like "30 minutes baad", "after 1 hour", "2 ghante baad", "aadhe ghante baad"
-  const relMinMatch = lower.match(/(\d+|aadhe|adhe|aadha|adha|half|ek|do|teen|char|one|two)\s*(?:minute|minutes|min|mins|ghanta|ghante|ghanto|hour|hours|hr|hrs)?\s*(?:baad|me|mein|after|later)\b/i)
+  // Check for relative time like "30 minutes baad", "after 1 hour", "in 2 hours", "2 ghante baad", "aadhe ghante baad"
+  const relUnitPattern = "(?:minute|minutes|min|mins|ghanta|ghante|ghanto|hour|hours|hr|hrs|मिनट|घंटा|घंटे)"
+  const relAfterMatch = lower.match(new RegExp(`(\\d+|aadhe|adhe|aadha|adha|half|ek|do|teen|char|paanch|panch|che|chhe|one|two|three|four|five|six)\\s*${relUnitPattern}\\s*(?:baad|ke\\s*baad|me|mein|after|later|बाद|में)\\b`, "i"))
+  const relBeforeMatch = lower.match(new RegExp(`\\b(?:after|in)\\s+(\\d+|half\\s+an?|a|an|one|two|three|four|five|six)\\s*${relUnitPattern}\\b`, "i"))
+  const relMinMatch = relAfterMatch || relBeforeMatch
   if (relMinMatch) {
-    const rawVal = relMinMatch[1].toLowerCase()
-    let qty = 1
-    if (rawVal.startsWith("aadh") || rawVal === "half") {
-      qty = 30
-      relativeMinutes = 30
+    rawPhraseMatch = relMinMatch[0].trim()
+    const rawVal = relMinMatch[1].toLowerCase().trim()
+    const isHours = /(?:ghanta|ghante|ghanto|hour|hours|hr|hrs|घंटा|घंटे)/i.test(relMinMatch[0])
+    if (rawVal.startsWith("aadh") || rawVal.startsWith("half")) {
+      relativeMinutes = isHours ? 30 : 30
+      isRelativeOffset = true
+    } else if (rawVal === "a" || rawVal === "an") {
+      relativeMinutes = isHours ? 60 : 1
       isRelativeOffset = true
     } else {
-      qty = HINDI_NUMBER_WORDS[rawVal] || Number(rawVal) || 1
-      const isHours = /(?:ghanta|ghante|ghanto|hour|hours|hr|hrs)/i.test(relMinMatch[0])
+      const qty = HINDI_NUMBER_WORDS[rawVal] || Number(rawVal) || 1
       relativeMinutes = isHours ? qty * 60 : qty
       isRelativeOffset = true
     }
   }
 
-  // Extract explicit time (e.g. "11 baje", "10:30 am", "5 PM", "after lunch")
-  let targetHour = 10 // default 10:00 AM
+  // Default ONLY when a day/date is mentioned with NO clock time and NO time-of-day: 11:00:00+05:30
+  let targetHour = 11
   let targetMinute = 0
   let precision = "APPROXIMATE"
+  let followUpTimeExplicit = false
 
   if (isRelativeOffset && relativeMinutes !== null) {
     // Relative calculation from referenceDate
     const exactTarget = new Date(referenceDate.getTime() + relativeMinutes * 60 * 1000)
+    const exactIsoIST = formatDateToISTIso(exactTarget, timezone)
     precision = "EXACT"
+    followUpTimeExplicit = true
 
     const voiceConfirmation = generateVoiceConfirmation({
       dateObj: exactTarget,
@@ -287,7 +407,11 @@ function extractCallbackIntent(text = "", options = {}) {
 
     return {
       callbackRequested: true,
-      requestedCallbackDateTime: exactTarget.toISOString(),
+      requestedCallbackDateTime: exactIsoIST,
+      followUpRequired: true,
+      followUpDateTimeISO: exactIsoIST,
+      followUpTimeExplicit: true,
+      followUpRawPhrase: rawPhraseMatch,
       callbackTimezone: timezone,
       callbackTimePrecision: precision,
       callbackReason: extractCallbackReason(lower),
@@ -299,58 +423,99 @@ function extractCallbackIntent(text = "", options = {}) {
     }
   }
 
-  // Parse hour and minute
+  // Parse hour and minute with local context window so AM/PM / time-of-day modifiers apply to the right phrase
   // 1. Check patterns like "10:30", "11:15", "11:00 बजे", "11:00 baje"
   const colonTimeMatch = lower.match(/\b(\d{1,2}):(\d{2})\s*(am|pm|baje|बजे)?/i)
-  // 2. Check patterns like "11 baje", "11 बजे", "11 am", "5 pm", "11 o'clock", "kal 11"
-  const bajeMatch = lower.match(/\b(\d{1,2}|ek|do|teen|char|paanch|panch|che|chhe|saat|aath|nau|das|gyarah|barah|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|एक|दो|तीन|चार|पांच|पाँच|छह|सात|आठ|नौ|दस|ग्यारह|बारह)\s*(?:baje|बजे|am|pm|o'clock)\b/i)
-    || lower.match(/(?:at|around|kal|parso|aaj|कल|परसों|आज)\s*(\d{1,2})\s*(?:बजे|baje)?/i)
-    || lower.match(/(\d{1,2})\s*बजे/)
+  // 2. Check patterns like "4 baje", "11 बजे", "11 am", "5 pm", "11 o'clock", "kal 3 baje", "aaj 7 baje"
+  const bajeMatch =
+    lower.match(/\b(\d{1,2}|ek|do|teen|char|paanch|panch|paach|che|chhe|chhah|saat|sat|aath|ath|nau|das|gyarah|gyara|barah|bara|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|एक|दो|तीन|चार|पांच|पाँच|छह|सात|आठ|नौ|दस|ग्यारह|बारह)\s*(?:baje|बजे|am|pm|o'clock)\b/i) ||
+    lower.match(/(?:at|around|kal|parso|parson|aaj|subah|shaam|sham|dopahar|dophar|raat|कल|परसों|आज|सुबह|शाम|दोपहर|रात)\s*(\d{1,2})\s*(?:बजे|baje|am|pm)?\b/i) ||
+    lower.match(/(\d{1,2})\s*बजे/)
 
-  const isPm = /\b(?:pm|shaam|dophar|raat|evening|afternoon|night)\b/i.test(lower) || /शाम|दोपहर|रात/.test(lower)
-  const isAm = /\b(?:am|subah|morning)\b/i.test(lower) || /सुबह/.test(lower)
-  const isAfterLunch = /\bafter\s*lunch\b/i.test(lower)
+  const getLocalContext = (matchObj) => {
+    if (!matchObj || typeof matchObj.index !== "number") return lower
+    const start = Math.max(0, matchObj.index - 28)
+    const end = Math.min(lower.length, matchObj.index + matchObj[0].length + 20)
+    return lower.slice(start, end)
+  }
+
+  const hasMorning = (str) => /\b(?:am|subah|morning)\b/i.test(str) || /सुबह/.test(str)
+  const hasAfternoon = (str) => /\b(?:dopahar|dophar|afternoon|after\s*lunch)\b/i.test(str) || /दोपहर/.test(str)
+  const hasEvening = (str) => /\b(?:shaam|sham|evening)\b/i.test(str) || /शाम/.test(str)
+  const hasNight = (str) => /\b(?:raat|night)\b/i.test(str) || /रात/.test(str)
+  const hasExplicitPm = (str) => /\bpm\b/i.test(str) || hasAfternoon(str) || hasEvening(str) || hasNight(str)
 
   if (colonTimeMatch) {
+    const localCtx = getLocalContext(colonTimeMatch)
+    rawPhraseMatch = localCtx.trim()
     let h = Number(colonTimeMatch[1])
     const m = Number(colonTimeMatch[2])
     const meridiem = (colonTimeMatch[3] || "").toLowerCase()
 
     if (meridiem === "pm" && h < 12) h += 12
-    if (meridiem === "am" && h === 12) h = 0
-    if (!meridiem && isPm && h < 12) h += 12
+    else if (meridiem === "am" && h === 12) h = 0
+    else if (!meridiem || meridiem === "baje" || meridiem === "बजे") {
+      if (hasExplicitPm(localCtx) && h < 12) h += 12
+      else if (hasMorning(localCtx) && h === 12) h = 0
+      else if (!hasMorning(localCtx) && h >= 1 && h <= 7) h += 12
+    }
 
     targetHour = h
     targetMinute = m
     precision = "EXACT"
+    followUpTimeExplicit = true
   } else if (bajeMatch) {
+    const localCtx = getLocalContext(bajeMatch)
+    rawPhraseMatch = localCtx.trim()
     const rawNum = bajeMatch[1].toLowerCase()
     let h = HINDI_NUMBER_WORDS[rawNum] !== undefined ? HINDI_NUMBER_WORDS[rawNum] : Number(rawNum)
     if (!isNaN(h) && h >= 1 && h <= 24) {
       if (h <= 12) {
-        if (isPm && h < 12) h += 12
-        else if (isAm && h === 12) h = 0
-        else if (!isAm && !isPm) {
-          // Heuristic: hours 1 to 7 are usually PM for callbacks unless specified morning
+        if (hasExplicitPm(localCtx) && h < 12) {
+          h += 12
+        } else if (hasMorning(localCtx)) {
+          if (h === 12) h = 0
+        } else {
+          // Indian business hours rule when AM/PM is omitted: 1..7 -> PM (13:00..19:00), 8..11 -> AM, 12 -> noon
           if (h >= 1 && h <= 7) h += 12
         }
       }
       targetHour = h
       targetMinute = 0
       precision = "EXACT"
+      followUpTimeExplicit = true
     }
-  } else if (isAfterLunch) {
+  } else if (hasAfternoon(lower)) {
+    rawPhraseMatch = (lower.match(/(?:kal|parso|aaj|tomorrow|today)?\s*(?:dopahar|dophar|afternoon|after\s*lunch|दोपहर)/i) || ["dopahar"])[0].trim()
     targetHour = 14
     targetMinute = 0
     precision = "APPROXIMATE"
-  } else if (isPm) {
+    followUpTimeExplicit = true
+  } else if (hasNight(lower)) {
+    rawPhraseMatch = (lower.match(/(?:kal|parso|aaj|tomorrow|today)?\s*(?:raat|night|रात)/i) || ["raat"])[0].trim()
+    targetHour = 20
+    targetMinute = 0
+    precision = "APPROXIMATE"
+    followUpTimeExplicit = true
+  } else if (hasEvening(lower)) {
+    rawPhraseMatch = (lower.match(/(?:kal|parso|aaj|tomorrow|today)?\s*(?:shaam|sham|evening|शाम)/i) || ["shaam"])[0].trim()
     targetHour = 17
     targetMinute = 0
     precision = "APPROXIMATE"
-  } else if (isAm) {
+    followUpTimeExplicit = true
+  } else if (hasMorning(lower)) {
+    rawPhraseMatch = (lower.match(/(?:kal|parso|aaj|tomorrow|today)?\s*(?:subah|morning|सुबह)/i) || ["subah"])[0].trim()
     targetHour = 10
     targetMinute = 0
     precision = "APPROXIMATE"
+    followUpTimeExplicit = true
+  } else {
+    // Only day/date mentioned with NO time at all -> default 11:00:00+05:30 and followUpTimeExplicit = false
+    rawPhraseMatch = (lower.match(/(?:kal|parso|parson|aaj|tomorrow|today|day\s*after\s*tomorrow|कल|परसों|आज)[^.,;!?]{0,30}/i) || [""])[0].trim()
+    targetHour = 11
+    targetMinute = 0
+    precision = "APPROXIMATE"
+    followUpTimeExplicit = false
   }
 
   // Calculate target calendar date in target timezone
@@ -406,9 +571,15 @@ function extractCallbackIntent(text = "", options = {}) {
 
   const directionInfo = extractCallbackDirection(text, options.segments)
 
+  const finalIsoIST = formatDateToISTIso(finalZonedDate, timezone)
+
   return {
     callbackRequested: true,
-    requestedCallbackDateTime: finalZonedDate.toISOString(),
+    requestedCallbackDateTime: finalIsoIST,
+    followUpRequired: true,
+    followUpDateTimeISO: finalIsoIST,
+    followUpTimeExplicit,
+    followUpRawPhrase: rawPhraseMatch,
     callbackTimezone: timezone,
     callbackTimePrecision: precision,
     callbackReason: extractCallbackReason(lower),
@@ -581,5 +752,9 @@ module.exports = {
   extractCallbackDirection,
   createZonedDate,
   getZonedDateParts,
+  formatDateToISTIso,
+  formatCallDateTimeIST,
+  parseFollowUpISOString,
+  resolveCallReferenceTimestamp,
   generateVoiceConfirmation,
 }

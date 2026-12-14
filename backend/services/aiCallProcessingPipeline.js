@@ -5,7 +5,7 @@ const { AITranscript } = require("../models/AITranscript")
 const { AICallAnalysis } = require("../models/AICallAnalysis")
 const Job = require("../models/Job")
 const queue = require("./queueService")
-const { processSpeechToText } = require("./aiSpeechToText.service")
+const { processSpeechToText, isTransientSttError } = require("./aiSpeechToText.service")
 const { matchApprovedTopicsForCall } = require("./aiTopicMatcher.service")
 const { processCallAnalysis } = require("./aiCallAnalysis.service")
 const { recordUsage } = require("./aiUsageService")
@@ -17,6 +17,30 @@ const JOB_NAME = "ai_call.process"
 const RECOVER_STALE_JOB_NAME = "ai_call.recover_stale"
 const STALE_PROCESSING_MS = Number(process.env.AI_STALE_JOB_TIMEOUT_MS) || 20 * 60 * 1000 // 20 minutes
 const AI_JOB_LOCK_TIMEOUT_MS = Number(process.env.AI_JOB_LOCK_TIMEOUT_MS) || 25 * 60 * 1000 // 25 minutes
+const DEFAULT_STT_BACKOFF_DELAYS_MS = [5000, 15000]
+
+/**
+ * Verifies that the Call document actually has committed audio media in storage
+ * (not just a call log created before recording upload finishes).
+ */
+function hasCommittedRecordingMedia(call) {
+  if (!call) return false
+  const rec = call.recording || {}
+  const hasDurableStorageRef = Boolean(
+    rec.imagekitMp3Url ||
+    rec.imagekitUrl ||
+    rec.url ||
+    rec.mp3FileId ||
+    rec.fileId ||
+    call.recordingFileId ||
+    call.recordingUrl
+  )
+  const hasMetadataUrlWithStoredStatus = Boolean(
+    call.metadata?.recordingUrl &&
+    (rec.status === "stored" || rec.status === "ready")
+  )
+  return Boolean(hasDurableStorageRef || hasMetadataUrlWithStoredStatus)
+}
 
 /**
  * Safely enqueues an AI Call Intelligence job.
@@ -39,14 +63,7 @@ async function enqueueCallIntelligenceJob({ callId, tenantId, priority = 0, forc
     throw new Error(`Call '${callId}' not found for tenant '${cleanTenantId}'.`)
   }
 
-  const hasRecording = Boolean(
-    call.hasRecording ||
-    call.recording?.status === "stored" ||
-    call.recording?.fileId ||
-    call.recording?.mp3FileId ||
-    call.recordingFileId ||
-    call.recordingUrl
-  )
+  const hasRecording = hasCommittedRecordingMedia(call)
 
   if (!hasRecording) {
     return {
@@ -127,7 +144,7 @@ async function enqueueCallIntelligenceJob({ callId, tenantId, priority = 0, forc
     scopeMode: call.workspaceId ? "single_workspace" : "standalone",
     idempotencyKey,
     priority,
-    maxAttempts: 2,
+    maxAttempts: 3,
     backoffDelayMs: 5000,
     lockTimeoutMs: AI_JOB_LOCK_TIMEOUT_MS,
   })
@@ -156,19 +173,22 @@ async function processCallIntelligenceJob(job, workerContext = {}) {
     chunkTimeoutMs,
     concurrency,
     retryDelayMs,
+    sttRetryDelaysMs,
     useFilesApi,
   } = job.payload || {}
   const allowFallback = job.payload?.allowFallback === true
   const apiKey = job.payload?.apiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_AI_API_KEY || null
+  const backoffDelays = Array.isArray(sttRetryDelaysMs) ? sttRetryDelaysMs : DEFAULT_STT_BACKOFF_DELAYS_MS
   if (!callId || !tenantId) {
     throw new Error("Missing callId or tenantId in ai_call.process job payload.")
   }
 
   const callObjId = new mongoose.Types.ObjectId(callId)
+  const fetchFreshCall = async () =>
+    await Call.findOne({ _id: callObjId, tenantId }).setOptions({ skipTenantFilter: true })
 
-  // 1. Fetch Call ensuring tenant isolation
-  const call = await Call.findOne({ _id: callObjId, tenantId })
-    .setOptions({ skipTenantFilter: true })
+  // 1. Always fetch a fresh Call document from MongoDB ensuring tenant isolation
+  let call = await fetchFreshCall()
 
   if (!call) {
     throw new Error(`Call '${callId}' does not exist for tenant '${tenantId}'.`)
@@ -215,20 +235,42 @@ async function processCallIntelligenceJob(job, workerContext = {}) {
     call.markModified("metadata")
     await call.save().catch(() => {})
 
-    const recordingSizeBytes = call.recording?.mp3SizeBytes || call.recording?.sizeBytes || call.recordingSize || (audioBuffer ? audioBuffer.length : 0)
-    const recordingDuration = call.recording?.duration || call.duration || call.durationSeconds || 0
+    // Wait with short backoff (5s, 15s) and re-fetch fresh Call from MongoDB if recording post-processing is still committing
+    const evaluateRecordingReadiness = (doc) => {
+      const sizeBytes =
+        doc?.recording?.mp3SizeBytes ||
+        doc?.recording?.sizeBytes ||
+        doc?.metadata?.recordingSizeBytes ||
+        doc?.recordingSize ||
+        (audioBuffer ? audioBuffer.length : 0)
+      const duration = doc?.recording?.duration || doc?.duration || doc?.durationSeconds || 0
+      const committed = Boolean(hasCommittedRecordingMedia(doc) || audioBuffer)
+      const stillConverting = Boolean(!audioBuffer && doc?.recording?.conversionStatus === "processing")
+      const valid = committed && (sizeBytes > 0 || Boolean(audioBuffer)) && duration > 0
+      return { sizeBytes, duration, committed, stillConverting, valid }
+    }
 
-    const hasRecording = Boolean(
-      call.hasRecording ||
-      call.recording?.status === "stored" ||
-      call.recording?.fileId ||
-      call.recording?.mp3FileId ||
-      call.recordingFileId ||
-      call.recordingUrl ||
-      audioBuffer
-    )
+    let readiness = evaluateRecordingReadiness(call)
+    if ((!readiness.valid || readiness.stillConverting) && !audioBuffer) {
+      for (let attemptIdx = 0; attemptIdx < backoffDelays.length; attemptIdx++) {
+        const waitMs = Number(backoffDelays[attemptIdx]) || 0
+        if (waitMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, waitMs))
+        }
+        const refreshed = await fetchFreshCall()
+        if (refreshed) {
+          call = refreshed
+          readiness = evaluateRecordingReadiness(call)
+          if (readiness.valid && !readiness.stillConverting) {
+            break
+          }
+        }
+      }
+    }
 
-    const hasValidRecording = hasRecording && (recordingSizeBytes > 0 || audioBuffer) && recordingDuration > 0
+    const recordingSizeBytes = readiness.sizeBytes
+    const recordingDuration = readiness.duration
+    const hasValidRecording = readiness.valid
 
     if (!hasValidRecording) {
       console.warn(`[AIPipeline] Call ${callId} has incomplete recording (size=${recordingSizeBytes}, duration=${recordingDuration}). Marking UNRESOLVED.`)
@@ -321,28 +363,66 @@ async function processCallIntelligenceJob(job, workerContext = {}) {
 
       const sttStart = Date.now()
       try {
-        const sttResult = await processSpeechToText({
-          call,
-          audioBuffer,
-          apiKey,
-          httpClient,
-          filesApiClient,
-          audioTools,
-          chunkDurationSec,
-          overlapSec,
-          chunkTimeoutMs,
-          concurrency,
-          retryDelayMs,
-          useFilesApi,
-          onProgress: async () => {
-            if (job?.jobId) {
-              await queue.heartbeatJob(job.jobId).catch(() => {})
+        // Always re-fetch fresh Call document right before STT (matching manual Retry flow)
+        const latestCallBeforeStt = await fetchFreshCall()
+        if (latestCallBeforeStt) {
+          call = latestCallBeforeStt
+        }
+
+        let sttResult = null
+        let lastSttErr = null
+        for (let sttAttempt = 0; sttAttempt <= backoffDelays.length; sttAttempt++) {
+          if (sttAttempt > 0) {
+            const waitMs = Number(backoffDelays[sttAttempt - 1]) || 0
+            console.warn(
+              `⚠️ [AIPipeline] Retrying STT for call ${callId} (retry ${sttAttempt}/${backoffDelays.length} after ${waitMs}ms): ${sanitizeErrorMessage(lastSttErr?.message)}`
+            )
+            if (waitMs > 0) {
+              await new Promise((resolve) => setTimeout(resolve, waitMs))
             }
-            if (transcript?._id) {
-              await AITranscript.updateOne({ _id: transcript._id }, { $set: { processingStartedAt: new Date() } }).catch(() => {})
+            const refreshedCall = await fetchFreshCall()
+            if (refreshedCall) {
+              call = refreshedCall
             }
-          },
-        })
+          }
+
+          try {
+            sttResult = await processSpeechToText({
+              call,
+              audioBuffer,
+              apiKey,
+              httpClient,
+              filesApiClient,
+              audioTools,
+              chunkDurationSec,
+              overlapSec,
+              chunkTimeoutMs,
+              concurrency,
+              retryDelayMs,
+              storageRetryDelaysMs: [],
+              refreshCall: fetchFreshCall,
+              useFilesApi,
+              onProgress: async () => {
+                if (job?.jobId) {
+                  await queue.heartbeatJob(job.jobId).catch(() => {})
+                }
+                if (transcript?._id) {
+                  await AITranscript.updateOne({ _id: transcript._id }, { $set: { processingStartedAt: new Date() } }).catch(() => {})
+                }
+              },
+            })
+            lastSttErr = null
+            break
+          } catch (attemptErr) {
+            lastSttErr = attemptErr
+            if (sttAttempt >= backoffDelays.length || !isTransientSttError(attemptErr)) {
+              throw attemptErr
+            }
+          }
+        }
+        if (lastSttErr) {
+          throw lastSttErr
+        }
 
         transcript.status = "COMPLETED"
         transcript.provider = sttResult.provider
@@ -526,6 +606,10 @@ async function processCallIntelligenceJob(job, workerContext = {}) {
       analysis.isProductRelevant = Boolean(analysisResult.isProductRelevant)
       analysis.callbackRequested = Boolean(analysisResult.callbackRequested)
       analysis.requestedCallbackDateTime = analysisResult.requestedCallbackDateTime || null
+      analysis.followUpRequired = Boolean(analysisResult.followUpRequired ?? analysisResult.callbackRequested)
+      analysis.followUpDateTimeISO = analysisResult.followUpDateTimeISO || (typeof analysisResult.requestedCallbackDateTime === "string" ? analysisResult.requestedCallbackDateTime : null)
+      analysis.followUpTimeExplicit = Boolean(analysisResult.followUpTimeExplicit)
+      analysis.followUpRawPhrase = analysisResult.followUpRawPhrase || ""
       analysis.callbackTimezone = analysisResult.callbackTimezone || "Asia/Kolkata"
       analysis.callbackTimePrecision = analysisResult.callbackTimePrecision || null
       analysis.callbackReason = analysisResult.callbackReason || null
@@ -574,6 +658,10 @@ async function processCallIntelligenceJob(job, workerContext = {}) {
       call.metadata.aiQualificationReason = analysis.qualificationReason
       call.metadata.aiCallbackRequested = analysis.callbackRequested
       call.metadata.aiRequestedCallbackDateTime = analysis.requestedCallbackDateTime
+      call.metadata.aiFollowUpRequired = analysis.followUpRequired
+      call.metadata.aiFollowUpDateTimeISO = analysis.followUpDateTimeISO
+      call.metadata.aiFollowUpTimeExplicit = analysis.followUpTimeExplicit
+      call.metadata.aiFollowUpRawPhrase = analysis.followUpRawPhrase
       call.metadata.aiCallbackDirection = analysis.callbackDirection
       call.metadata.aiDirection = analysis.direction
       call.metadata.aiTaskAction = analysis.taskAction
@@ -890,6 +978,8 @@ module.exports = {
   RECOVER_STALE_JOB_NAME,
   STALE_PROCESSING_MS,
   AI_JOB_LOCK_TIMEOUT_MS,
+  DEFAULT_STT_BACKOFF_DELAYS_MS,
+  hasCommittedRecordingMedia,
   enqueueCallIntelligenceJob,
   processCallIntelligenceJob,
   recoverStaleAiJobs,

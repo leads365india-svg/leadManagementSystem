@@ -259,6 +259,25 @@ const aiCallAnalysisSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    followUpRequired: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    followUpDateTimeISO: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+    followUpTimeExplicit: {
+      type: Boolean,
+      default: false,
+    },
+    followUpRawPhrase: {
+      type: String,
+      default: "",
+      trim: true,
+    },
     callbackTimezone: {
       type: String,
       default: "Asia/Kolkata",

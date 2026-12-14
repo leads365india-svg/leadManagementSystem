@@ -349,13 +349,33 @@ function FollowUpsContent() {
     updateUrlParams({ sortBy: field, sortOrder: nextOrder })
   }
 
-  // Open Schedule Modal (with pre-filled tomorrow date)
+  const getIstDateTimeParts = (dateInput) => {
+    const d = new Date(dateInput)
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(d)
+    const map = {}
+    for (const p of parts) {
+      map[p.type] = p.value
+    }
+    const hh = map.hour === "24" ? "00" : (map.hour || "10")
+    return {
+      date: `${map.year}-${map.month}-${map.day}`,
+      time: `${hh}:${map.minute || "00"}`,
+    }
+  }
+
+  // Open Schedule Modal (with pre-filled next IST slot instead of hardcoded 11:00)
   const handleOpenScheduleModal = async (prefillLeadId = "") => {
-    const tomorrow = new Date()
-    tomorrow.setDate(tomorrow.getDate() + 1)
-    const yyyy = tomorrow.getFullYear()
-    const mm = String(tomorrow.getMonth() + 1).padStart(2, "0")
-    const dd = String(tomorrow.getDate()).padStart(2, "0")
+    const nextHour = new Date(Date.now() + 60 * 60 * 1000)
+    nextHour.setMinutes(0, 0, 0)
+    const defaultSlot = getIstDateTimeParts(nextHour)
 
     let selectedLeadId = prefillLeadId
     if (prefillLeadId) {
@@ -378,8 +398,8 @@ function FollowUpsContent() {
       leadId: selectedLeadId,
       title: "",
       type: "call",
-      scheduledDate: `${yyyy}-${mm}-${dd}`,
-      scheduledTime: "11:00",
+      scheduledDate: defaultSlot.date,
+      scheduledTime: defaultSlot.time,
       priority: "medium",
       notes: "",
       assignedTo: "Unassigned",
@@ -421,7 +441,7 @@ function FollowUpsContent() {
 
     try {
       setIsSubmittingSchedule(true)
-      const scheduledDateTime = new Date(`${scheduleForm.scheduledDate}T${scheduleForm.scheduledTime}:00`)
+      const scheduledDateTime = new Date(`${scheduleForm.scheduledDate}T${scheduleForm.scheduledTime}:00+05:30`)
 
       if (isNaN(scheduledDateTime.getTime())) {
         setScheduleErrors({ scheduledDate: "Invalid date or time value" })
@@ -457,21 +477,16 @@ function FollowUpsContent() {
     }
   }
 
-  // Open Edit Modal
+  // Open Edit Modal (hydrated in Asia/Kolkata IST)
   const handleOpenEdit = (item) => {
-    const dateObj = new Date(item.scheduledAt)
-    const yyyy = dateObj.getFullYear()
-    const mm = String(dateObj.getMonth() + 1).padStart(2, "0")
-    const dd = String(dateObj.getDate()).padStart(2, "0")
-    const hh = String(dateObj.getHours()).padStart(2, "0")
-    const min = String(dateObj.getMinutes()).padStart(2, "0")
+    const istParts = getIstDateTimeParts(item.scheduledAt)
 
     setEditingFollowUp({
       _id: item._id || item.id,
       title: item.title,
       type: item.type,
-      scheduledDate: `${yyyy}-${mm}-${dd}`,
-      scheduledTime: `${hh}:${min}`,
+      scheduledDate: istParts.date,
+      scheduledTime: istParts.time,
       priority: item.priority || "medium",
       status: item.status || "pending",
       notes: item.notes || "",
@@ -499,7 +514,7 @@ function FollowUpsContent() {
 
     try {
       setIsSubmittingEdit(true)
-      const scheduledDateTime = new Date(`${editingFollowUp.scheduledDate}T${editingFollowUp.scheduledTime}:00`)
+      const scheduledDateTime = new Date(`${editingFollowUp.scheduledDate}T${editingFollowUp.scheduledTime}:00+05:30`)
 
       const payload = {
         title: editingFollowUp.title.trim(),
@@ -611,14 +626,17 @@ function FollowUpsContent() {
   const formatScheduledDate = (dateString, isOverdue, isToday, status) => {
     if (!dateString) return "No date"
     const d = new Date(dateString)
-    const formattedDate = d.toLocaleDateString(undefined, {
+    const formattedDate = d.toLocaleDateString("en-IN", {
+      timeZone: "Asia/Kolkata",
       month: "short",
       day: "numeric",
       year: "numeric",
     })
-    const formattedTime = d.toLocaleTimeString(undefined, {
+    const formattedTime = d.toLocaleTimeString("en-IN", {
+      timeZone: "Asia/Kolkata",
       hour: "2-digit",
       minute: "2-digit",
+      hour12: true,
     })
 
     return (
@@ -1475,10 +1493,12 @@ function FollowUpsContent() {
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1">
                   <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">Scheduled Time</span>
                   <p className="font-bold text-slate-900">
-                    {new Date(activeDetails.scheduledAt).toLocaleString(undefined, {
+                    {new Date(activeDetails.scheduledAt).toLocaleString("en-IN", {
+                      timeZone: "Asia/Kolkata",
                       dateStyle: "full",
                       timeStyle: "short",
-                    })}
+                    })}{" "}
+                    <span className="text-[11px] font-medium text-slate-500">IST</span>
                   </p>
                   <p className="text-slate-500 text-[11px]">
                     Assigned Representative: <strong>{activeDetails.assignedTo}</strong>

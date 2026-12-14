@@ -2,6 +2,11 @@ const { sanitizeErrorMessage, resolveGeminiModel, makeHttpsRequest } = require("
 const { TenantBusinessProfile } = require("../models/TenantBusinessProfile")
 const BusinessProduct = require("../models/BusinessProduct")
 const { evaluateProductRelevanceAndGate, loadTenantApprovedCatalog } = require("./aiProductRelevanceGate.service")
+const {
+  formatCallDateTimeIST,
+  parseFollowUpISOString,
+  resolveCallReferenceTimestamp,
+} = require("../utils/callbackTimeExtractor")
 
 /**
  * AI Call Analysis Engine - Phase 3: AI Call Intelligence
@@ -337,6 +342,7 @@ function generateDeterministicCallAnalysis({ transcript, call = {}, topicMatches
  */
 async function analyzeCallWithGemini({
   transcript,
+  call = {},
   topicMatches = [],
   businessContext = null,
   apiKey,
@@ -349,6 +355,7 @@ async function analyzeCallWithGemini({
 
   const model = modelOverride || resolveGeminiModel()
   const transcriptText = transcript.transcriptText || ""
+  const callRefAnchor = formatCallDateTimeIST(resolveCallReferenceTimestamp(call))
 
   let businessSection = ""
   if (businessContext && (businessContext.companyName || businessContext.industry || (businessContext.products && businessContext.products.length > 0))) {
@@ -373,6 +380,7 @@ ${topicList}\n`
 
   const systemPrompt = `You are a Senior Sales Intelligence Auditor in Leads-365 CRM.
 Your objective is to extract objective, grounded intelligence from this phone call transcript.
+Call DateTime (IST): ${callRefAnchor.formatted}
 ${businessSection}${topicMatchesSection}
 STRICT GROUNDING & PRODUCT-RELEVANCE RULES:
 1. STRICT SPEAKER ATTRIBUTION: Carefully distinguish who initiated the call and what each party stated.
@@ -385,7 +393,17 @@ STRICT GROUNDING & PRODUCT-RELEVANCE RULES:
    - If the call is an unrelated pitch (e.g., recruitment agency, hiring inquiry, vendor sales pitch, selling goods/supplies, spam, wrong number), you MUST classify \`callOutcome\` as \`OUT_OF_SCOPE\` (or \`WRONG_NUMBER\` if wrong party). If the prospect explicitly rejects or has no need, classify as \`NOT_INTERESTED\`.
    - Under \`productInterests\`, list ONLY the tenant's approved products/modules from the Tenant Business & Products context above. NEVER put 'Placement and hiring services' or any third-party service under \`productInterests\`. Leave it empty \`[]\` for irrelevant calls.
 3. Label sentiment accurately as POSITIVE, NEUTRAL, NEGATIVE, or MIXED based on actual conversation tone. A polite or neutral caller pitching recruitment is still \`NOT_INTERESTED\` in terms of callOutcome.
-4. Output MUST be valid JSON adhering strictly to this schema:
+4. FOLLOW-UP DATE & TIME EXTRACTION (IST / Asia/Kolkata, UTC+05:30):
+   Resolve Hindi, Hinglish, and English follow-up/callback phrases spoken by either the client or agent STRICTLY relative to \`Call DateTime (IST)\` above:
+   - "aaj" / "today" = same IST calendar date as \`Call DateTime (IST)\`.
+   - "kal" / "tomorrow" = +1 IST calendar day from \`Call DateTime (IST)\`.
+   - "parso" / "day after tomorrow" = +2 IST calendar days from \`Call DateTime (IST)\`.
+   - "X minute/ghante baad" / "in X minutes/hours" / "after X hours" = exact offset added to \`Call DateTime (IST)\`.
+   - Exact clock times ("4 baje", "10:30", "shaam 6 baje", "dopahar 2 baje", "raat 8 baje", "aaj 7 baje") MUST map to exact 24-hour IST time (\`YYYY-MM-DDTHH:mm:ss+05:30\`) with \`followUpTimeExplicit: true\`. If AM/PM is omitted (e.g., "kal 3 baje"), default to Indian business hours (\`15:00\`, NOT \`03:00\`).
+   - Vague time-of-day without clock time (set \`followUpTimeExplicit: true\`): "subah / morning" -> \`10:00:00+05:30\`, "dopahar / afternoon" -> \`14:00:00+05:30\`, "shaam / evening" -> \`17:00:00+05:30\`, "raat / night" -> \`20:00:00+05:30\`.
+   - ONLY if a day/date is mentioned with NO clock time and NO time-of-day at all (e.g., "kal baat karte hain"), default to \`11:00:00+05:30\` and set \`followUpTimeExplicit: false\`.
+   - If NO follow-up or callback is requested/agreed, set \`followUpRequired: false\`, \`followUpDateTimeISO: null\`, \`followUpTimeExplicit: false\`, \`followUpRawPhrase: ""\`.
+5. Output MUST be valid JSON adhering strictly to this schema:
 {
   "summary": "Executive summary of the call (2-4 sentences). If an external agency called offering recruitment or services, accurately summarize that the caller offered services and the company had no open vacancies.",
   "customerIntent": "Primary purpose of inquiry (e.g., 'Offering recruitment services (unrelated)' or 'Inquiring about product demo/pricing')",
@@ -396,6 +414,10 @@ STRICT GROUNDING & PRODUCT-RELEVANCE RULES:
   "sentiment": "POSITIVE | NEUTRAL | NEGATIVE | MIXED",
   "sentimentScore": 0.50 to 0.95,
   "callOutcome": "INTERESTED | NOT_INTERESTED | FOLLOW_UP_REQUIRED | CALL_BACK_LATER | DEAL_CLOSED | ESCALATED | WRONG_NUMBER | UNRESOLVED | OUT_OF_SCOPE",
+  "followUpRequired": false,
+  "followUpDateTimeISO": "YYYY-MM-DDTHH:mm:ss+05:30 or null",
+  "followUpTimeExplicit": false,
+  "followUpRawPhrase": "Exact phrase from call e.g. 'kal shaam 4 baje', 'aaj 7 baje', '2 ghante baad' or empty string",
   "keyMoments": [
     {
       "timestamp": <seconds number>,
@@ -466,6 +488,8 @@ STRICT GROUNDING & PRODUCT-RELEVANCE RULES:
     : []
 
   const usageMetadata = response?.usageMetadata || {}
+  const parsedFollowUpDate = parsed.followUpDateTimeISO ? parseFollowUpISOString(parsed.followUpDateTimeISO) : null
+  const followUpRequired = Boolean(parsed.followUpRequired && parsedFollowUpDate)
 
   return {
     summary: parsed.summary || "Call analysis generated.",
@@ -477,6 +501,10 @@ STRICT GROUNDING & PRODUCT-RELEVANCE RULES:
     sentiment,
     sentimentScore: typeof parsed.sentimentScore === "number" ? Math.min(Math.max(parsed.sentimentScore, 0.1), 0.95) : 0.60,
     callOutcome,
+    followUpRequired,
+    followUpDateTimeISO: followUpRequired ? parsedFollowUpDate.isoIST : null,
+    followUpTimeExplicit: followUpRequired ? Boolean(parsed.followUpTimeExplicit) : false,
+    followUpRawPhrase: typeof parsed.followUpRawPhrase === "string" ? parsed.followUpRawPhrase.trim() : "",
     keyMoments,
     nextSteps: Array.isArray(parsed.nextSteps) ? parsed.nextSteps.map(String) : [],
     followUpRecommendations: Array.isArray(parsed.followUpRecommendations) ? parsed.followUpRecommendations.map(String) : [],
@@ -552,6 +580,7 @@ async function processCallAnalysis({
       console.log(`ℹ️ Invoking Gemini Call Analysis for transcript (${transcript._id || "in-memory"})...`)
       rawResult = await analyzeCallWithGemini({
         transcript,
+        call,
         topicMatches,
         businessContext: resolvedBusinessContext,
         apiKey: effectiveKey,
@@ -600,6 +629,10 @@ async function processCallAnalysis({
     rawResult.productInterests = gateResult.filteredProductInterests
     rawResult.callbackRequested = Boolean(gateResult.callbackRequested)
     rawResult.requestedCallbackDateTime = gateResult.requestedCallbackDateTime || null
+    rawResult.followUpRequired = Boolean(gateResult.followUpRequired)
+    rawResult.followUpDateTimeISO = gateResult.followUpDateTimeISO || null
+    rawResult.followUpTimeExplicit = Boolean(gateResult.followUpTimeExplicit)
+    rawResult.followUpRawPhrase = gateResult.followUpRawPhrase || ""
     rawResult.callbackTimezone = gateResult.callbackTimezone || "Asia/Kolkata"
     rawResult.callbackTimePrecision = gateResult.callbackTimePrecision || null
     rawResult.callbackReason = gateResult.callbackReason || null

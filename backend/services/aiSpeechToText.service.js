@@ -217,18 +217,26 @@ function isTransientSttError(err) {
   if (!msg) return false
   if (
     msg.includes("api key is required") ||
+    msg.includes("fake fallback transcripts are disabled") ||
+    msg.includes("api_key_invalid") ||
+    msg.includes("api key not valid") ||
+    msg.includes("feature_locked_plan") ||
     msg.includes("obsolete or shut down") ||
     msg.includes("invalid gemini model") ||
     msg.includes("http 400") ||
     msg.includes("http 401") ||
-    msg.includes("http 403") ||
-    msg.includes("http 404")
+    msg.includes("http 403")
   ) {
+    return false
+  }
+  // Newly uploaded CDN/storage files can briefly return 404 while propagating; Gemini model 404s remain non-transient
+  if (msg.includes("http 404") && !msg.includes("remote recording") && !msg.includes("cdn")) {
     return false
   }
   return (
     msg.includes("timed out") ||
     msg.includes("timeout") ||
+    msg.includes("http 404") ||
     msg.includes("http 429") ||
     msg.includes("http 500") ||
     msg.includes("http 502") ||
@@ -238,23 +246,29 @@ function isTransientSttError(err) {
     msg.includes("etimedout") ||
     msg.includes("eai_again") ||
     msg.includes("socket hang up") ||
+    msg.includes("remote stream error") ||
+    msg.includes("remote audio request error") ||
+    msg.includes("failed to retrieve recording from gridfs") ||
+    msg.includes("neither an active remote storage url nor a gridfs fileid") ||
     msg.includes("empty response received")
   )
 }
 
-async function withTransientRetry(fn, { maxRetries = 1, retryDelayMs = 1500 } = {}) {
+async function withTransientRetry(fn, { maxRetries = 1, retryDelayMs = 1500, retryDelaysMs = null } = {}) {
+  const effectiveMaxRetries = Array.isArray(retryDelaysMs) ? retryDelaysMs.length : maxRetries
   let attempt = 0
   while (true) {
     try {
       return await fn(attempt)
     } catch (err) {
-      if (attempt >= maxRetries || !isTransientSttError(err)) {
+      if (attempt >= effectiveMaxRetries || !isTransientSttError(err)) {
         throw err
       }
+      const delayMs = Array.isArray(retryDelaysMs) ? Number(retryDelaysMs[attempt]) || 0 : retryDelayMs
       attempt++
-      console.warn(`⚠️ [STT] Transient error on attempt ${attempt}, retrying once: ${sanitizeErrorMessage(err.message)}`)
-      if (retryDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, retryDelayMs))
+      console.warn(`⚠️ [STT] Transient error on attempt ${attempt}/${effectiveMaxRetries}, retrying in ${delayMs}ms: ${sanitizeErrorMessage(err.message)}`)
+      if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs))
       }
     }
   }
@@ -699,6 +713,8 @@ async function processSpeechToText({
   overlapSec = CHUNK_OVERLAP_SEC,
   chunkTimeoutMs = CHUNK_STT_TIMEOUT_MS,
   retryDelayMs = 1500,
+  storageRetryDelaysMs = [5000, 15000],
+  refreshCall = null,
   useFilesApi = false,
   onProgress = null,
 }) {
@@ -723,7 +739,8 @@ async function processSpeechToText({
     throw new Error("Speech-to-text requires GEMINI_API_KEY / GOOGLE_AI_API_KEY; fake fallback transcripts are disabled.")
   }
 
-  const cleanMime = mimeType || "audio/mp3"
+  let activeCall = call
+  const cleanMime = mimeType || activeCall.metadata?.recordingMimeType || activeCall.recording?.mimeType || "audio/mp3"
   let tempInputCleanup = null
   let tempChunksCleanup = null
   let resolvedFilePath = filePath || null
@@ -731,18 +748,28 @@ async function processSpeechToText({
 
   try {
     // 1. Download recording from storage directly to temp file when not supplied directly
+    // Automatically retries with backoff (5s, 15s) and re-fetches fresh Call metadata if CDN/storage is momentarily unavailable
     let fileSizeBytes = resolvedBuffer
       ? resolvedBuffer.length
       : (resolvedFilePath && fs.existsSync(resolvedFilePath) ? fs.statSync(resolvedFilePath).size : 0)
 
     if (!resolvedBuffer && !resolvedFilePath) {
-      const downloaded = await audioTools.downloadRecordingToTempFile({ call })
+      const downloaded = await withTransientRetry(
+        async (attempt) => {
+          if (attempt > 0 && typeof refreshCall === "function") {
+            const refreshed = await refreshCall().catch(() => null)
+            if (refreshed) activeCall = refreshed
+          }
+          return await audioTools.downloadRecordingToTempFile({ call: activeCall })
+        },
+        { retryDelaysMs: Array.isArray(storageRetryDelaysMs) ? storageRetryDelaysMs : [5000, 15000] }
+      )
       resolvedFilePath = downloaded.filePath
       fileSizeBytes = downloaded.sizeBytes
       tempInputCleanup = downloaded.cleanup
     }
 
-    let callDurationSec = Number(call.recording?.duration || call.duration || call.durationSeconds || 0) || 0
+    let callDurationSec = Number(activeCall.recording?.duration || activeCall.duration || activeCall.durationSeconds || 0) || 0
 
     // If duration missing and we have a file on disk, probe duration via FFmpeg
     if (callDurationSec <= 0 && resolvedFilePath && fs.existsSync(resolvedFilePath) && typeof audioTools.probeAudio === "function") {

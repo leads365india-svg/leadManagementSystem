@@ -10,7 +10,13 @@ const {
   sanitizeTerm,
   formatCanonicalInterestTitle,
 } = require("./tenantProductKnowledge.service")
-const { extractCallbackIntent } = require("../utils/callbackTimeExtractor")
+const {
+  extractCallbackIntent,
+  extractCallbackDirection,
+  parseFollowUpISOString,
+  resolveCallReferenceTimestamp,
+  generateVoiceConfirmation,
+} = require("../utils/callbackTimeExtractor")
 
 /**
  * Strict Product-Relevance Gate for AI Call Intelligence and Automatic CRM Lead Qualification
@@ -169,6 +175,10 @@ async function evaluateProductRelevanceAndGate({
       crmLeadAction: "DO_NOT_UPDATE",
       callbackRequested: false,
       requestedCallbackDateTime: null,
+      followUpRequired: false,
+      followUpDateTimeISO: null,
+      followUpTimeExplicit: false,
+      followUpRawPhrase: "",
       callbackTimezone: "Asia/Kolkata",
       callbackTimePrecision: null,
       callbackReason: null,
@@ -286,13 +296,55 @@ async function evaluateProductRelevanceAndGate({
     ? isProductSupportedByTenant(analysisProductInquiry, knowledge)
     : false
 
-  // Check if customer statements specifically show buying intent or product inquiry
-  const referenceTimestamp = call?.startTime || call?.startedAt || call?.createdAt || new Date()
-  const callbackIntent = extractCallbackIntent(transcriptText, {
+  // Check if customer or agent agreed to a follow-up / callback using exact call timestamp (prioritizing startTimeMs)
+  const referenceTimestamp = resolveCallReferenceTimestamp(call)
+  const deterministicCallback = extractCallbackIntent(transcriptText, {
     referenceTimestamp,
     timezone: "Asia/Kolkata",
     segments,
   })
+
+  // Prefer LLM-extracted IST follow-up datetime when provided and valid (never overwrite explicit LLM time with regex/11:00 AM)
+  const parsedLlmFollowUp = rawAnalysis?.followUpRequired && rawAnalysis?.followUpDateTimeISO
+    ? parseFollowUpISOString(rawAnalysis.followUpDateTimeISO)
+    : null
+
+  let callbackIntent = deterministicCallback
+  if (parsedLlmFollowUp) {
+    const llmExplicit = Boolean(rawAnalysis.followUpTimeExplicit)
+    const llmRawPhrase = String(rawAnalysis.followUpRawPhrase || "").trim()
+    const directionInfo = deterministicCallback.callbackDirection
+      ? {
+          direction: deterministicCallback.callbackDirection,
+          taskAction: deterministicCallback.taskAction,
+          description: deterministicCallback.directionDescription,
+        }
+      : extractCallbackDirection(transcriptText, segments)
+    const llmVoiceConfirmation = generateVoiceConfirmation({
+      dateObj: parsedLlmFollowUp.date,
+      language: deterministicCallback.callbackLanguage === "hi" ? "Hindi" : (deterministicCallback.callbackLanguage === "hinglish" ? "Hinglish" : "English"),
+      timezone: "Asia/Kolkata",
+      isRelative: false,
+      dayOffset: Math.max(0, Math.round((parsedLlmFollowUp.date.getTime() - referenceTimestamp.getTime()) / (24 * 60 * 60 * 1000))),
+    })
+    callbackIntent = {
+      ...deterministicCallback,
+      callbackRequested: true,
+      requestedCallbackDateTime: parsedLlmFollowUp.isoIST,
+      followUpRequired: true,
+      followUpDateTimeISO: parsedLlmFollowUp.isoIST,
+      followUpTimeExplicit: llmExplicit,
+      followUpRawPhrase: llmRawPhrase || deterministicCallback.followUpRawPhrase || "",
+      callbackTimezone: "Asia/Kolkata",
+      callbackTimePrecision: llmExplicit ? "EXACT" : "APPROXIMATE",
+      callbackReason: deterministicCallback.callbackReason || (llmRawPhrase ? `Follow-up requested (${llmRawPhrase})` : "Follow-up requested during call"),
+      callbackLanguage: deterministicCallback.callbackLanguage || "hinglish",
+      voiceConfirmation: llmVoiceConfirmation,
+      callbackDirection: directionInfo.direction,
+      taskAction: directionInfo.taskAction,
+      directionDescription: directionInfo.description,
+    }
+  }
 
   const hasTranscriptBuyingIntent = BUYING_INTENT_PATTERNS.some((p) => p.test(customerText || lowerText))
   const hasFollowUpRequest = FOLLOW_UP_REQUEST_PATTERNS.some((p) => p.test(customerText || lowerText)) || callbackIntent.callbackRequested
@@ -656,6 +708,10 @@ async function evaluateProductRelevanceAndGate({
     crmLeadAction,
     callbackRequested: isQualifyingCallback,
     requestedCallbackDateTime: isQualifyingCallback ? callbackIntent.requestedCallbackDateTime : null,
+    followUpRequired: isQualifyingCallback,
+    followUpDateTimeISO: isQualifyingCallback ? (callbackIntent.followUpDateTimeISO || callbackIntent.requestedCallbackDateTime) : null,
+    followUpTimeExplicit: isQualifyingCallback ? Boolean(callbackIntent.followUpTimeExplicit) : false,
+    followUpRawPhrase: isQualifyingCallback ? (callbackIntent.followUpRawPhrase || "") : "",
     callbackTimezone: callbackIntent.callbackTimezone || "Asia/Kolkata",
     callbackTimePrecision: isQualifyingCallback ? callbackIntent.callbackTimePrecision : null,
     callbackReason: isQualifyingCallback ? callbackIntent.callbackReason : null,

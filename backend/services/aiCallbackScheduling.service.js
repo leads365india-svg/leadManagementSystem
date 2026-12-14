@@ -6,6 +6,7 @@ const { activity } = require("./activityService")
 const pushNotificationService = require("./pushNotificationService")
 const audit = require("./auditService")
 const { resolveLeadForCall } = require("./leadPipelineSync.service")
+const { parseFollowUpISOString } = require("../utils/callbackTimeExtractor")
 
 /**
  * AI Callback Scheduling & CRM Reminders Service
@@ -87,8 +88,10 @@ async function scheduleAutomaticCallbackFromAiCall({
     }
   }
 
-  // 2. Check if a callback was requested
-  if (!analysis.callbackRequested || !analysis.requestedCallbackDateTime) {
+  // 2. Check if a callback / follow-up was requested
+  const rawFollowUpDateInput = analysis.followUpDateTimeISO || analysis.requestedCallbackDateTime
+  const isFollowUpRequested = Boolean(analysis.followUpRequired || analysis.callbackRequested)
+  if (!isFollowUpRequested || !rawFollowUpDateInput) {
     return {
       success: false,
       skipped: true,
@@ -111,14 +114,17 @@ async function scheduleAutomaticCallbackFromAiCall({
     }
   }
 
-  const scheduledAt = new Date(analysis.requestedCallbackDateTime)
-  if (isNaN(scheduledAt.getTime())) {
+  // Strictly parse followUpDateTimeISO preserving +05:30 IST offset (never parse naive strings as UTC on Render, never overwrite explicit time with 11:00 AM)
+  const parsedSchedule = parseFollowUpISOString(rawFollowUpDateInput)
+  if (!parsedSchedule || isNaN(parsedSchedule.date.getTime())) {
     return {
       success: false,
       skipped: true,
       reason: "Invalid requested callback date/time format",
     }
   }
+  const scheduledAt = parsedSchedule.date
+  const scheduledIsoIST = parsedSchedule.isoIST
 
   const timezone = analysis.callbackTimezone || "Asia/Kolkata"
   const humanTime = formatHumanDateTime(scheduledAt, timezone)
@@ -199,6 +205,9 @@ async function scheduleAutomaticCallbackFromAiCall({
       direction,
       taskAction,
       directionDescription,
+      followUpDateTimeISO: scheduledIsoIST,
+      followUpTimeExplicit: Boolean(analysis.followUpTimeExplicit),
+      followUpRawPhrase: analysis.followUpRawPhrase || "",
       rescheduledVia: "AI_CALL_INTELLIGENCE",
     }
     if ((call.workspaceId || targetLead.workspaceId) && !followUp.workspaceId) {
@@ -239,6 +248,9 @@ async function scheduleAutomaticCallbackFromAiCall({
         direction,
         taskAction,
         directionDescription,
+        followUpDateTimeISO: scheduledIsoIST,
+        followUpTimeExplicit: Boolean(analysis.followUpTimeExplicit),
+        followUpRawPhrase: analysis.followUpRawPhrase || "",
         scheduledVia: "AI_CALL_INTELLIGENCE",
       },
     })

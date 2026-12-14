@@ -823,13 +823,50 @@ async function streamUpload({
             }
           }
 
-          // Phase 3: Safely enqueue AI Call Intelligence job after conversion/metadata update
+          // Phase 3: Safely enqueue AI Call Intelligence job STRICTLY AFTER storage upload & Call DB commit
           if (mongoose.connection && mongoose.connection.readyState === 1) {
             try {
-              const { enqueueCallIntelligenceJob } = require("./aiCallProcessingPipeline")
-              await enqueueCallIntelligenceJob({ callId: call._id, tenantId }).catch((e) => {
-                console.warn("[RecordingStorage] AI intelligence enqueue notice:", e.message)
-              })
+              const freshCall = await Call.findById(call._id).setOptions({ skipTenantFilter: true })
+              const committedUrl =
+                freshCall?.recording?.imagekitMp3Url ||
+                freshCall?.recording?.imagekitUrl ||
+                freshCall?.recording?.url ||
+                freshCall?.metadata?.recordingUrl ||
+                freshCall?.recordingUrl ||
+                null
+              const committedFileId = freshCall?.recording?.mp3FileId || freshCall?.recording?.fileId || freshCall?.recordingFileId || null
+              const committedSize =
+                Number(freshCall?.recording?.mp3SizeBytes || freshCall?.recording?.sizeBytes || freshCall?.metadata?.recordingSizeBytes || 0) || 0
+
+              const isRecordingCommitted = Boolean(
+                freshCall &&
+                freshCall.hasRecording &&
+                freshCall.recording?.status === "stored" &&
+                (committedUrl || committedFileId) &&
+                committedSize > 0
+              )
+
+              if (isRecordingCommitted) {
+                const { enqueueCallIntelligenceJob } = require("./aiCallProcessingPipeline")
+                const enqueueRes = await enqueueCallIntelligenceJob({ callId: freshCall._id, tenantId }).catch((e) => {
+                  console.warn("[RecordingStorage] AI intelligence enqueue notice:", e.message)
+                  return null
+                })
+
+                // Wake the embedded worker immediately (matching manual analyze/retry flow)
+                if (enqueueRes?.enqueued && process.env.DISABLE_EMBEDDED_WORKER !== "true" && process.env.NODE_ENV !== "test") {
+                  try {
+                    const worker = require("../worker")
+                    if (typeof worker.wakeWorker === "function") {
+                      setImmediate(() => worker.wakeWorker())
+                    }
+                  } catch (_) {}
+                }
+              } else {
+                console.warn(
+                  `[RecordingStorage] Skipping AI enqueue for call ${call._id}: recording storage URL/fileId or size not committed yet.`
+                )
+              }
             } catch (_) {}
           }
 
