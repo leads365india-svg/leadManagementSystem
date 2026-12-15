@@ -2,6 +2,10 @@ const mongoose = require("mongoose")
 const Account = require("../models/Account")
 const DomainMapping = require("../models/DomainMapping")
 const Workspace = require("../models/Workspace")
+const {
+  parseEnvAllowedOrigins,
+  extractParentDomainsFromOrigins,
+} = require("./corsHelper")
 
 /**
  * In-memory cache for tenant custom domains with 60s TTL.
@@ -114,6 +118,34 @@ const getCustomDomainsCached = async () => {
       const clean = sanitizeHostname(m.domain)
       if (clean && !isPlatformDomain(clean)) {
         domainSet.add(clean)
+      }
+    }
+
+    // Include active Workspace custom domains whose parent Account is active
+    const activeWorkspaces = await Workspace.find({
+      customDomain: { $exists: true, $nin: ["", null] },
+      status: "active",
+    })
+      .setOptions({ skipTenantFilter: true })
+      .select("customDomain tenantId")
+      .lean()
+
+    if (activeWorkspaces.length > 0) {
+      const wsTenantIds = [...new Set(activeWorkspaces.map((w) => String(w.tenantId || "")).filter(Boolean))]
+      const activeAccounts = await Account.find({
+        accountId: { $in: wsTenantIds },
+        status: { $ne: "suspended" },
+      })
+        .select("accountId")
+        .lean()
+      const activeTenantSet = new Set(activeAccounts.map((a) => String(a.accountId)))
+
+      for (const ws of activeWorkspaces) {
+        if (!activeTenantSet.has(String(ws.tenantId || ""))) continue
+        const clean = sanitizeHostname(ws.customDomain)
+        if (clean && !isPlatformDomain(clean)) {
+          domainSet.add(clean)
+        }
       }
     }
 
@@ -279,9 +311,118 @@ const isCustomDomainAllowed = async (origin) => {
       return true
     }
 
+    // Direct database fallback for active Workspace custom domains
+    const wsMatch = await Workspace.findOne({
+      customDomain: { $regex: new RegExp(`^${escaped}$`, "i") },
+      status: "active",
+    })
+      .setOptions({ skipTenantFilter: true })
+      .select("customDomain tenantId")
+      .lean()
+
+    if (wsMatch && wsMatch.customDomain && wsMatch.tenantId) {
+      const parentAccount = await Account.findOne({
+        accountId: String(wsMatch.tenantId),
+        status: { $ne: "suspended" },
+      })
+        .select("accountId")
+        .lean()
+      if (parentAccount) {
+        if (allowedDomains) {
+          allowedDomains.add(cleanHost)
+        }
+        return true
+      }
+    }
+
     return false
   } catch (err) {
     console.error("isCustomDomainAllowed check error:", err.message)
+    return false
+  }
+}
+
+/**
+ * Dynamically verifies whether a hostname belongs to a specific active tenant in MongoDB.
+ * Checks Account.customDomain, active Workspace.customDomain, verified DomainMapping.domain,
+ * and active Account/Workspace slugs under configured environment parent domains.
+ * Prevents open redirects and cross-tenant OAuth callback hijacking.
+ *
+ * @param {string} hostname
+ * @param {string} tenantId
+ * @param {{ env?: object }} options
+ * @returns {Promise<boolean>}
+ */
+const isTenantOriginAuthorized = async (hostname, tenantId, { env = process.env } = {}) => {
+  const cleanHost = sanitizeHostname(hostname)
+  const cleanTenantId = tenantId ? String(tenantId).trim() : ""
+  if (!cleanHost || !cleanTenantId) return false
+
+  try {
+    const account = await Account.findOne({
+      accountId: cleanTenantId,
+      status: "active",
+    })
+      .select("accountId customDomain slug status")
+      .lean()
+
+    if (!account) {
+      return false
+    }
+
+    // 1. Direct Account custom domain match
+    if (account.customDomain && sanitizeHostname(account.customDomain) === cleanHost) {
+      return true
+    }
+
+    // 2. Verified DomainMapping belonging to this active tenant
+    const mappings = await DomainMapping.find({
+      tenantId: cleanTenantId,
+      status: "verified",
+    })
+      .setOptions({ skipTenantFilter: true })
+      .select("domain")
+      .lean()
+
+    if (mappings.some((m) => sanitizeHostname(m.domain) === cleanHost)) {
+      return true
+    }
+
+    // 3. Active Workspace custom domain belonging to this tenant
+    const workspaces = await Workspace.find({
+      tenantId: cleanTenantId,
+      status: "active",
+    })
+      .setOptions({ skipTenantFilter: true })
+      .select("customDomain slug")
+      .lean()
+
+    if (workspaces.some((w) => w.customDomain && sanitizeHostname(w.customDomain) === cleanHost)) {
+      return true
+    }
+
+    // 4. Tenant or active Workspace slug subdomain under any configured env parent domain
+    const envOrigins = parseEnvAllowedOrigins(env)
+    const parentDomains = extractParentDomainsFromOrigins(envOrigins)
+    if (parentDomains.length > 0) {
+      const tenantSlugs = new Set()
+      if (account.slug) tenantSlugs.add(String(account.slug).trim().toLowerCase())
+      for (const ws of workspaces) {
+        if (ws.slug) tenantSlugs.add(String(ws.slug).trim().toLowerCase())
+      }
+
+      for (const parent of parentDomains) {
+        for (const slug of tenantSlugs) {
+          if (slug && cleanHost === `${slug}.${parent}`) {
+            return true
+          }
+        }
+      }
+    }
+
+    return false
+  } catch (err) {
+    console.error("isTenantOriginAuthorized check error:", err.message)
     return false
   }
 }
@@ -291,6 +432,7 @@ module.exports = {
   getAccountByCustomDomainCached,
   invalidateCustomDomainCache,
   isCustomDomainAllowed,
+  isTenantOriginAuthorized,
   isPlatformDomain,
   sanitizeHostname,
 }

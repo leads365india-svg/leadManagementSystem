@@ -3,6 +3,8 @@ const MetaConnection = require("../models/MetaConnection")
 const InboundWebhookConfig = require("../models/InboundWebhookConfig")
 const { encrypt, decrypt } = require("../utils/metaVault")
 const { graph, getGraphVersion } = require("../utils/metaGraph")
+const { isOriginAllowedByEnv } = require("../utils/corsHelper")
+const { isTenantOriginAuthorized } = require("../utils/customDomainCache")
 const { pollConnection } = require("./metaPoller.service")
 
 /**
@@ -10,6 +12,7 @@ const { pollConnection } = require("./metaPoller.service")
  *
  * Implements:
  * - HMAC-SHA256 signed OAuth `state` (10-minute TTL, tenantId + userId bound)
+ * - Dynamic multi-tenant OAuth returnOrigin validation (env base domains + MongoDB active tenant domains)
  * - Platform-wide unique `pageId` lock (409 Conflict across tenants)
  * - Page token exchange, Lead Forms fetch (preserving enabled flags), Page leadgen subscription
  * - AES-256-GCM encryption at rest via metaVault
@@ -18,16 +21,16 @@ const { pollConnection } = require("./metaPoller.service")
  */
 
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000 // 10 minutes
-const SINGLE_LABEL_SUBDOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i
 
 /**
- * Strictly validates that a frontend returnOrigin belongs to an allowed Leads 365 host:
- * - https://leads365.in
- * - https://admin.leads365.in
- * - https://<single-level-subdomain>.leads365.in
- * - http(s)://localhost(:port) or 127.0.0.1(:port) in non-production environments
+ * Dynamically validates that a frontend returnOrigin is authorized for multi-tenant Meta OAuth:
+ * 1. Matches any base domain configured in FRONTEND_URL, CORS_ORIGIN, or ALLOWED_ORIGINS
+ *    (automatically allowing HTTPS apex and any valid HTTPS subdomain `*.<baseDomain>`),
+ *    or http(s)://localhost / 127.0.0.1 in non-production environments.
+ * 2. Otherwise, matches an HTTPS custom domain / verified DomainMapping / tenant slug
+ *    belonging to the active authenticated tenant in MongoDB (preventing open redirects).
  */
-function validateReturnOrigin(rawOrigin) {
+async function validateReturnOrigin(rawOrigin, { tenantId = null, env = process.env, deps = {} } = {}) {
   if (!rawOrigin || typeof rawOrigin !== "string" || !rawOrigin.trim()) {
     const err = new Error("A valid returnOrigin is required to initiate Meta OAuth.")
     err.status = 400
@@ -43,25 +46,26 @@ function validateReturnOrigin(rawOrigin) {
     throw err
   }
 
+  if (parsed.username || parsed.password) {
+    const err = new Error("Malformed returnOrigin URL.")
+    err.status = 400
+    throw err
+  }
+
   const protocol = parsed.protocol.toLowerCase()
   const hostname = parsed.hostname.toLowerCase()
-  const isProd = process.env.NODE_ENV === "production"
 
-  // Allow localhost / 127.0.0.1 strictly in non-production
-  if (!isProd && (protocol === "http:" || protocol === "https:") && (hostname === "localhost" || hostname === "127.0.0.1")) {
+  // 1. Dynamic env-configured origins (FRONTEND_URL / CORS_ORIGIN / ALLOWED_ORIGINS) & dev localhost
+  if (isOriginAllowedByEnv(parsed.origin, { env })) {
     return parsed.origin
   }
 
-  // Production & staging strict HTTPS *.leads365.in allowlist (no custom ports, single-level subdomain only)
-  if (protocol === "https:" && !parsed.port) {
-    if (hostname === "leads365.in" || hostname === "admin.leads365.in") {
+  // 2. Dynamic MongoDB tenant / workspace domain check (strictly scoped to the initiating tenant)
+  if (protocol === "https:" && !parsed.port && tenantId) {
+    const checkTenantOrigin = deps.isTenantOriginAuthorized || isTenantOriginAuthorized
+    const authorizedForTenant = await checkTenantOrigin(hostname, tenantId, { env })
+    if (authorizedForTenant) {
       return `https://${hostname}`
-    }
-    if (hostname.endsWith(".leads365.in")) {
-      const sub = hostname.slice(0, -".leads365.in".length)
-      if (sub && !sub.includes(".") && SINGLE_LABEL_SUBDOMAIN_RE.test(sub)) {
-        return `https://${hostname}`
-      }
     }
   }
 
@@ -88,11 +92,21 @@ function signOAuthState({ tenantId, userId, returnOrigin = null, ttlMs = OAUTH_S
     throw new Error("tenantId and userId are required to sign OAuth state.")
   }
   const secret = getMetaAppSecret()
-  const validatedOrigin = returnOrigin ? validateReturnOrigin(returnOrigin) : null
+  let normalizedOrigin = null
+  if (returnOrigin) {
+    try {
+      const parsed = new URL(String(returnOrigin).trim())
+      normalizedOrigin = parsed.origin
+    } catch (_) {
+      const err = new Error("Malformed returnOrigin URL.")
+      err.status = 400
+      throw err
+    }
+  }
   const payload = {
     tenantId: String(tenantId),
     userId: String(userId),
-    ...(validatedOrigin ? { returnOrigin: validatedOrigin } : {}),
+    ...(normalizedOrigin ? { returnOrigin: normalizedOrigin } : {}),
     nonce: crypto.randomBytes(16).toString("hex"),
     exp: Date.now() + ttlMs,
   }
@@ -103,9 +117,10 @@ function signOAuthState({ tenantId, userId, returnOrigin = null, ttlMs = OAUTH_S
 
 /**
  * Verifies signed OAuth state HMAC & expiry for the public callback relay,
- * and re-validates `returnOrigin` against the strict allowlist to prevent open redirects.
+ * and dynamically re-validates `returnOrigin` against env base domains and the
+ * tenant's active MongoDB domain records to prevent open redirects.
  */
-function verifyOAuthStateForCallback(stateToken) {
+async function verifyOAuthStateForCallback(stateToken, { env = process.env, deps = {} } = {}) {
   if (!stateToken || typeof stateToken !== "string" || !stateToken.includes(".")) {
     const err = new Error("Invalid or missing OAuth state parameter.")
     err.status = 400
@@ -145,7 +160,11 @@ function verifyOAuthStateForCallback(stateToken) {
     throw err
   }
 
-  const safeOrigin = validateReturnOrigin(payload.returnOrigin)
+  const safeOrigin = await validateReturnOrigin(payload.returnOrigin, {
+    tenantId: payload.tenantId || null,
+    env,
+    deps,
+  })
   return {
     ...payload,
     returnOrigin: safeOrigin,
@@ -206,13 +225,13 @@ function verifyOAuthState(stateToken, authenticatedTenantId) {
 
 /**
  * Builds the Facebook Login for Business OAuth URL using signed state
- * containing a validated tenant `returnOrigin`, while keeping `redirect_uri`
+ * containing a dynamically validated tenant `returnOrigin`, while keeping `redirect_uri`
  * pinned strictly to the fixed backend relay `META_OAUTH_REDIRECT_URI`.
  */
-function buildMetaOAuthUrl({ tenantId, userId, returnOrigin }) {
-  const appId = (process.env.META_APP_ID || "").trim()
-  const redirectUri = (process.env.META_OAUTH_REDIRECT_URI || "").trim()
-  const configId = (process.env.META_LOGIN_CONFIG_ID || "").trim()
+async function buildMetaOAuthUrl({ tenantId, userId, returnOrigin, env = process.env, deps = {} }) {
+  const appId = (env.META_APP_ID || "").trim()
+  const redirectUri = (env.META_OAUTH_REDIRECT_URI || "").trim()
+  const configId = (env.META_LOGIN_CONFIG_ID || "").trim()
 
   if (!appId || !redirectUri) {
     const err = new Error("META_APP_ID and META_OAUTH_REDIRECT_URI must be configured to use Facebook OAuth.")
@@ -220,7 +239,7 @@ function buildMetaOAuthUrl({ tenantId, userId, returnOrigin }) {
     throw err
   }
 
-  const validatedOrigin = validateReturnOrigin(returnOrigin)
+  const validatedOrigin = await validateReturnOrigin(returnOrigin, { tenantId, env, deps })
   const state = signOAuthState({ tenantId, userId, returnOrigin: validatedOrigin })
   const version = getGraphVersion()
   const url = new URL(`https://www.facebook.com/${version}/dialog/oauth`)

@@ -63,37 +63,33 @@ const PORT = process.env.PORT || 5000
 app.set("trust proxy", 1)
 
 // Import CORS origin parsing and matching helpers
-const { parseAllowedOrigins, isOriginAllowed } = require("./utils/corsHelper")
+const { parseAllowedOrigins, parseEnvAllowedOrigins, isOriginAllowed } = require("./utils/corsHelper")
 const {
   isCustomDomainAllowed,
   invalidateCustomDomainCache,
 } = require("./utils/customDomainCache")
 
-// CORS configuration supporting comma-separated FRONTEND_URL or local defaults
-const configuredFrontendUrls = parseAllowedOrigins(process.env.FRONTEND_URL || "")
+const isDevelopment = process.env.NODE_ENV !== "production"
+
+// Dynamic CORS configuration reading FRONTEND_URL, CORS_ORIGIN, and ALLOWED_ORIGINS
+// (automatically allows HTTPS apex and *.baseDomain subdomains, plus localhost in development)
+const configuredFrontendUrls = parseEnvAllowedOrigins(process.env)
 const configuredPublicWebsiteOrigins = parseAllowedOrigins(process.env.PUBLIC_WEBSITE_ORIGINS || "")
 
-const defaultLocalOrigins = [
-  "http://localhost:3000",
-  "http://localhost:3001",
-  "http://localhost:3002",
-  "http://127.0.0.1:3000",
-  "http://127.0.0.1:3001",
-  "http://127.0.0.1:3002",
-]
-
-// Support core platform and preview deployments alongside configured origins
-const platformDefaults = [
-  "https://leads365.in",
-  "https://*.leads365.in",
-  "https://*.vercel.app",
-  "https://*.onrender.com",
-]
+const defaultLocalOrigins = isDevelopment
+  ? [
+      "http://localhost:3000",
+      "http://localhost:3001",
+      "http://localhost:3002",
+      "http://127.0.0.1:3000",
+      "http://127.0.0.1:3001",
+      "http://127.0.0.1:3002",
+    ]
+  : []
 
 const allowedOrigins = [
   ...new Set([
     ...configuredFrontendUrls,
-    ...platformDefaults,
     ...defaultLocalOrigins,
   ]),
 ]
@@ -169,8 +165,6 @@ const publicTrialSignupCors = cors({
 })
 app.options("/api/auth/trial-signup", publicTrialSignupCors)
 app.post("/api/auth/trial-signup", publicTrialSignupCors)
-
-const isDevelopment = process.env.NODE_ENV !== "production"
 
 const isAllowedOrigin = (origin) => {
   return isOriginAllowed(origin, allowedOrigins, isDevelopment)

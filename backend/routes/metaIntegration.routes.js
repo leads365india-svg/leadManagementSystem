@@ -3,7 +3,6 @@ const MetaConnection = require("../models/MetaConnection")
 const { authenticate, requireAccountAdmin } = require("../middleware/authMiddleware")
 const { decrypt } = require("../utils/metaVault")
 const {
-  validateReturnOrigin,
   verifyOAuthState,
   verifyOAuthStateForCallback,
   buildMetaOAuthUrl,
@@ -82,13 +81,13 @@ function sanitizeConnection(conn) {
  * Mounted BEFORE authenticate/requireAccountAdmin because Meta redirects the user's browser
  * here directly without an Authorization header.
  *
- * Verifies signed `state` (HMAC + TTL + strict *.leads365.in returnOrigin allowlist) and
- * issues a 302 redirect back to the originating tenant subdomain's `/integrations/meta/callback`.
+ * Verifies signed `state` (HMAC + TTL + dynamic env/tenant returnOrigin check) and
+ * issues a 302 redirect back to the originating tenant's `/integrations/meta/callback`.
  */
-router.get("/oauth/callback", (req, res) => {
+router.get("/oauth/callback", async (req, res) => {
   try {
     const rawState = typeof req.query?.state === "string" ? req.query.state : ""
-    const verified = verifyOAuthStateForCallback(rawState)
+    const verified = await verifyOAuthStateForCallback(rawState)
 
     const targetUrl = new URL("/integrations/meta/callback", verified.returnOrigin)
     const forwardParams = ["code", "state", "error", "error_reason", "error_description"]
@@ -210,9 +209,9 @@ router.post("/connect/manual", async (req, res) => {
 /**
  * GET /api/integrations/meta/oauth/url
  * Generates Facebook Login for Business OAuth URL with HMAC-signed state bound to
- * tenantId, userId, and validated frontend returnOrigin (*.leads365.in).
+ * tenantId, userId, and dynamically validated frontend returnOrigin (env base domains or active tenant domain).
  */
-router.get("/oauth/url", (req, res) => {
+router.get("/oauth/url", async (req, res) => {
   try {
     const tenantId = getAuthenticatedTenantId(req)
     const userId = getAuthenticatedUserId(req)
@@ -221,9 +220,11 @@ router.get("/oauth/url", (req, res) => {
     }
 
     const rawOrigin = req.get("origin") || (typeof req.query?.returnOrigin === "string" ? req.query.returnOrigin : "")
-    const returnOrigin = validateReturnOrigin(rawOrigin)
-
-    const { url, state } = buildMetaOAuthUrl({ tenantId, userId, returnOrigin })
+    const { url, state, returnOrigin } = await buildMetaOAuthUrl({
+      tenantId,
+      userId,
+      returnOrigin: rawOrigin,
+    })
     return res.status(200).json({
       success: true,
       url,
