@@ -13,6 +13,8 @@ const PUBLIC_EXACT_ROUTES = new Set([
   "/login",
   "/trial-welcome",
   "/support",
+  "/privacy",
+  "/data-deletion",
 ])
 
 function isExemptRoute(pathname) {

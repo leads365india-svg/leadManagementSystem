@@ -78,6 +78,10 @@ function registerAllHandlers() {
     return await metaService.processMetaLeadIntake(job.payload)
   })
 
+  // Multi-Tenant Meta Lead Ads v2 Queue Handler (MongoDB fallback + BullMQ parity)
+  const { initMetaLeadQueue } = require("../services/metaLeadQueue.service")
+  initMetaLeadQueue({ startWorker: false })
+
   // Phase 12: Meta Form Leads Reconciliation Handler
   queue.registerHandler("meta.reconcile_leads", async (job) => {
     const metaService = require("../services/metaService")

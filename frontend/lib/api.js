@@ -879,6 +879,60 @@ class ApiClient {
     return this.request("/integrations/meta/status")
   }
 
+  async getMetaOAuthUrl(returnOrigin = undefined) {
+    const resolvedOrigin =
+      returnOrigin || (typeof window !== "undefined" ? window.location.origin : "")
+    const qs = resolvedOrigin ? `?returnOrigin=${encodeURIComponent(resolvedOrigin)}` : ""
+    return this.request(`/integrations/meta/oauth/url${qs}`)
+  }
+
+  async exchangeMetaOAuth(code, state) {
+    return this.request("/integrations/meta/oauth/exchange", {
+      method: "POST",
+      body: JSON.stringify({ code, state }),
+    })
+  }
+
+  async selectMetaOAuthPage({ state, pageId, accessToken }) {
+    return this.request("/integrations/meta/oauth/select-page", {
+      method: "POST",
+      body: JSON.stringify({ state, pageId, accessToken }),
+    })
+  }
+
+  async connectMetaManual({ pageId, accessToken, method = "partner" }) {
+    return this.request("/integrations/meta/connect/manual", {
+      method: "POST",
+      body: JSON.stringify({ pageId, accessToken, method }),
+    })
+  }
+
+  async updateMetaConnectionFilters(pageId, payload) {
+    return this.request(`/integrations/meta/connections/${encodeURIComponent(pageId)}/filters`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    })
+  }
+
+  async syncMetaConnectionNow(pageId, days = 7) {
+    return this.request(`/integrations/meta/connections/${encodeURIComponent(pageId)}/sync-now`, {
+      method: "POST",
+      body: JSON.stringify({ days }),
+    })
+  }
+
+  async disconnectMetaConnection(pageId) {
+    return this.request(`/integrations/meta/connections/${encodeURIComponent(pageId)}`, {
+      method: "DELETE",
+    })
+  }
+
+  async regenerateMetaInboundWebhookKey() {
+    return this.request("/integrations/meta/inbound-webhook/regenerate", {
+      method: "POST",
+    })
+  }
+
   // --- Phase 13: IndiaMART Integration Endpoints ---
   async connectIndiaMartIntegration(payload) {
     return this.request("/integrations/indiamart/connect", {

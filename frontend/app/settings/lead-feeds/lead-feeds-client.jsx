@@ -6,6 +6,7 @@ import { toast } from "react-hot-toast"
 import { apiClient, API_BASE_URL } from "@/lib/api"
 import { ScrollableTabs } from "@/components/ui/scrollable-tabs"
 import DirectoryIntegrationPanel from "@/components/integrations/directory-integration-panel"
+import MetaLeadAdsPanel from "@/components/integrations/meta-lead-ads-panel"
 import {
   Globe,
   Key,
@@ -144,6 +145,14 @@ const getEventStatusBadgeClass = (status) => {
 export default function LeadFeedsClient() {
   // Active Integration Navigation Tab (Phase 26: Integration Studio Overview is default)
   const [activeTab, setActiveTab] = useState("overview") // "overview" | "website" | "indiamart" | "meta" | "google" | "generic" | "events"
+
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const tabParam = new URLSearchParams(window.location.search).get("tab")
+    if (tabParam) {
+      setActiveTab(tabParam)
+    }
+  }, [])
 
   // Loading & Action states for Website
   const [loading, setLoading] = useState(true)
@@ -792,19 +801,35 @@ export default function LeadFeedsClient() {
       setLoadingMeta(true)
       const res = await apiClient.getMetaStatus()
       if (res && res.success) {
+        const connections = Array.isArray(res.connections) ? res.connections : []
         const integ = res.integration || null
         const settings = integ?.settings || {}
+        const isConfigured = Boolean(res.connected || res.configured || connections.length > 0)
+        const hasNeedsReconnect = connections.some((c) => c.status === "needs_reconnect")
+        const activeStatus = hasNeedsReconnect
+          ? "needs_reconnect"
+          : res.connected
+          ? "active"
+          : connections.length > 0
+          ? connections[0].status
+          : res.status || integ?.status || (isConfigured ? "active" : "disconnected")
         setMetaData({
-          configured: Boolean(res.configured),
-          status: res.status || integ?.status || (res.configured ? "active" : "disconnected"),
-          subscribed: Boolean(res.subscribed ?? settings.subscribed),
-          reconnectNeeded: Boolean(res.reconnectNeeded ?? settings.reconnectNeeded),
-          reconnectReason: res.reconnectReason || settings.reconnectReason || settings.lastSubscriptionError || "",
-          webhookUrl: res.webhookUrl || `${API_BASE_URL}/integrations/webhooks/meta`,
-          verifyToken: res.verifyToken || "leadflow_meta_verify_token_2026",
+          configured: isConfigured,
+          status: activeStatus,
+          subscribed: Boolean(res.subscribed ?? settings.subscribed ?? connections.some((c) => Boolean(c.subscribedAt))),
+          reconnectNeeded: Boolean(res.reconnectNeeded ?? settings.reconnectNeeded ?? hasNeedsReconnect),
+          reconnectReason:
+            res.reconnectReason ||
+            settings.reconnectReason ||
+            settings.lastSubscriptionError ||
+            connections.find((c) => c.lastError)?.lastError ||
+            "",
+          webhookUrl: res.webhookUrl || `${API_BASE_URL}/webhooks/meta`,
+          verifyToken: res.verifyToken || "",
           pageAccessTokenMasked: res.pageAccessTokenMasked || "",
           hasAppSecret: Boolean(res.hasAppSecret),
           integration: integ,
+          connections,
         })
       }
     } catch (err) {
@@ -4018,320 +4043,10 @@ export default function LeadFeedsClient() {
       )}
 
       {/* ========================================================
-          TAB 3: META (FB & IG) LEAD ADS INTEGRATION (PHASE 12)
+          TAB 3: META (FB & IG) LEAD ADS INTEGRATION (MULTI-TENANT)
       ======================================================== */}
       {activeTab === "meta" && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          <div className="lg:col-span-2 space-y-6">
-            <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="p-6 bg-blue-50/30 border-b border-blue-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="flex items-center gap-4">
-                  <div className="w-12 h-12 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold text-lg shadow-sm">
-                    <Share2 className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2.5">
-                      <h2 className="text-base font-bold text-slate-900">Meta (Facebook & IG) Lead Ads</h2>
-                      <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                        !metaData.configured
-                          ? "bg-slate-200 text-slate-700"
-                          : (metaData.status === "error" || metaData.reconnectNeeded || !metaData.subscribed)
-                          ? "bg-amber-100 text-amber-800"
-                          : "bg-emerald-100 text-emerald-800"
-                      }`}>
-                        <span className={`w-1.5 h-1.5 rounded-full ${
-                          !metaData.configured
-                            ? "bg-slate-400"
-                            : (metaData.status === "error" || metaData.reconnectNeeded || !metaData.subscribed)
-                            ? "bg-amber-500"
-                            : "bg-emerald-500 animate-pulse"
-                        }`} />
-                        {!metaData.configured
-                          ? "Not Configured"
-                          : (metaData.status === "error" || metaData.reconnectNeeded || !metaData.subscribed)
-                          ? "Action Required / Reconnect"
-                          : "Connected & Active"}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-600 mt-1">
-                      Stream leads in real time from Facebook & Instagram Instant Forms using Meta Webhooks and Graph API.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={openMetaModal}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition-all cursor-pointer"
-                  >
-                    <Share2 className="w-3.5 h-3.5" />
-                    {metaData.configured ? "Update Page" : "Connect Page"}
-                  </button>
-                </div>
-              </div>
-
-              <div className="p-6 space-y-6">
-                {metaData.configured ? (
-                  <div className="space-y-4">
-                    {(metaData.reconnectNeeded || metaData.status === "error" || !metaData.subscribed) && (
-                      <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2.5">
-                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                        <div className="space-y-1">
-                          <div className="font-bold">Meta Page Connection Needs Attention</div>
-                          <div className="text-amber-800">
-                            {metaData.reconnectReason || "Page is not subscribed to leadgen events. Reconnect using a valid Page Access Token with leads_retrieval and pages_manage_metadata permissions."}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
-                      <div>
-                        <div className="text-xs font-semibold text-slate-500 uppercase">Connected Page Name</div>
-                        <div className="text-sm font-bold text-slate-900 mt-0.5">
-                          {metaData.integration?.settings?.pageName || metaData.integration?.name || "Meta Facebook Page"}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-xs font-semibold text-slate-500 uppercase">Page ID</div>
-                        <div className="text-sm font-mono text-slate-700 mt-0.5">
-                          {metaData.integration?.settings?.pageId || "Configured"}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-xs font-semibold text-slate-500 uppercase">Default Assigned Staff</div>
-                        <div className="text-sm font-bold text-slate-800 mt-0.5">
-                          {metaData.integration?.assignedStaffName || "Unassigned (Round-Robin)"}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-xs font-semibold text-slate-500 uppercase">Webhook Subscription</div>
-                        {metaData.subscribed ? (
-                          <div className="inline-flex items-center gap-1 text-xs font-bold text-emerald-600 mt-0.5">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Subscribed to leadgen changes</span>
-                          </div>
-                        ) : (
-                          <div className="inline-flex items-center gap-1 text-xs font-bold text-amber-700 mt-0.5">
-                            <AlertCircle className="w-3.5 h-3.5" />
-                            <span>Not subscribed to leadgen</span>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Connected Meta Lead Forms */}
-                    <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <div className="text-xs font-bold text-slate-900">
-                            Synced Lead Forms ({metaData.integration?.settings?.forms?.length || 0})
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            Actual Meta Instant Form IDs fetched from your Facebook Page.
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={handleRefreshMetaForms}
-                          disabled={refreshingMetaForms}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer"
-                        >
-                          <RefreshCw className={`w-3 h-3 ${refreshingMetaForms ? "animate-spin" : ""}`} />
-                          {refreshingMetaForms ? "Syncing..." : "Refresh Forms"}
-                        </button>
-                      </div>
-                      {Array.isArray(metaData.integration?.settings?.formDetails) && metaData.integration.settings.formDetails.length > 0 ? (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          {metaData.integration.settings.formDetails.map((f) => (
-                            <div key={f.id} className="bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs">
-                              <div className="font-semibold text-slate-800 truncate">{f.name || "Lead Form"}</div>
-                              <div className="font-mono text-[11px] text-slate-500 mt-0.5">ID: {f.id}</div>
-                            </div>
-                          ))}
-                        </div>
-                      ) : Array.isArray(metaData.integration?.settings?.forms) && metaData.integration.settings.forms.length > 0 ? (
-                        <div className="flex flex-wrap gap-1.5">
-                          {metaData.integration.settings.forms.map((fid) => (
-                            <span key={fid} className="px-2 py-1 bg-white border border-slate-200 rounded-md font-mono text-[11px] text-slate-700">
-                              {fid}
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="text-[11px] text-slate-500">
-                          No lead forms discovered yet. Click &ldquo;Refresh Forms&rdquo; after creating a Lead Ad form on your Page.
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Backfill / Reconciliation Tool */}
-                    <div className="p-4 bg-blue-50/60 rounded-xl border border-blue-200 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <div className="text-xs font-bold text-blue-900">Historical Lead Reconciliation (Backfill)</div>
-                          <div className="text-[11px] text-blue-700 mt-0.5">
-                            Retrieve any past leads from your Meta lead forms that were missed during server downtime.
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <select
-                            value={backfillDays}
-                            onChange={(e) => setBackfillDays(Number(e.target.value))}
-                            className="bg-white border border-blue-200 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-800 focus:outline-none"
-                          >
-                            <option value={7}>Last 7 Days</option>
-                            <option value={14}>Last 14 Days</option>
-                            <option value={30}>Last 30 Days</option>
-                          </select>
-                          <button
-                            type="button"
-                            onClick={handleReconcileMeta}
-                            disabled={reconcilingMeta}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer"
-                          >
-                            <RotateCw className={`w-3.5 h-3.5 ${reconcilingMeta ? "animate-spin" : ""}`} />
-                            {reconcilingMeta ? "Reconciling..." : "Run Backfill"}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="text-center py-8 space-y-4">
-                    <div className="w-14 h-14 rounded-2xl bg-blue-100 text-blue-700 flex items-center justify-center mx-auto">
-                      <Share2 className="w-7 h-7" />
-                    </div>
-                    <div>
-                      <h3 className="text-base font-bold text-slate-900">Connect Facebook & Instagram Lead Ads</h3>
-                      <p className="text-xs text-slate-500 max-w-md mx-auto mt-1">
-                        Connect your Facebook Page Access Token to stream leads from ad forms instantly into your CRM pipeline.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={openMetaModal}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md shadow-blue-200 transition-all cursor-pointer"
-                    >
-                      <Share2 className="w-4 h-4" />
-                      Configure Meta Page Token
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Meta Webhook Endpoint Info */}
-            <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-3">
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-blue-600" />
-                Meta Webhooks Callback Configuration
-              </h3>
-              <p className="text-xs text-slate-600">
-                In your Meta App Dashboard &rarr; Webhooks &rarr; Page &rarr; Edit Subscription:
-              </p>
-              <div className="space-y-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200 font-mono text-xs">
-                <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
-                  <div className="min-w-0 flex-1">
-                    <span className="text-slate-400">Callback URL: </span>
-                    <span className="font-semibold text-slate-900 select-all break-all">
-                      {metaData.webhookUrl || `${API_BASE_URL}/integrations/webhooks/meta`}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      copyToClipboard(
-                        metaData.webhookUrl || `${API_BASE_URL}/integrations/webhooks/meta`,
-                        "metaUrl"
-                      )
-                    }
-                    className="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-sans text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
-                  >
-                    {copiedMetaUrl ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                    <span>{copiedMetaUrl ? "Copied" : "Copy"}</span>
-                  </button>
-                </div>
-                <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
-                  <div className="min-w-0 flex-1">
-                    <span className="text-slate-400">Verify Token: </span>
-                    <span className="font-semibold text-slate-900 select-all break-all">
-                      {metaData.verifyToken || "leadflow_meta_verify_token_2026"}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      copyToClipboard(
-                        metaData.verifyToken || "leadflow_meta_verify_token_2026",
-                        "metaVerifyToken"
-                      )
-                    }
-                    className="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-sans text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
-                  >
-                    {copiedMetaVerifyToken ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                    <span>{copiedMetaVerifyToken ? "Copied" : "Copy"}</span>
-                  </button>
-                </div>
-                <div>
-                  <span className="text-slate-400">Fields to Subscribe: </span>
-                  <span className="font-semibold text-indigo-700">leadgen</span>
-                </div>
-                <div className="font-sans text-[11px] text-amber-800 bg-amber-50 border border-amber-200/80 rounded-lg px-2.5 py-1.5">
-                  <strong>Signature Verification:</strong> Configure your <strong>Meta App Secret</strong> in the Connect Meta modal (or <code className="font-mono">META_APP_SECRET</code> on the server) so incoming <code className="font-mono">X-Hub-Signature-256</code> webhook payloads verify cleanly.
-                </div>
-              </div>
-              <div className="p-3 rounded-lg bg-blue-50/70 border border-blue-200/80 text-[11px] text-blue-900 space-y-1">
-                <div className="font-semibold">Per-Ad &amp; UTM Attribution Ready</div>
-                <p>
-                  Every Facebook/Instagram lead automatically captures <code className="font-mono">campaign_name</code> &rarr; <code className="font-mono">utm_campaign</code>, <code className="font-mono">ad_name</code> &rarr; <code className="font-mono">utm_content</code>, <code className="font-mono">adset_name</code> &rarr; <code className="font-mono">utm_term</code>, plus <code className="font-mono">ad_id</code>. Hidden form fields or tracking params named <code className="font-mono">utm_source</code>, <code className="font-mono">utm_medium</code>, <code className="font-mono">utm_campaign</code>, <code className="font-mono">utm_content</code>, <code className="font-mono">utm_term</code>, or <code className="font-mono">utm_id</code> override fallbacks cleanly without cluttering notes.
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Meta Ingestion Stats Sidebar */}
-          <div className="space-y-6">
-            <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-5">
-              <div className="flex items-center justify-between pb-4 border-b border-slate-100">
-                <div className="flex items-center gap-2">
-                  <Share2 className="w-4 h-4 text-blue-600" />
-                  <h3 className="text-sm font-bold text-slate-900">Meta Ads Metrics</h3>
-                </div>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200">
-                  Ads
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-100">
-                  <div className="text-[11px] font-medium text-slate-500 uppercase">Total Received</div>
-                  <div className="text-2xl font-bold text-slate-900 mt-1">
-                    {metaData.integration?.stats?.totalReceived || 0}
-                  </div>
-                </div>
-                <div className="p-3.5 bg-emerald-50/50 rounded-xl border border-emerald-100">
-                  <div className="text-[11px] font-medium text-emerald-700 uppercase">Processed</div>
-                  <div className="text-2xl font-bold text-emerald-700 mt-1">
-                    {metaData.integration?.stats?.totalSuccess || 0}
-                  </div>
-                </div>
-              </div>
-
-              <div className="p-4 bg-slate-50 rounded-xl text-xs space-y-2">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Pipeline Routing:</span>
-                  <span className="font-semibold text-slate-800">Real-Time Webhook</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Duplicate Check:</span>
-                  <span className="font-semibold text-slate-800">Auto-Deduplicated</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <MetaLeadAdsPanel onStatusChange={loadMetaStatus} />
       )}
 
       {/* ========================================================

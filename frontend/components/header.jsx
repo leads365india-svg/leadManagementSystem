@@ -394,6 +394,8 @@ export function isCrmSidebarHiddenPath(pathname) {
     pathname === "/" ||
     pathname === "/support" ||
     pathname.startsWith("/support/") ||
+    pathname === "/privacy" ||
+    pathname === "/data-deletion" ||
     pathname.startsWith("/super-admin") ||
     pathname.startsWith("/portal/login") ||
     pathname === "/login" ||

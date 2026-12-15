@@ -247,6 +247,62 @@ const leadSchema = new mongoose.Schema(
       default: "",
       trim: true,
     },
+    // Multi-tenant Meta (Facebook & Instagram) Lead Ads attribution fields
+    metaLeadId: {
+      type: String,
+      default: undefined,
+      trim: true,
+    },
+    metaPageId: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    metaFormId: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    campaignId: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    campaignName: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    adsetId: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    adsetName: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    adId: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    adName: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    platform: {
+      type: String,
+      enum: ["", "fb", "ig"],
+      default: "",
+      trim: true,
+    },
+    raw: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
     landingPage: {
       type: String,
       default: "",
@@ -475,6 +531,7 @@ leadSchema.index({ status: 1 })
 leadSchema.index({ createdAt: -1 })
 leadSchema.index({ name: "text", email: "text" })
 leadSchema.index({ tenantId: 1, "metadata.idempotencyKey": 1 }, { unique: true, partialFilterExpression: { "metadata.idempotencyKey": { $type: "string" } } })
+leadSchema.index({ tenantId: 1, metaLeadId: 1 }, { unique: true, partialFilterExpression: { metaLeadId: { $type: "string" } } })
 leadSchema.index({ tenantId: 1, "metadata.verificationTokenHash": 1 }, { sparse: true })
 
 // Phase 6 Required Compound Indexes

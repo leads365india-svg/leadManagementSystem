@@ -17,6 +17,9 @@ const leadImportRoutes = require("./routes/leadImportRoutes")
 const authRoutes = require("./routes/authRoutes")
 const superAdminRoutes = require("./routes/superAdminRoutes")
 const integrationRoutes = require("./routes/integrationRoutes")
+const metaWebhookRoutes = require("./routes/metaWebhook.routes")
+const metaIntegrationRoutes = require("./routes/metaIntegration.routes")
+const inboundWebhookRoutes = require("./routes/inboundWebhook.routes")
 const followUpRoutes = require("./routes/followUpRoutes")
 const staffRoutes = require("./routes/staffRoutes")
 const teamRoutes = require("./routes/teamRoutes")
@@ -143,6 +146,8 @@ const webhookCors = cors({
 })
 app.use("/api/integrations/leads/website", webhookCors)
 app.options("/api/integrations/leads/website", webhookCors)
+app.use("/api/webhooks/inbound", webhookCors)
+app.options("/api/webhooks/inbound/*", webhookCors)
 
 // Public CORS for external static marketing website trial signup (no credentials required)
 const publicTrialSignupCors = cors({
@@ -249,7 +254,9 @@ const corsOptionsDelegate = (req, callback) => {
 // Apply CORS middleware - MUST RUN FIRST before any auth, CSRF, rate-limit, or redirect middleware
 const globalCorsMiddleware = cors(corsOptionsDelegate)
 const isPublicCustomCorsPath = (reqPath) =>
-  reqPath === "/api/auth/trial-signup" || reqPath === "/api/integrations/leads/website"
+  reqPath === "/api/auth/trial-signup" ||
+  reqPath === "/api/integrations/leads/website" ||
+  reqPath.startsWith("/api/webhooks/inbound/")
 
 app.options("*", (req, res, next) => {
   if (isPublicCustomCorsPath(req.path)) return next()
@@ -292,6 +299,9 @@ app.use(
 // Rate limiting middleware
 const { dashboardLimiter, integrationLimiter, recordingUploadLimiter } = require("./middleware/rateLimiters")
 app.use("/api", dashboardLimiter)
+
+// Central Meta Lead Ads webhook MUST be mounted BEFORE global express.json() to preserve exact raw bytes for x-hub-signature-256
+app.use("/api/webhooks/meta", metaWebhookRoutes)
 
 // Body and Cookie parsing middleware (hardened 2mb request-size limit with rawBody preservation)
 app.use(
@@ -355,6 +365,8 @@ app.use("/api/roles", roleRoutes)
 app.use("/api/assignment-rules", assignmentRuleRoutes)
 app.use("/api/audit-logs", auditRoutes)
 app.use("/api/admin/queues", queueMonitorRoutes)
+app.use("/api/webhooks/inbound", inboundWebhookRoutes)
+app.use("/api/integrations/meta", integrationLimiter, metaIntegrationRoutes)
 app.use("/api/integrations", integrationLimiter, integrationRoutes)
 app.use("/api/custom-fields", customFieldRoutes)
 app.use("/api/ai-knowledge", aiKnowledgeRoutes)
@@ -434,12 +446,16 @@ const setupGracefulShutdown = (httpServer) => {
     }
 
     try {
-      // 0. Stop embedded worker polling loop if active
+      // 0. Stop embedded worker polling loop & Meta safety-net pollers if active
       try {
         const worker = require("./worker")
         if (worker.stopPolling) {
           worker.stopPolling()
         }
+      } catch (_e) {}
+      try {
+        const { stopMetaPollers } = require("./services/metaPoller.service")
+        stopMetaPollers()
       } catch (_e) {}
 
       // 0.4 Shutdown Gemini Live sessions
@@ -568,6 +584,10 @@ const startServer = async () => {
     if (process.env.DISABLE_EMBEDDED_WORKER !== "true") {
       const worker = require("./worker")
       const scheduler = require("./services/schedulerService")
+      const { initMetaLeadQueue } = require("./services/metaLeadQueue.service")
+      const { startMetaPollers } = require("./services/metaPoller.service")
+      initMetaLeadQueue({ startWorker: true })
+      startMetaPollers()
       scheduler.startScheduler()
       worker.processNext()
       console.log("✅ Background queue worker polling loop active.")
