@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react"
 import { usePathname, useRouter } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
-import { isWhiteLabelDomain, buildPortalLoginRedirectUrl } from "@/lib/domain"
+import { isPublicCompliancePath, isWhiteLabelDomain, buildPortalLoginRedirectUrl } from "@/lib/domain"
 import TrialExpiredWall from "@/components/trial-expired-wall"
 
 const PUBLIC_EXACT_ROUTES = new Set([
@@ -19,6 +19,9 @@ const PUBLIC_EXACT_ROUTES = new Set([
 
 function isExemptRoute(pathname) {
   if (!pathname) return true
+
+  // Public compliance pages (/privacy, /data-deletion, including trailing slashes)
+  if (isPublicCompliancePath(pathname)) return true
 
   // Root platform router handles its own redirection flow
   if (pathname === "/") return true

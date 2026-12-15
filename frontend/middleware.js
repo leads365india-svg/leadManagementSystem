@@ -1,22 +1,29 @@
 import { NextResponse } from "next/server"
-import { isWhiteLabelDomain, normalizeHostname } from "./lib/domain"
+import { isPublicCompliancePath, isWhiteLabelDomain, normalizeHostname } from "./lib/domain"
 
 /**
  * Next.js Edge Middleware for White-Label Routing (Phase 30)
  *
  * Intercepts requests on tenant white-label domains:
+ * - Always allows public compliance routes (/privacy, /data-deletion) untouched across all hosts
  * - Rewrites "/favicon.ico" to "/api/tenant-favicon" so the browser tab displays the tenant logo immediately
  * - Redirects "/" and "/super-admin/*" straight to "/portal/login"
  * - Ensures clients on custom domains (e.g. crm.medical365.in) NEVER see the Super Admin Portal.
  */
 export function middleware(request) {
+  const { pathname } = request.nextUrl
+
+  // Always allow public compliance routes across all hosts (admin.leads365.in, leads365.in, *.leads365.in, custom domains)
+  if (isPublicCompliancePath(pathname)) {
+    return NextResponse.next()
+  }
+
   const host =
     request.headers.get("x-forwarded-host") ||
     request.headers.get("host") ||
     ""
 
   if (isWhiteLabelDomain(host)) {
-    const { pathname } = request.nextUrl
 
     // 0. Serve tenant logo for automatic browser /favicon.ico requests
     if (pathname === "/favicon.ico") {

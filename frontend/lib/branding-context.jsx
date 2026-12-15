@@ -3,7 +3,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { usePathname } from "next/navigation"
 import { apiClient } from "@/lib/api"
-import { isWhiteLabelDomain, normalizeHostname } from "@/lib/domain"
+import { isPublicCompliancePath, isWhiteLabelDomain, normalizeHostname } from "@/lib/domain"
 import {
   applyFaviconToDocument,
   isSuperAdminPathname,
@@ -92,6 +92,9 @@ export function BrandingProvider({ children }) {
     if (typeof window === "undefined" || !brandData) return
 
     const activePath = pathnameRef.current || window.location.pathname || ""
+    if (isPublicCompliancePath(activePath)) {
+      return
+    }
     if (isSuperAdminPathname(activePath)) {
       if (appliedTenantTitleRef.current) {
         document.title = DEFAULT_BRANDING.pageTitle
@@ -138,6 +141,11 @@ export function BrandingProvider({ children }) {
     if (typeof window === "undefined") return
 
     const activePath = pathnameRef.current || window.location.pathname || ""
+    if (isPublicCompliancePath(activePath)) {
+      setIsWhiteLabel(false)
+      setBranding(DEFAULT_BRANDING)
+      return
+    }
     if (isSuperAdminPathname(activePath)) {
       setIsWhiteLabel(false)
       setBranding(DEFAULT_BRANDING)
@@ -259,7 +267,7 @@ export function BrandingProvider({ children }) {
   // Strictly prohibits cross-tenant contamination: user session from Tenant A cannot override Tenant B domain branding
   // Also strictly isolates Super Admin routes (/super-admin/*) to default Leads365 branding
   useEffect(() => {
-    if (isSuperAdminPathname(pathname)) {
+    if (isPublicCompliancePath(pathname) || isSuperAdminPathname(pathname)) {
       setIsWhiteLabel(false)
       setBranding(DEFAULT_BRANDING)
       return
@@ -311,7 +319,7 @@ export function BrandingProvider({ children }) {
 
   // Apply active workspace logo override when workspace has its own custom logoUrl
   const effectiveBranding = useMemo(() => {
-    if (isSuperAdminPathname(pathname)) {
+    if (isPublicCompliancePath(pathname) || isSuperAdminPathname(pathname)) {
       return DEFAULT_BRANDING
     }
     if (activeWorkspace && activeWorkspace !== "all" && Array.isArray(workspaces)) {

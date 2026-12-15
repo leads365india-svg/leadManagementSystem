@@ -3,7 +3,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react"
 import { useRouter } from "next/navigation"
 import { apiClient } from "@/lib/api"
-import { isWhiteLabelDomain, normalizeHostname } from "@/lib/domain"
+import { isPublicCompliancePath, isWhiteLabelDomain, normalizeHostname } from "@/lib/domain"
 import { toast } from "react-hot-toast"
 
 export const SCOPE_RANKS = {
@@ -279,10 +279,10 @@ export function AuthProvider({ children }) {
   const lastReloadWorkspacesTsRef = useRef(0)
 
   const reloadWorkspaces = useCallback(async (targetUser = null, force = false) => {
-    // If on a login page or super-admin management console and not authenticating, skip
+    // If on a public compliance page, login page, or super-admin management console and not authenticating, skip
     if (typeof window !== "undefined" && !targetUser) {
       const pathname = window.location.pathname || ""
-      if (pathname.includes("/login") || pathname.startsWith("/super-admin")) {
+      if (isPublicCompliancePath(pathname) || pathname.includes("/login") || pathname.startsWith("/super-admin")) {
         setWorkspaces([])
         setIsMultiWorkspaceEnabled(false)
         setActiveWorkspace(null)
@@ -442,11 +442,16 @@ export function AuthProvider({ children }) {
 
     const runCheck = (async () => {
       try {
-      // If unauthenticated visitor is on a login page and has no valid token,
-      // skip calling /auth/me to avoid unnecessary 401 console errors.
+      // Skip all auth checks on public compliance pages (/privacy, /data-deletion)
+      // and skip /auth/me on login pages when no valid token exists to avoid 401 redirects.
       if (typeof window !== "undefined") {
         const token = localStorage.getItem("leadflow_token") || localStorage.getItem("token")
         const pathnameNow = window.location.pathname || ""
+        if (isPublicCompliancePath(pathnameNow)) {
+          setUser(null)
+          setStatus("unauthenticated")
+          return null
+        }
         if (pathnameNow.startsWith("/trial-welcome")) {
           return null
         }
@@ -568,6 +573,7 @@ export function AuthProvider({ children }) {
         const currentPath = typeof window !== "undefined" ? window.location.pathname || "" : ""
         if (userData.role !== "super_admin") {
           if (
+            !isPublicCompliancePath(currentPath) &&
             !currentPath.includes("/login") &&
             !currentPath.startsWith("/super-admin") &&
             !currentPath.startsWith("/trial-welcome") &&

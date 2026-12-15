@@ -5,7 +5,7 @@ import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
 import { useBranding } from "@/lib/branding-context"
-import { isWhiteLabelDomain } from "@/lib/domain"
+import { isPublicCompliancePath, isWhiteLabelDomain } from "@/lib/domain"
 import { apiClient } from "@/lib/api"
 import { toast } from "react-hot-toast"
 import {
@@ -394,8 +394,7 @@ export function isCrmSidebarHiddenPath(pathname) {
     pathname === "/" ||
     pathname === "/support" ||
     pathname.startsWith("/support/") ||
-    pathname === "/privacy" ||
-    pathname === "/data-deletion" ||
+    isPublicCompliancePath(pathname) ||
     pathname.startsWith("/super-admin") ||
     pathname.startsWith("/portal/login") ||
     pathname === "/login" ||

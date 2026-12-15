@@ -108,6 +108,22 @@ export function buildPortalLoginRedirectUrl(extraParams = {}, currentSearch = nu
 }
 
 /**
+ * Determines whether a pathname is a public legal/compliance route
+ * (e.g. /privacy, /data-deletion, including trailing slashes).
+ * These pages must remain 100% publicly accessible across all hosts
+ * without auth checks, redirects, or subdomain rewrites.
+ */
+export function isPublicCompliancePath(pathname) {
+  if (!pathname || typeof pathname !== "string") return false
+  const clean = pathname
+    .split("?")[0]
+    .split("#")[0]
+    .replace(/\/+$/, "")
+    .toLowerCase()
+  return clean === "/privacy" || clean === "/data-deletion"
+}
+
+/**
  * Determines whether the hostname is permitted to access the Super Admin console.
  */
 export function isSuperAdminAllowedDomain(hostname) {

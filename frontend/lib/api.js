@@ -1,4 +1,4 @@
-import { isWhiteLabelDomain, buildPortalLoginRedirectUrl } from "@/lib/domain"
+import { isPublicCompliancePath, isWhiteLabelDomain, buildPortalLoginRedirectUrl } from "@/lib/domain"
 
 const DEFAULT_API_BASE_URL =
   process.env.NODE_ENV === "production"
@@ -227,11 +227,13 @@ class ApiClient {
               endpoint === "/auth/login" ||
               endpoint.startsWith("/auth/tenant-info")
             const currentPath = window.location.pathname || ""
+            const isPublicCompliance = isPublicCompliancePath(currentPath)
             const isLoginPage = currentPath.includes("/login") || currentPath.startsWith("/trial-welcome")
             const isRootEntry = currentPath === "/"
+            // Never clear session or redirect on public compliance routes (/privacy, /data-deletion).
             // Only redirect and clear tokens on core auth endpoint failures or cross-tenant mismatches,
             // NOT on arbitrary secondary background API 401s (e.g. unassigned workspace features).
-            if (isAuthEndpoint || data?.code === "CROSS_TENANT_SESSION_MISMATCH") {
+            if (!isPublicCompliance && (isAuthEndpoint || data?.code === "CROSS_TENANT_SESSION_MISMATCH")) {
               try {
                 localStorage.removeItem("token")
                 localStorage.removeItem("leadflow_token")
