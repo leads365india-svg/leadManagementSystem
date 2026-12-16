@@ -94,14 +94,27 @@ async function resolveShopifyIntegration(shopDomain) {
 
   if (!integration) return null
 
-  let sharedSecret = integration.settings?.shopifySharedSecret || ""
-  if (!sharedSecret && integration.credentials) {
+  let sharedSecret = ""
+  if (integration.credentials) {
     try {
       const decrypted = typeof integration.credentials === "string"
         ? decrypt(integration.credentials)
         : integration.credentials
       sharedSecret = decrypted.shopifySharedSecret || decrypted.sharedSecret || decrypted.secret || ""
     } catch (_) {}
+  }
+  // Backward-compatible fallback for legacy plaintext secrets in settings.shopifySharedSecret
+  if (!sharedSecret && integration.settings?.shopifySharedSecret) {
+    const legacySecret = integration.settings.shopifySharedSecret
+    try {
+      const maybeDecrypted = decrypt(legacySecret)
+      sharedSecret =
+        typeof maybeDecrypted === "string"
+          ? maybeDecrypted
+          : (maybeDecrypted?.shopifySharedSecret || legacySecret)
+    } catch (_) {
+      sharedSecret = legacySecret
+    }
   }
 
   return {

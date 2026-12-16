@@ -14,6 +14,10 @@ const {
   purgeRecordings,
   associateCallWithLead,
 } = require("../controllers/callController")
+const {
+  uploadMobileRecording,
+  streamCallRecording,
+} = require("../controllers/mobileController")
 const { authenticate, requireAccountAdmin, requireTenantFeature } = require("../middleware/authMiddleware")
 const { authenticateRecordingUpload } = require("../middleware/recordingAuthMiddleware")
 const {
@@ -63,14 +67,14 @@ router.get("/:id", authenticate, getCallById)
 router.patch("/:id", authenticate, requireTenantFeature("callRecording"), updateCallLog)
 router.post("/:id/associate-lead", authenticate, requireTenantFeature("callRecording"), associateCallWithLead)
 
-// Phase 16: Call Recording Upload & Streaming Playback Endpoints
-router.put("/:id/recording", recordingUploadLimiter, authenticateRecordingUpload, requireTenantFeature("callRecording"), uploadCallRecording)
-router.get("/:id/recording", authenticate, requireTenantFeature("callRecording"), playCallRecording)
+// Phase 16: Canonical Call Recording Upload & Streaming Playback Endpoints (supports Mongo _id & clientCallId)
+router.put("/:callId/recording", recordingUploadLimiter, authenticateRecordingUpload, requireTenantFeature("callRecording"), uploadMobileRecording)
+router.get("/:callId/recording", authenticate, requireTenantFeature("callRecording"), streamCallRecording)
 router.post("/recordings/purge", authenticate, requireAccountAdmin, requireTenantFeature("callRecording"), purgeRecordings)
 
 // Device Endpoints
 router.get("/devices/all", authenticate, listDevices)
 router.post("/devices", authenticate, requireTenantFeature("callRecording"), registerDevice)
-router.patch("/devices/:id/status", authenticate, requireTenantFeature("callRecording"), updateDeviceStatus)
+router.patch("/devices/:id/status", authenticate, requireAccountAdmin, requireTenantFeature("callRecording"), updateDeviceStatus)
 
 module.exports = router

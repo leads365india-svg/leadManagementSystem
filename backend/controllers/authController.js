@@ -345,6 +345,13 @@ const login = async (req, res) => {
         if (!isMatch) {
           return invalidCredentialsResponse()
         }
+        if (user.status === "suspended" || user.isActive === false) {
+          return res.status(403).json({
+            success: false,
+            error: "Your account is deactivated. Please contact support.",
+            code: "ACCOUNT_DEACTIVATED",
+          })
+        }
       } else {
         // Non-super-admin user attempting to login through Super Admin portal
         return res.status(403).json({
@@ -408,12 +415,15 @@ const login = async (req, res) => {
         }
       }
 
-      // Check if user is suspended
-      if (user.status === "suspended") {
+      // Check if user is suspended or deactivated
+      if (user.status === "suspended" || user.isActive === false) {
         return res.status(403).json({
           success: false,
-          error: "Your account is currently suspended. Please contact support.",
-          code: "ACCOUNT_SUSPENDED",
+          error:
+            user.status === "suspended"
+              ? "Your account is currently suspended. Please contact support."
+              : "Your account is deactivated. Please contact your administrator.",
+          code: user.status === "suspended" ? "ACCOUNT_SUSPENDED" : "ACCOUNT_DEACTIVATED",
         })
       }
 

@@ -11,7 +11,7 @@ const {
   resetPasswordWithToken,
   logoutAll,
 } = require("../controllers/authController")
-const { authenticate } = require("../middleware/authMiddleware")
+const { authenticate, optionalAuthenticate } = require("../middleware/authMiddleware")
 const { authLimiter } = require("../middleware/rateLimiters")
 
 const router = Router()
@@ -29,7 +29,7 @@ router.post("/trial-handoff", authLimiter, trialHandoff)
 router.post("/login", authLimiter, login)
 
 // POST /api/auth/logout
-router.post("/logout", logout)
+router.post("/logout", optionalAuthenticate, logout)
 
 // POST /api/auth/logout-all (Revoke all sessions)
 router.post("/logout-all", authenticate, logoutAll)

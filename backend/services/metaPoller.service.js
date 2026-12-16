@@ -136,11 +136,52 @@ async function pollConnection(conn, sinceUnix, deps = {}) {
     return { polled: false, error: "vault_decrypt_failed" }
   }
 
-  const forms = Array.isArray(conn.forms)
-    ? conn.forms.filter(
-        (f) => f && f.id && f.enabled !== false && (!f.status || String(f.status).toUpperCase() === "ACTIVE")
-      )
-    : []
+  // Refresh newly created active forms on the connected page while preserving existing enabled/disabled choices
+  let effectiveFormsList = Array.isArray(conn.forms) ? [...conn.forms] : []
+  if (conn.pageId && deps.discoverForms !== false) {
+    try {
+      const formsResp = await graphFn(`${conn.pageId}/leadgen_forms`, token, {
+        method: "GET",
+        params: { fields: "id,name,status", limit: 100 },
+      })
+      const remoteForms = Array.isArray(formsResp?.data) ? formsResp.data : []
+      if (remoteForms.length > 0) {
+        const existingById = new Map(effectiveFormsList.map((f) => [String(f.id), f]))
+        let changed = false
+        const merged = remoteForms.map((rf) => {
+          const id = String(rf.id)
+          const prev = existingById.get(id)
+          if (!prev || prev.name !== (rf.name || "") || prev.status !== (rf.status || "ACTIVE")) {
+            changed = true
+          }
+          return {
+            id,
+            name: rf.name || prev?.name || "",
+            status: rf.status || "ACTIVE",
+            enabled: prev ? prev.enabled !== false : true,
+          }
+        })
+        // Retain any locally known forms not returned in this page slice
+        for (const prev of effectiveFormsList) {
+          if (prev?.id && !merged.some((m) => m.id === String(prev.id))) {
+            merged.push(prev)
+          }
+        }
+        effectiveFormsList = merged
+        if (changed) {
+          await MetaConnModel.updateOne({ _id: conn._id }, { $set: { forms: effectiveFormsList } })
+            .setOptions({ skipTenantFilter: true })
+            .catch(() => {})
+        }
+      }
+    } catch (_) {
+      // Non-fatal: continue polling known forms even if form discovery briefly fails
+    }
+  }
+
+  const forms = effectiveFormsList.filter(
+    (f) => f && f.id && f.enabled !== false && (!f.status || String(f.status).toUpperCase() === "ACTIVE")
+  )
 
   let fetched = 0
   let saved = 0

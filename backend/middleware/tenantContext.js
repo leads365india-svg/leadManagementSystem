@@ -149,6 +149,27 @@ const tenantContextMiddleware = async (req, res, next) => {
 
   // Mode A: Standalone Account (Default)
   if (!workspaceModeEnabled) {
+    const rawPath = String(req.originalUrl || `${req.baseUrl || ""}${req.path || ""}` || "").split("?")[0]
+    const isPlatformControlPlanePath =
+      rawPath.startsWith("/api/super-admin") ||
+      rawPath.startsWith("/api/superadmin") ||
+      rawPath.startsWith("/api/auth") ||
+      rawPath.startsWith("/api/admin/")
+
+    if (
+      isSuperAdmin &&
+      tenantId &&
+      !isPlatformControlPlanePath &&
+      ["POST", "PUT", "PATCH", "DELETE"].includes(req.method)
+    ) {
+      return res.status(403).json({
+        success: false,
+        error:
+          "Access denied: Platform Super Admin is in audited read-only support mode and cannot modify organization resources.",
+        code: "SUPERADMIN_READONLY_SUPPORT_MODE",
+      })
+    }
+
     const context = {
       tenantId: tenantId || null,
       workspaceId: null,
@@ -269,8 +290,16 @@ const tenantContextMiddleware = async (req, res, next) => {
     return tenantStorage.run(context, () => next())
   }
 
-  // Case B2: Explicit "unassigned" requested
+  // Case B2: Explicit "unassigned" requested (restricted to Org Admins and Platform Super Admins)
   if (rawWorkspaceHeader === "unassigned") {
+    if (!isOrgAdmin && !isSuperAdmin) {
+      return res.status(403).json({
+        success: false,
+        error: "Access denied: Only organization administrators can view unassigned workspace records.",
+        code: "FORBIDDEN_UNASSIGNED_WORKSPACE_ACCESS",
+      })
+    }
+
     if (isSuperAdmin && ["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
       return res.status(403).json({
         success: false,

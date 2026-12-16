@@ -9,6 +9,7 @@ const callService = require("./callService")
 const { getJwtSecret } = require("../middleware/authMiddleware")
 const { normalizePhoneE164 } = require("../utils/phoneNormalizer")
 const { buildInitialRecordingSubdoc } = require("../utils/recordingStatusResolver")
+const { applyWorkspaceScope } = require("../middleware/tenantContext")
 
 /**
  * Leads-365 CRM - Mobile Sync Service (Phase 15)
@@ -45,12 +46,12 @@ async function syncAgentLeads({ tenantId, agentId, since = null, deviceId = null
     }
   }
 
-  // 1. Query active leads owned by this agent
-  const query = {
+  // 1. Query active leads owned by this agent (respecting Mode B active workspace scope)
+  const query = applyWorkspaceScope({
     tenantId,
     ownerId: agentObjId,
     deletedAt: null,
-  }
+  })
 
   if (sinceDate) {
     // Delta sync: fetch records created or updated since the timestamp
@@ -206,11 +207,21 @@ async function reportMobileCall({ tenantId, agentId, deviceId, callData = {} }) 
       ? Number(rawCallTypeToken)
       : null
   const direction =
-    normalizedDirToken === "outbound" || normalizedDirToken === "outgoing" || numericCallType === 2
-      ? "outbound"
-      : normalizedDirToken === "inbound" || normalizedDirToken === "incoming" || numericCallType === 1
-        ? "inbound"
-        : "outbound"
+    normalizedDirToken === "missed" || numericCallType === 3
+      ? "MISSED"
+      : normalizedDirToken === "rejected" || numericCallType === 5 || numericCallType === 6
+        ? "REJECTED"
+        : normalizedDirToken === "outbound" || normalizedDirToken === "outgoing" || numericCallType === 2
+          ? "outbound"
+          : normalizedDirToken === "inbound" || normalizedDirToken === "incoming" || numericCallType === 1
+            ? "inbound"
+            : "outbound"
+  const effectiveStatus =
+    direction === "MISSED"
+      ? "missed"
+      : direction === "REJECTED"
+        ? "rejected"
+        : status
 
   const normalizedUploadStatus = String(
     callData.recording_upload_status ||
@@ -339,7 +350,7 @@ async function reportMobileCall({ tenantId, agentId, deviceId, callData = {} }) 
     number: rawNumber,
     direction,
     duration: Number(duration) || 0,
-    status,
+    status: effectiveStatus,
     disposition,
     notes,
     source: callData.source === "whatsapp_voip" ? "whatsapp_voip" : "android_sync",
@@ -379,7 +390,7 @@ async function reportMobileCall({ tenantId, agentId, deviceId, callData = {} }) 
         tenantAccount?.metadata?.autoLeadCaptureOutgoingEnabled !== undefined
           ? Boolean(tenantAccount.metadata.autoLeadCaptureOutgoingEnabled)
           : tenantAutoLeadEnabled
-      const validDurations = [5, 10, 15, 30]
+      const validDurations = [0, 5, 10, 15, 30]
       const minDuration = validDurations.includes(Number(tenantAccount?.metadata?.autoLeadMinDurationSeconds))
         ? Number(tenantAccount.metadata.autoLeadMinDurationSeconds)
         : 10
@@ -421,6 +432,7 @@ async function reportMobileCall({ tenantId, agentId, deviceId, callData = {} }) 
             name: autoName,
             phone: rawNumber,
             status: "New",
+            workspaceId: result.call.workspaceId || null,
             ownerId: agentId,
             assignedStaffId: agentId.toString(),
             assignedTo: "Mobile Agent",
@@ -510,12 +522,7 @@ async function issueRecordingTicket({
     callQuery.agentId = agentId
   }
 
-  let call = await Call.findOne(callQuery)
-  // If not found with agentId, try without agentId (e.g. tenant-wide match or reassigned) while still respecting ambient tenant/workspace scope
-  if (!call && agentId) {
-    delete callQuery.agentId
-    call = await Call.findOne(callQuery)
-  }
+  const call = await Call.findOne(callQuery)
 
   if (!call) {
     const err = new Error("Call log not found or does not belong to this agent")

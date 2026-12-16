@@ -2,7 +2,7 @@ const jwt = require("jsonwebtoken")
 const Device = require("../models/Device")
 const User = require("../models/User")
 const Account = require("../models/Account")
-const { getJwtSecret } = require("./authMiddleware")
+const { getJwtSecret, resolveUserPermissions } = require("./authMiddleware")
 const { tenantContextMiddleware } = require("./tenantContext")
 const {
   evaluateAccountEntitlements,
@@ -194,12 +194,18 @@ const authenticateDevice = async (req, res, next) => {
     // Update last seen timestamp asynchronously
     Device.updateOne({ _id: device._id }, { $set: { lastSeenAt: new Date() } }).exec().catch(() => {})
 
+    const { permissions, roleName, roleSlug } = await resolveUserPermissions(user)
+
     req.user = {
       _id: user._id,
       id: user._id.toString(),
       name: user.name,
       email: user.email,
       role: user.role,
+      roleId: user.roleId || null,
+      roleName,
+      roleSlug,
+      permissions,
       tenantId: user.tenantId,
       status: user.status,
       isActive: user.isActive,

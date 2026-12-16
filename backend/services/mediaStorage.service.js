@@ -47,6 +47,7 @@ const VALIDATION_RULES = {
       "audio/x-wav",
       "audio/3gpp",
       "audio/3gp",
+      "audio/ogg",
       "application/octet-stream",
     ]),
     maxSizeBytes: MAX_RECORDING_UPLOAD_MB * 1024 * 1024, // Default 200MB

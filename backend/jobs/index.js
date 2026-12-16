@@ -102,22 +102,37 @@ function registerAllHandlers() {
     return await indiamartService.syncIndiaMartLeads(integrationId, options)
   })
 
-  // 2. Lead Bulk Assignment Handler
+  // 2. Lead Bulk Assignment Handler (preserves active tenant & workspace context)
   queue.registerHandler("lead.bulk_assign", async (job) => {
-    const { leadIds, targetOwnerId, teamId, ruleId, reason, actor, tenantId } = job.payload || {}
+    const { leadIds, targetOwnerId, teamId, ruleId, reason, actor, tenantId, workspaceId = null, workspaceMode = null } = job.payload || {}
     if (!tenantId || !Array.isArray(leadIds) || leadIds.length === 0) {
       throw new Error("Invalid payload for lead.bulk_assign job")
     }
 
-    const result = await assignmentService.bulkAssignLeads({
-      leadIds,
-      targetOwnerId,
-      teamId,
-      ruleId,
-      reason: reason || "Background queue assignment",
-      actor: actor || { role: "system", name: "Queue Worker" },
-      tenantId,
-    })
+    const { runWithTenantContext } = require("../middleware/tenantContext")
+    const mode = workspaceMode || (workspaceId ? "single_workspace" : "standalone")
+
+    const result = await runWithTenantContext(
+      {
+        tenantId,
+        workspaceId: workspaceId || null,
+        mode,
+        isSuperAdmin: actor?.role === "super_admin",
+        isOrgAdmin: actor?.role === "account_admin",
+        userId: actor?._id || actor?.id || null,
+        userRole: actor?.role || null,
+      },
+      () =>
+        assignmentService.bulkAssignLeads({
+          leadIds,
+          targetOwnerId,
+          teamId,
+          ruleId,
+          reason: reason || "Background queue assignment",
+          actor: actor || { role: "system", name: "Queue Worker" },
+          tenantId,
+        })
+    )
 
     return {
       updatedCount: result.updatedCount,

@@ -21,6 +21,16 @@ const { pollConnection } = require("./metaPoller.service")
  */
 
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000 // 10 minutes
+const consumedOAuthNonces = new Map() // nonce -> expiresAtMs (replay protection)
+
+function pruneConsumedOAuthNonces(now = Date.now()) {
+  if (consumedOAuthNonces.size < 256) return
+  for (const [nonce, exp] of consumedOAuthNonces.entries()) {
+    if (!exp || exp <= now) {
+      consumedOAuthNonces.delete(nonce)
+    }
+  }
+}
 
 /**
  * Dynamically validates that a frontend returnOrigin is authorized for multi-tenant Meta OAuth:
@@ -173,8 +183,9 @@ async function verifyOAuthStateForCallback(stateToken, { env = process.env, deps
 
 /**
  * Verifies signed OAuth state HMAC, expiry, AND strict equality with authenticatedTenantId.
+ * When `options.consume === true`, marks the state's nonce as consumed to block replay attacks.
  */
-function verifyOAuthState(stateToken, authenticatedTenantId) {
+function verifyOAuthState(stateToken, authenticatedTenantId, options = {}) {
   if (!stateToken || typeof stateToken !== "string" || !stateToken.includes(".")) {
     const err = new Error("Invalid or missing OAuth state parameter.")
     err.status = 400
@@ -208,7 +219,8 @@ function verifyOAuthState(stateToken, authenticatedTenantId) {
     throw err
   }
 
-  if (!payload || typeof payload.exp !== "number" || Date.now() > payload.exp) {
+  const now = Date.now()
+  if (!payload || typeof payload.exp !== "number" || now > payload.exp) {
     const err = new Error("OAuth state has expired. Please restart the Facebook connection flow.")
     err.status = 400
     throw err
@@ -220,7 +232,27 @@ function verifyOAuthState(stateToken, authenticatedTenantId) {
     throw err
   }
 
+  if (payload.nonce) {
+    const usedUntil = consumedOAuthNonces.get(payload.nonce)
+    if (usedUntil && usedUntil > now) {
+      const err = new Error("OAuth state has already been used. Please restart the Facebook connection flow.")
+      err.status = 400
+      throw err
+    }
+    if (options.consume === true) {
+      pruneConsumedOAuthNonces(now)
+      consumedOAuthNonces.set(payload.nonce, payload.exp)
+    }
+  }
+
   return payload
+}
+
+function consumeOAuthStateNonce(payload) {
+  if (!payload || !payload.nonce || typeof payload.exp !== "number") return
+  const now = Date.now()
+  pruneConsumedOAuthNonces(now)
+  consumedOAuthNonces.set(payload.nonce, payload.exp)
 }
 
 /**
@@ -422,30 +454,41 @@ async function connectPage({
     subscribedAt = new Date()
   }
 
-  // 5. Encrypt Page Access Token via AES-256-GCM and upsert MetaConnection
+  // 5. Encrypt Page Access Token via AES-256-GCM and atomically upsert MetaConnection scoped to tenantId
   const pageTokenEnc = encryptFn(pageToken)
 
-  const conn = await MetaConnModel.findOneAndUpdate(
-    { pageId: cleanPageId },
-    {
-      $set: {
-        tenantId: cleanTenantId,
-        workspaceId: workspaceId || existing?.workspaceId || null,
-        pageId: cleanPageId,
-        pageName,
-        method: cleanMethod,
-        pageTokenEnc,
-        forms,
-        status: "active",
-        subscribedAt,
-        lastError: null,
+  let conn
+  try {
+    conn = await MetaConnModel.findOneAndUpdate(
+      { pageId: cleanPageId, tenantId: cleanTenantId },
+      {
+        $set: {
+          tenantId: cleanTenantId,
+          workspaceId: workspaceId || existing?.workspaceId || null,
+          pageId: cleanPageId,
+          pageName,
+          method: cleanMethod,
+          pageTokenEnc,
+          forms,
+          status: "active",
+          subscribedAt,
+          lastError: null,
+        },
+        $setOnInsert: {
+          allowedAdIds: [],
+        },
       },
-      $setOnInsert: {
-        allowedAdIds: [],
-      },
-    },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
-  ).setOptions({ skipTenantFilter: true })
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    ).setOptions({ skipTenantFilter: true })
+  } catch (dbErr) {
+    if (dbErr && dbErr.code === 11000) {
+      const err = new Error("This Facebook Page is already connected to another workspace/tenant.")
+      err.status = 409
+      err.code = "PAGE_ALREADY_CONNECTED"
+      throw err
+    }
+    throw dbErr
+  }
 
   // 6. Trigger non-blocking 7-day backfill poll
   if (deps.skipBackfill !== true) {
@@ -498,15 +541,19 @@ async function disconnectPage({ tenantId, pageId, deps = {} }) {
 /**
  * Ensures the tenant has an InboundWebhookConfig and returns it.
  */
-async function getOrCreateInboundWebhookConfig(tenantId) {
+async function getOrCreateInboundWebhookConfig(tenantId, workspaceId = null) {
   const cleanTenantId = String(tenantId || "").trim()
   let config = await InboundWebhookConfig.findOne({ tenantId: cleanTenantId }).setOptions({ skipTenantFilter: true })
   if (!config) {
     config = await InboundWebhookConfig.create({
       tenantId: cleanTenantId,
+      workspaceId: workspaceId || null,
       webhookKey: InboundWebhookConfig.generateWebhookKey(),
       enabled: true,
     })
+  } else if (workspaceId && !config.workspaceId) {
+    config.workspaceId = workspaceId
+    await config.save().catch(() => {})
   }
   return config
 }
@@ -514,12 +561,16 @@ async function getOrCreateInboundWebhookConfig(tenantId) {
 /**
  * Rotates the inbound webhook key strictly for `tenantId`.
  */
-async function regenerateInboundWebhookKey(tenantId) {
+async function regenerateInboundWebhookKey(tenantId, workspaceId = null) {
   const cleanTenantId = String(tenantId || "").trim()
   const newKey = InboundWebhookConfig.generateWebhookKey()
+  const setFields = { webhookKey: newKey, enabled: true }
+  if (workspaceId) {
+    setFields.workspaceId = workspaceId
+  }
   const config = await InboundWebhookConfig.findOneAndUpdate(
     { tenantId: cleanTenantId },
-    { $set: { webhookKey: newKey, enabled: true } },
+    { $set: setFields },
     { upsert: true, new: true }
   ).setOptions({ skipTenantFilter: true })
   return config
@@ -549,6 +600,7 @@ module.exports = {
   validateReturnOrigin,
   signOAuthState,
   verifyOAuthState,
+  consumeOAuthStateNonce,
   verifyOAuthStateForCallback,
   buildMetaOAuthUrl,
   exchangeOAuthCode,

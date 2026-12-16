@@ -24,8 +24,23 @@ async function telephonyWebhookAuth(req, res, next) {
       } else if (req.headers["x-exotel-signature"] || req.headers["x-exotel-token"]) {
         provider = "exotel"
       } else {
-        provider = req.body?.provider || "mock"
+        provider = String(req.body?.provider || "").toLowerCase().trim()
       }
+    }
+
+    if (!provider) {
+      return res.status(400).json({
+        success: false,
+        error: "Telephony webhook authentication failed: provider could not be determined.",
+      })
+    }
+
+    if (provider === "mock" && process.env.NODE_ENV === "production") {
+      return res.status(403).json({
+        success: false,
+        code: "MOCK_PROVIDER_DISABLED",
+        error: "Mock telephony provider webhooks are disabled in production.",
+      })
     }
 
     let adapter
@@ -93,7 +108,7 @@ async function telephonyWebhookAuth(req, res, next) {
     // 3. Resolve Decrypted Credentials
     let authToken = ""
     if (provider === "mock") {
-      authToken = process.env.MOCK_TELEPHONY_SECRET || "mock-telephony-secret-key-365"
+      authToken = (process.env.MOCK_TELEPHONY_SECRET || "").trim()
     } else if (tenantProfile?.telephonyConfig?.authToken || tenantProfile?.telephonyConfig?.apiToken) {
       authToken = tenantProfile.telephonyConfig.authToken || tenantProfile.telephonyConfig.apiToken
     } else if (tenantProfile?.tenantId) {

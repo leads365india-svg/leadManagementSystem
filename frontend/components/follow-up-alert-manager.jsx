@@ -51,7 +51,7 @@ function saveAlertHistory(user, history) {
   } catch (_) {}
 }
 
-export default function FollowUpAlertManager() {
+export default function FollowUpAlertManager({ externalFollowUps } = {}) {
   const router = useRouter()
   const { user, accountEntitlements } = useAuth()
   const { branding } = useBranding()
@@ -62,6 +62,7 @@ export default function FollowUpAlertManager() {
   const isEvaluatingRef = useRef(false)
   const rateLimitCooldownUntilRef = useRef(0)
   const lastEvaluatedAtRef = useRef(0)
+  const hasExternalSource = externalFollowUps !== undefined
 
   useEffect(() => {
     setMounted(true)
@@ -119,44 +120,9 @@ export default function FollowUpAlertManager() {
     [router, branding?.logoUrl]
   )
 
-  // Core evaluation of pending follow-ups
-  const evaluateFollowUps = useCallback(async () => {
-    if (!user) return
-    if (accountEntitlements?.isTrialExpired && user.role !== "super_admin") return
-    if (typeof document !== "undefined" && document.hidden) return
-    const nowMs = Date.now()
-    if (nowMs < rateLimitCooldownUntilRef.current) return
-    if (nowMs - lastEvaluatedAtRef.current < 30000) return
-    if (isEvaluatingRef.current) return
-    // Super admin without tenant context cannot query tenant follow-ups
-    if (
-      user.role === "super_admin" &&
-      !user.tenantId &&
-      typeof window !== "undefined" &&
-      !localStorage.getItem("leadflow_active_tenant")
-    ) {
-      return
-    }
-
-    isEvaluatingRef.current = true
-    try {
-      const res = await apiClient.getFollowUps({
-        status: "pending",
-        limit: 20,
-        sortBy: "scheduledAt",
-        sortOrder: "asc",
-      })
-
-      if (res?.isRateLimit || res?.status === 429) {
-        const retrySec = Math.max(30, parseInt(res.retryAfter || "60", 10) || 60)
-        rateLimitCooldownUntilRef.current = Date.now() + retrySec * 1000
-        return
-      }
-
-      lastEvaluatedAtRef.current = Date.now()
-      if (!res?.success || !res.data?.followUps) return
-
-      const tasks = res.data.followUps
+  const processFollowUpTasks = useCallback(
+    (tasks) => {
+      if (!user || !Array.isArray(tasks) || tasks.length === 0) return
       const now = Date.now()
       const alertHistory = getAlertHistory(user)
       const newAlerts = []
@@ -245,15 +211,68 @@ export default function FollowUpAlertManager() {
           return combined.slice(0, 4) // Show at most 4 simultaneous alerts stacked
         })
       }
+    },
+    [user, triggerBrowserNotification]
+  )
+
+  // Core evaluation of pending follow-ups (standalone mode when Header doesn't pass shared data)
+  const evaluateFollowUps = useCallback(async () => {
+    if (hasExternalSource) return
+    if (!user) return
+    if (accountEntitlements?.isTrialExpired && user.role !== "super_admin") return
+    if (typeof document !== "undefined" && document.hidden) return
+    const nowMs = Date.now()
+    if (nowMs < rateLimitCooldownUntilRef.current) return
+    if (nowMs - lastEvaluatedAtRef.current < 30000) return
+    if (isEvaluatingRef.current) return
+    // Super admin without tenant context cannot query tenant follow-ups
+    if (
+      user.role === "super_admin" &&
+      !user.tenantId &&
+      typeof window !== "undefined" &&
+      !localStorage.getItem("leadflow_active_tenant")
+    ) {
+      return
+    }
+
+    isEvaluatingRef.current = true
+    try {
+      const res = await apiClient.getFollowUps({
+        status: "pending",
+        limit: 20,
+        sortBy: "scheduledAt",
+        sortOrder: "asc",
+      })
+
+      if (res?.isRateLimit || res?.status === 429) {
+        const retrySec = Math.max(30, parseInt(res.retryAfter || "60", 10) || 60)
+        rateLimitCooldownUntilRef.current = Date.now() + retrySec * 1000
+        return
+      }
+
+      lastEvaluatedAtRef.current = Date.now()
+      if (!res?.success || !res.data?.followUps) return
+
+      processFollowUpTasks(res.data.followUps)
     } catch (_) {
       // Non-fatal evaluation failure
     } finally {
       isEvaluatingRef.current = false
     }
-  }, [user, accountEntitlements?.isTrialExpired, triggerBrowserNotification])
+  }, [hasExternalSource, user, accountEntitlements?.isTrialExpired, processFollowUpTasks])
 
-  // Periodic polling every 60 seconds (pauses automatically when tab is hidden)
+  // Evaluate shared follow-ups fetched by Header (avoids duplicate 60s poll loops)
   useEffect(() => {
+    if (!hasExternalSource) return
+    if (!user || (accountEntitlements?.isTrialExpired && user.role !== "super_admin")) return
+    if (Array.isArray(externalFollowUps)) {
+      processFollowUpTasks(externalFollowUps)
+    }
+  }, [hasExternalSource, externalFollowUps, user, accountEntitlements?.isTrialExpired, processFollowUpTasks])
+
+  // Standalone periodic polling every 60 seconds only when no externalFollowUps prop is supplied
+  useEffect(() => {
+    if (hasExternalSource) return
     evaluateFollowUps()
     pollingTimerRef.current = setInterval(evaluateFollowUps, 60000)
     const handleVisibility = () => {
@@ -273,7 +292,7 @@ export default function FollowUpAlertManager() {
         document.removeEventListener("visibilitychange", handleVisibility)
       }
     }
-  }, [evaluateFollowUps])
+  }, [hasExternalSource, evaluateFollowUps])
 
   const dismissAlert = (taskId, alertType, scheduleKey) => {
     setActiveAlerts((prev) =>

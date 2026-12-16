@@ -536,20 +536,23 @@ class ApiClient {
   async logout() {
     this.inFlightRequests.clear()
     try {
-      if (typeof window !== "undefined") {
-        localStorage.removeItem("leadflow_token")
-        localStorage.removeItem("token")
-        localStorage.removeItem("leadflow_active_tenant")
-        localStorage.removeItem("leadflow_session_tenant")
-        localStorage.removeItem("leadflow_active_workspace")
-        localStorage.removeItem("leadflow_active_workspace_tenant")
-        localStorage.removeItem("leadflow_user_role")
-        localStorage.removeItem("leadflow_account_entitlements")
-      }
-    } catch (_) {}
-    return this.request("/auth/logout", {
-      method: "POST",
-    })
+      return await this.request("/auth/logout", {
+        method: "POST",
+      })
+    } finally {
+      try {
+        if (typeof window !== "undefined") {
+          localStorage.removeItem("leadflow_token")
+          localStorage.removeItem("token")
+          localStorage.removeItem("leadflow_active_tenant")
+          localStorage.removeItem("leadflow_session_tenant")
+          localStorage.removeItem("leadflow_active_workspace")
+          localStorage.removeItem("leadflow_active_workspace_tenant")
+          localStorage.removeItem("leadflow_user_role")
+          localStorage.removeItem("leadflow_account_entitlements")
+        }
+      } catch (_) {}
+    }
   }
 
   // --- Audit Log Endpoints ---
@@ -850,31 +853,21 @@ class ApiClient {
     })
   }
 
-  // --- Phase 12: Meta (Facebook + Instagram) Lead Ads Endpoints ---
+  // --- Phase 12: Meta (Facebook + Instagram) Lead Ads Endpoints (v2 Multi-Tenant) ---
   async connectMetaIntegration(payload) {
-    return this.request("/integrations/meta/connect", {
-      method: "POST",
-      body: JSON.stringify(payload),
+    return this.connectMetaManual({
+      pageId: payload?.pageId,
+      accessToken: payload?.accessToken || payload?.pageAccessToken,
+      method: payload?.method || "partner",
     })
   }
 
-  async getMetaAuthUrl() {
-    return this.request("/integrations/meta/auth-url")
+  async getMetaAuthUrl(returnOrigin = undefined) {
+    return this.getMetaOAuthUrl(returnOrigin)
   }
 
-  async getMetaForms(id) {
-    return this.request(`/integrations/meta/${id}/forms`)
-  }
-
-  async triggerMetaBackfill(id, days = 7, formIds = undefined) {
-    const payload = { days }
-    if (Array.isArray(formIds) && formIds.length > 0) {
-      payload.formIds = formIds
-    }
-    return this.request(`/integrations/meta/${id}/backfill`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    })
+  async triggerMetaBackfill(pageId, days = 7) {
+    return this.syncMetaConnectionNow(pageId, days)
   }
 
   async getMetaStatus() {
@@ -1364,18 +1357,31 @@ class ApiClient {
   // --- Phase 21: Call Ingestion (Manual Upload) Endpoints ---
   async ingestAudioCall(audioBlob, customHeaders = {}) {
     const url = `${API_BASE_URL}/calls/ingestion/audio`
+    const contextHeaders = this._resolveContextHeaders({})
+    let authHeader = {}
+    if (typeof window !== "undefined") {
+      try {
+        const storedToken = localStorage.getItem("leadflow_token") || localStorage.getItem("token")
+        if (storedToken) {
+          authHeader = { Authorization: `Bearer ${storedToken}` }
+        }
+      } catch (_) {}
+    }
+
     const response = await fetch(url, {
       method: "POST",
       credentials: "include",
       headers: {
+        ...contextHeaders,
+        ...authHeader,
         "Content-Type": audioBlob.type || "audio/mp4",
         ...customHeaders,
       },
       body: audioBlob,
     })
-    const data = await response.json()
+    const data = await response.json().catch(() => ({}))
     if (!response.ok) {
-      throw new Error(data.error || `Upload failed with status ${response.status}`)
+      throw new Error(data.error || data.message || `Upload failed with status ${response.status}`)
     }
     return data
   }
@@ -1421,10 +1427,12 @@ class ApiClient {
     if (options.relatedEntityId) formData.append("relatedEntityId", options.relatedEntityId)
     if (options.isPrivate !== undefined) formData.append("isPrivate", String(options.isPrivate))
 
-    const headers = {}
+    const headers = {
+      ...this._resolveContextHeaders({}),
+    }
     if (typeof window !== "undefined") {
       try {
-        const storedToken = localStorage.getItem("leadflow_token")
+        const storedToken = localStorage.getItem("leadflow_token") || localStorage.getItem("token")
         if (storedToken) {
           headers["Authorization"] = `Bearer ${storedToken}`
         }
@@ -1440,7 +1448,7 @@ class ApiClient {
 
     const data = await res.json().catch(() => ({}))
     if (!res.ok) {
-      throw new Error(data.error || `Media upload failed with status ${res.status}`)
+      throw new Error(data.error || data.message || `Media upload failed with status ${res.status}`)
     }
     return data
   }
@@ -1955,6 +1963,43 @@ class ApiClient {
 
   getBrochureDownloadUrl(brochureId) {
     return `${API_BASE_URL}/brochures/${brochureId}/download`
+  }
+
+  async downloadBrochure(brochureId, fallbackFilename = "brochure.pdf") {
+    const url = this.getBrochureDownloadUrl(brochureId)
+    const headers = {
+      ...this._resolveContextHeaders({}),
+    }
+    if (typeof window !== "undefined") {
+      try {
+        const storedToken = localStorage.getItem("leadflow_token") || localStorage.getItem("token")
+        if (storedToken) {
+          headers["Authorization"] = `Bearer ${storedToken}`
+        }
+      } catch (_) {}
+    }
+
+    const response = await fetch(url, {
+      method: "GET",
+      credentials: "include",
+      headers,
+    })
+
+    if (!response.ok) {
+      const errData = await response.json().catch(() => ({}))
+      throw new Error(errData.error || errData.message || `Download failed with status ${response.status}`)
+    }
+
+    const blob = await response.blob()
+    const blobUrl = URL.createObjectURL(blob)
+    const link = document.createElement("a")
+    link.href = blobUrl
+    link.download = fallbackFilename || `brochure_${brochureId}.pdf`
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 10000)
+    return { success: true }
   }
 
   // --- Tenant Email Configuration Endpoints (Phase 3) ---

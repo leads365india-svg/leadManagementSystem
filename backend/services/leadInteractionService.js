@@ -408,13 +408,13 @@ async function resolveUnambiguousLeadForCall({
     const TenantPhoneContact = require("../models/TenantPhoneContact")
     const phoneContacts = await TenantPhoneContact.find({
       tenantId: String(tenantId),
-      contactName: exactNameRegex,
+      name: exactNameRegex,
     })
       .limit(5)
       .lean()
 
     const distinctContactPhones = Array.from(
-      new Set(phoneContacts.map((c) => c.normalizedPhone || c.rawPhone).filter(Boolean))
+      new Set(phoneContacts.map((c) => c.normalizedPhone || c.phone).filter(Boolean))
     )
 
     if (distinctContactPhones.length === 1) {

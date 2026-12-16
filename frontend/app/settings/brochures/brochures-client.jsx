@@ -296,15 +296,20 @@ export default function BrochuresClient() {
 
                     {/* Actions */}
                     <div className="flex items-center space-x-2 shrink-0">
-                      <a
-                        href={apiClient.getBrochureDownloadUrl(b._id)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center space-x-1 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition"
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await apiClient.downloadBrochure(b._id, b.originalName || `${b.title || "brochure"}.pdf`)
+                          } catch (err) {
+                            toast.error(err.message || "Failed to download brochure")
+                          }
+                        }}
+                        className="inline-flex items-center space-x-1 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5" />
                         <span>Download</span>
-                      </a>
+                      </button>
 
                       <button
                         type="button"

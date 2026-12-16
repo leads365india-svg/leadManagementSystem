@@ -77,7 +77,7 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
   const [activeTab, setActiveTab] = useState(initialTab || urlTab || "overview")
 
   // --- Date Filters ---
-  const [dateFilter, setDateFilter] = useState("all") // all, 7d, 30d, 90d
+  const [dateFilter, setDateFilter] = useState("all") // all, today, week, month
 
   // --- States for Sub-views ---
   const [dashboardData, setDashboardData] = useState(null)
@@ -121,19 +121,14 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
   const [acceptNotes, setAcceptNotes] = useState("")
   const [submittingAction, setSubmittingAction] = useState(false)
 
-  // Compute dateFrom based on filter
+  // Map UI time filter to backend dateRange contract ("all" | "today" | "week" | "month")
   const getDateRangeQuery = useCallback(() => {
-    if (dateFilter === "7d") {
-      const d = new Date(Date.now() - 7 * 86400000)
-      return { dateFrom: d.toISOString() }
-    } else if (dateFilter === "30d") {
-      const d = new Date(Date.now() - 30 * 86400000)
-      return { dateFrom: d.toISOString() }
-    } else if (dateFilter === "90d") {
-      const d = new Date(Date.now() - 90 * 86400000)
-      return { dateFrom: d.toISOString() }
+    if (dateFilter === "today" || dateFilter === "week" || dateFilter === "month") {
+      return { dateRange: dateFilter }
     }
-    return {}
+    if (dateFilter === "7d") return { dateRange: "week" }
+    if (dateFilter === "30d") return { dateRange: "month" }
+    return { dateRange: "all" }
   }, [dateFilter])
 
   // --- Fetchers ---
@@ -194,7 +189,7 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
     try {
       setLoadingPriorities(true)
       const q = {}
-      if (priorityFilter !== "ALL") q.priority = priorityFilter
+      if (priorityFilter !== "ALL") q.priorityCategory = priorityFilter
       const res = await apiClient.listLeadPriorities(q)
       if (res && res.success) {
         const priorityRows = Array.isArray(res.data)
@@ -283,7 +278,7 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
     try {
       const res = await apiClient.getCallCoaching(callId)
       if (res && res.success) {
-        setCoachingReport(res.data)
+        setCoachingReport(res.data?.coaching || res.data || null)
       } else {
         toast.error(res?.error || "Coaching report unavailable for this call")
       }
@@ -316,7 +311,10 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
   const handleAcceptPriority = async (leadId) => {
     try {
       setSubmittingAction(true)
-      const res = await apiClient.acceptLeadPriority(leadId, { actionNotes: acceptNotes })
+      const res = await apiClient.acceptLeadPriority(leadId, {
+        notes: acceptNotes,
+        actionTaken: acceptNotes.trim() || "Accepted by user",
+      })
       if (res && res.success) {
         toast.success("Lead priority recommendation accepted")
         setAcceptModalItem(null)
@@ -334,7 +332,7 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
 
   const handleDismissPriority = async (leadId) => {
     try {
-      const res = await apiClient.dismissLeadPriority(leadId, { reason: "Dismissed by user" })
+      const res = await apiClient.dismissLeadPriority(leadId, { notes: "Dismissed by user" })
       if (res && res.success) {
         toast.success("Recommendation dismissed")
         fetchLeadPriorities()
@@ -388,18 +386,17 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
     }
     try {
       setSubmittingReview(true)
-      const actionItems = reviewForm.actionItemsText
-        .split("\n")
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .map((item) => ({ item, completed: false }))
-
-      const strengths = reviewForm.strengthsText
+      const agreedActionItems = reviewForm.actionItemsText
         .split("\n")
         .map((s) => s.trim())
         .filter(Boolean)
 
-      const areasForImprovement = reviewForm.improvementText
+      const strengthsAcknowledged = reviewForm.strengthsText
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean)
+
+      const improvementCommitments = reviewForm.improvementText
         .split("\n")
         .map((s) => s.trim())
         .filter(Boolean)
@@ -407,10 +404,9 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
       const payload = {
         agentId: selectedAgentForReview._id || selectedAgentForReview.id,
         managerNotes: reviewForm.managerNotes,
-        actionItems,
-        strengths,
-        areasForImprovement,
-        status: "DISCUSSED",
+        agreedActionItems,
+        strengthsAcknowledged,
+        improvementCommitments,
       }
 
       const res = await apiClient.createCoachingReview(payload)
@@ -674,18 +670,23 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
                 <Calendar className="w-4 h-4 text-slate-400" />
                 <span>Time Period:</span>
                 <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
-                  {["all", "7d", "30d", "90d"].map((period) => (
+                  {[
+                    { key: "all", label: "All Time" },
+                    { key: "today", label: "Today" },
+                    { key: "week", label: "Last 7D" },
+                    { key: "month", label: "Last 30D" },
+                  ].map((period) => (
                     <button
-                      key={period}
+                      key={period.key}
                       type="button"
-                      onClick={() => setDateFilter(period)}
+                      onClick={() => setDateFilter(period.key)}
                       className={`px-3 py-1 rounded-lg text-xs font-semibold transition ${
-                        dateFilter === period
+                        dateFilter === period.key
                           ? "bg-white text-indigo-700 shadow-2xs"
                           : "text-slate-600 hover:text-slate-900"
                       }`}
                     >
-                      {period === "all" ? "All Time" : `Last ${period.toUpperCase()}`}
+                      {period.label}
                     </button>
                   ))}
                 </div>
@@ -1309,8 +1310,9 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
               <div className="grid grid-cols-1 gap-4">
                 {leadPriorities.map((item) => {
                   const lead = item.leadId || {}
-                  const isAccepted = item.userAction?.status === "ACCEPTED"
-                  const isDismissed = item.userAction?.status === "DISMISSED"
+                  const priorityStatus = item.status || item.userAction?.status || "ACTIVE"
+                  const isAccepted = priorityStatus === "ACCEPTED"
+                  const isDismissed = priorityStatus === "DISMISSED"
 
                   return (
                     <div
@@ -1323,7 +1325,7 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
                             <span className="font-bold text-slate-900 text-sm">
                               {lead.name || lead.phone || "CRM Lead"}
                             </span>
-                            {getPriorityBadge(item.priority)}
+                            {getPriorityBadge(item.priorityCategory || item.priority)}
                             <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
                               Stage: {lead.status || "Unknown"}
                             </span>
@@ -1351,11 +1353,11 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
                                   key={fi}
                                   className="text-[11px] text-slate-600 bg-slate-50 rounded-lg p-2 border border-slate-100"
                                 >
-                                  <span className="font-semibold text-slate-800">{f.factor}:</span>{" "}
-                                  <span>{f.detail}</span>
-                                  {f.quote && (
+                                  <span className="font-semibold text-slate-800">{f.name || f.factor}:</span>{" "}
+                                  <span>{f.detail || f.impact}</span>
+                                  {(f.evidenceQuote || f.quote) && (
                                     <div className="italic text-slate-500 mt-0.5">
-                                      &ldquo;{f.quote}&rdquo;
+                                      &ldquo;{f.evidenceQuote || f.quote}&rdquo;
                                     </div>
                                   )}
                                 </div>
@@ -1480,7 +1482,7 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
                       <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
                         <div>
                           <div className="flex items-center gap-2 flex-wrap">
-                            {getRecTypeBadge(rec.type)}
+                            {getRecTypeBadge(rec.recommendationType || rec.type)}
                             <span
                               className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                                 rec.priority === "CRITICAL"
@@ -1610,7 +1612,10 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
               {isManagerOrAdmin && (
                 <button
                   type="button"
-                  onClick={() => setReviewModalOpen(true)}
+                  onClick={() => {
+                    if (scorecards.length === 0) fetchScorecards()
+                    setReviewModalOpen(true)
+                  }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 shadow-2xs transition"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -1669,30 +1674,42 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
                           )}
 
                           {/* Action Items */}
-                          {rev.actionItems && rev.actionItems.length > 0 && (
-                            <div className="mt-3">
-                              <span className="text-xs font-bold text-slate-800">
-                                Agreed Action Items:
-                              </span>
-                              <div className="mt-1.5 space-y-1">
-                                {rev.actionItems.map((act, ai) => (
-                                  <div
-                                    key={ai}
-                                    className="flex items-center gap-2 text-xs text-slate-700"
-                                  >
-                                    <CheckCircle2
-                                      className={`w-3.5 h-3.5 ${
-                                        act.completed || isCompleted
-                                          ? "text-emerald-600"
-                                          : "text-slate-300"
-                                      }`}
-                                    />
-                                    <span>{act.item}</span>
-                                  </div>
-                                ))}
+                          {(() => {
+                            const actionItemsList =
+                              Array.isArray(rev.agreedActionItems) && rev.agreedActionItems.length > 0
+                                ? rev.agreedActionItems
+                                : Array.isArray(rev.actionItems)
+                                ? rev.actionItems
+                                : []
+                            if (actionItemsList.length === 0) return null
+                            return (
+                              <div className="mt-3">
+                                <span className="text-xs font-bold text-slate-800">
+                                  Agreed Action Items:
+                                </span>
+                                <div className="mt-1.5 space-y-1">
+                                  {actionItemsList.map((act, ai) => {
+                                    const label = typeof act === "string" ? act : act?.item || ""
+                                    const itemDone =
+                                      (typeof act === "object" && act?.completed) || isCompleted
+                                    return (
+                                      <div
+                                        key={ai}
+                                        className="flex items-center gap-2 text-xs text-slate-700"
+                                      >
+                                        <CheckCircle2
+                                          className={`w-3.5 h-3.5 ${
+                                            itemDone ? "text-emerald-600" : "text-slate-300"
+                                          }`}
+                                        />
+                                        <span>{label}</span>
+                                      </div>
+                                    )
+                                  })}
+                                </div>
                               </div>
-                            </div>
-                          )}
+                            )
+                          })()}
                         </div>
 
                         {/* Action buttons */}
@@ -1885,25 +1902,46 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
               </div>
             ) : (
               <div className="space-y-4 text-xs">
+                {coachingReport.summary && (
+                  <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl text-slate-700">
+                    {coachingReport.summary}
+                  </div>
+                )}
+
                 {/* Strengths */}
                 <div>
                   <h4 className="font-bold text-slate-900 mb-1.5 flex items-center gap-1.5 text-emerald-800">
                     <ThumbsUp className="w-4 h-4 text-emerald-600" /> Strengths
                   </h4>
                   <div className="space-y-1.5">
-                    {coachingReport.strengths?.map((str, i) => (
-                      <div
-                        key={i}
-                        className="bg-emerald-50/70 border border-emerald-100 p-2.5 rounded-xl text-emerald-950"
-                      >
-                        <p className="font-semibold">{str.point}</p>
-                        {str.quote && (
-                          <p className="text-[11px] italic text-emerald-800 mt-1">
-                            &ldquo;{str.quote}&rdquo; {str.timestamp && `(${str.timestamp})`}
-                          </p>
-                        )}
-                      </div>
-                    ))}
+                    {(coachingReport.strengths || []).length === 0 ? (
+                      <p className="text-slate-400 italic">No strengths flagged for this call.</p>
+                    ) : (
+                      coachingReport.strengths.map((str, i) => {
+                        const title = str.title || str.point || ""
+                        const quote = str.evidenceQuote || str.quote || ""
+                        const tsLabel =
+                          typeof str.timestamp === "number"
+                            ? formatDuration(str.timestamp)
+                            : str.timestamp
+                        return (
+                          <div
+                            key={i}
+                            className="bg-emerald-50/70 border border-emerald-100 p-2.5 rounded-xl text-emerald-950"
+                          >
+                            <p className="font-semibold">{title}</p>
+                            {str.description && (
+                              <p className="text-[11px] text-emerald-900 mt-0.5">{str.description}</p>
+                            )}
+                            {quote && (
+                              <p className="text-[11px] italic text-emerald-800 mt-1">
+                                &ldquo;{quote}&rdquo; {tsLabel && `(${tsLabel})`}
+                              </p>
+                            )}
+                          </div>
+                        )
+                      })
+                    )}
                   </div>
                 </div>
 
@@ -1913,19 +1951,43 @@ export default function AISalesIntelligenceClient({ initialTab } = {}) {
                     <AlertTriangle className="w-4 h-4 text-amber-600" /> Improvement Areas
                   </h4>
                   <div className="space-y-1.5">
-                    {coachingReport.areasForImprovement?.map((imp, i) => (
-                      <div
-                        key={i}
-                        className="bg-amber-50/70 border border-amber-100 p-2.5 rounded-xl text-amber-950"
-                      >
-                        <p className="font-semibold">{imp.point}</p>
-                        {imp.quote && (
-                          <p className="text-[11px] italic text-amber-800 mt-1">
-                            &ldquo;{imp.quote}&rdquo; {imp.timestamp && `(${imp.timestamp})`}
+                    {(() => {
+                      const improvements =
+                        coachingReport.improvementAreas ||
+                        coachingReport.areasForImprovement ||
+                        []
+                      if (improvements.length === 0) {
+                        return (
+                          <p className="text-slate-400 italic">
+                            No improvement areas flagged for this call.
                           </p>
-                        )}
-                      </div>
-                    ))}
+                        )
+                      }
+                      return improvements.map((imp, i) => {
+                        const title = imp.title || imp.point || ""
+                        const quote = imp.evidenceQuote || imp.quote || ""
+                        const tsLabel =
+                          typeof imp.timestamp === "number"
+                            ? formatDuration(imp.timestamp)
+                            : imp.timestamp
+                        return (
+                          <div
+                            key={i}
+                            className="bg-amber-50/70 border border-amber-100 p-2.5 rounded-xl text-amber-950"
+                          >
+                            <p className="font-semibold">{title}</p>
+                            {imp.description && (
+                              <p className="text-[11px] text-amber-900 mt-0.5">{imp.description}</p>
+                            )}
+                            {quote && (
+                              <p className="text-[11px] italic text-amber-800 mt-1">
+                                &ldquo;{quote}&rdquo; {tsLabel && `(${tsLabel})`}
+                              </p>
+                            )}
+                          </div>
+                        )
+                      })
+                    })()}
                   </div>
                 </div>
 

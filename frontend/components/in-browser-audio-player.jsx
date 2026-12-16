@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useState, useRef, useEffect, useCallback } from "react"
-import { API_BASE_URL } from "@/lib/api"
+import { apiClient, API_BASE_URL } from "@/lib/api"
 import {
   Play,
   Pause,
@@ -40,6 +40,8 @@ export default function InBrowserAudioPlayer({
   direction = "outbound",
   onClose = null,
   compact = false,
+  autoPlay = true,
+  seekRequest = null,
 }) {
   const audioRef = useRef(null)
   const blobUrlRef = useRef(null)
@@ -100,14 +102,21 @@ export default function InBrowserAudioPlayer({
     }
 
     let token = null
+    let contextHeaders = {}
     if (typeof window !== "undefined") {
       try {
         token = localStorage.getItem("leadflow_token") || localStorage.getItem("token")
+        contextHeaders = apiClient._resolveContextHeaders ? apiClient._resolveContextHeaders({}) : {}
       } catch (_) {}
     }
 
+    const activeWorkspaceId = contextHeaders["x-workspace-id"] || contextHeaders["X-Workspace-Id"] || ""
+    const params = new URLSearchParams({ format: "mp3" })
+    if (token) params.set("token", token)
+    if (activeWorkspaceId) params.set("workspaceId", activeWorkspaceId)
+
     // Instant Direct Streaming (0ms latency without waiting for full blob download)
-    const directUrl = `${API_BASE_URL}/calls/${callId}/recording?format=mp3${token ? `&token=${encodeURIComponent(token)}` : ""}`
+    const directUrl = `${API_BASE_URL}/calls/${callId}/recording?${params.toString()}`
     setStreamSrc(directUrl)
 
     return () => {
@@ -120,10 +129,23 @@ export default function InBrowserAudioPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [callId])
 
-  // 2. Audio DOM event handlers with Instant Auto-play & Error Diagnostics
+  // Support external seek triggers (e.g. clicking transcript timestamps)
+  useEffect(() => {
+    if (!seekRequest || seekRequest.seconds === undefined || isNaN(Number(seekRequest.seconds))) return
+    const audio = audioRef.current
+    if (!audio) return
+    audio.currentTime = Math.max(0, Number(seekRequest.seconds))
+    setCurrentTime(Math.max(0, Number(seekRequest.seconds)))
+    audio.play().then(() => {
+      setIsPlaying(true)
+      setError(null)
+    }).catch(() => {})
+  }, [seekRequest])
+
+  // 2. Audio DOM event handlers with Instant Auto-play & Authenticated Blob Fallback
   useEffect(() => {
     const audio = audioRef.current
-    const activeSrc = streamSrc || blobUrl
+    const activeSrc = blobUrl || streamSrc
     if (!audio || !activeSrc) return
 
     const handleLoadedMetadata = () => {
@@ -135,6 +157,7 @@ export default function InBrowserAudioPlayer({
 
     const handleCanPlay = () => {
       setIsLoading(false)
+      if (!autoPlay) return
       audio.play().then(() => {
         setIsPlaying(true)
         setError(null)
@@ -157,22 +180,39 @@ export default function InBrowserAudioPlayer({
     const handleError = async () => {
       setIsLoading(false)
       setIsPlaying(false)
+      // If we are already trying to play the fetched Blob URL, surface the playback error without looping
+      if (blobUrl) {
+        setError("Audio blob playback failed. Format may be unsupported by this browser.")
+        return
+      }
       try {
         let token = null
+        let contextHeaders = {}
         if (typeof window !== "undefined") {
           try {
             token = localStorage.getItem("leadflow_token") || localStorage.getItem("token")
+            contextHeaders = apiClient._resolveContextHeaders ? apiClient._resolveContextHeaders({}) : {}
           } catch (_) {}
+        }
+        const fetchHeaders = {
+          ...contextHeaders,
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         }
         const checkRes = await fetch(`${API_BASE_URL}/calls/${callId}/recording?format=mp3`, {
           credentials: "include",
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          headers: fetchHeaders,
+          signal: abortControllerRef.current?.signal,
         })
         if (checkRes.ok) {
           const audioBlob = await checkRes.blob()
           if (audioBlob && audioBlob.size > 0) {
+            if (blobUrlRef.current) {
+              URL.revokeObjectURL(blobUrlRef.current)
+            }
             const newBlobUrl = URL.createObjectURL(audioBlob)
             blobUrlRef.current = newBlobUrl
+            // Clear streamSrc so <audio> switches cleanly to the authenticated Blob URL
+            setStreamSrc(null)
             setBlobUrl(newBlobUrl)
             setError(null)
             return
@@ -190,6 +230,7 @@ export default function InBrowserAudioPlayer({
           return
         }
       } catch (fErr) {
+        if (fErr?.name === "AbortError") return
         setError(fErr?.message || "Audio playback connection error.")
         return
       }
@@ -210,7 +251,7 @@ export default function InBrowserAudioPlayer({
       audio.removeEventListener("error", handleError)
       audio.pause()
     }
-  }, [streamSrc, blobUrl, callId])
+  }, [streamSrc, blobUrl, callId, autoPlay])
 
   const togglePlay = () => {
     const audio = audioRef.current
@@ -273,14 +314,41 @@ export default function InBrowserAudioPlayer({
     }
   }
 
-  const handleManualDownload = () => {
-    if (!blobUrl) return
-    const a = document.createElement("a")
-    a.href = blobUrl
-    a.download = `recording_${callId}.mp3`
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
+  const handleManualDownload = async () => {
+    if (blobUrl) {
+      const a = document.createElement("a")
+      a.href = blobUrl
+      a.download = `recording_${callId}.mp3`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      return
+    }
+    try {
+      let token = null
+      let contextHeaders = {}
+      if (typeof window !== "undefined") {
+        token = localStorage.getItem("leadflow_token") || localStorage.getItem("token")
+        contextHeaders = apiClient._resolveContextHeaders ? apiClient._resolveContextHeaders({}) : {}
+      }
+      const res = await fetch(`${API_BASE_URL}/calls/${callId}/recording?format=mp3`, {
+        credentials: "include",
+        headers: {
+          ...contextHeaders,
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      })
+      if (!res.ok) return
+      const audioBlob = await res.blob()
+      const dlUrl = URL.createObjectURL(audioBlob)
+      const a = document.createElement("a")
+      a.href = dlUrl
+      a.download = `recording_${callId}.mp3`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      setTimeout(() => URL.revokeObjectURL(dlUrl), 10000)
+    } catch (_) {}
   }
 
   // Calculate genuine days until expiration when expiresAt is populated
@@ -300,7 +368,7 @@ export default function InBrowserAudioPlayer({
     >
       <audio
         ref={audioRef}
-        src={streamSrc || blobUrl || undefined}
+        src={blobUrl || streamSrc || undefined}
         preload="metadata"
         crossOrigin="use-credentials"
       />

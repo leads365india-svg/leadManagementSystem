@@ -1,5 +1,6 @@
 const callIngestionService = require("../services/callIngestionService")
 const { isTenantFeatureEnabled } = require("../services/trialEntitlementService")
+const { getEffectiveTenant } = require("../middleware/tenantContext")
 
 /**
  * Call Ingestion Controller - Roadmap Phase 21: Call Ingestion (Manual Upload)
@@ -17,7 +18,7 @@ const { isTenantFeatureEnabled } = require("../services/trialEntitlementService"
  */
 const ingestAudio = async (req, res) => {
   try {
-    const tenantId = req.user?.tenantId || req.tenantId
+    const tenantId = getEffectiveTenant(req).tenantId || req.user?.tenantId || req.tenantId
     const user = req.user
     if (user?.role !== "super_admin" && tenantId) {
       const allowed = await isTenantFeatureEnabled(tenantId, "callRecording")
@@ -84,7 +85,7 @@ const ingestAudio = async (req, res) => {
  */
 const ingestCsv = async (req, res) => {
   try {
-    const tenantId = req.user?.tenantId || req.tenantId
+    const tenantId = getEffectiveTenant(req).tenantId || req.user?.tenantId || req.tenantId
     const user = req.user
     const { records = [], csvText = null, agentId = null } = req.body || {}
 
@@ -122,7 +123,7 @@ const ingestCsv = async (req, res) => {
  */
 const getReviewQueue = async (req, res) => {
   try {
-    const tenantId = req.user?.tenantId || req.tenantId
+    const tenantId = getEffectiveTenant(req).tenantId || req.user?.tenantId || req.tenantId
     const user = req.user
     const { page = 1, limit = 50, search = "" } = req.query
 
@@ -157,7 +158,7 @@ const getReviewQueue = async (req, res) => {
  */
 const matchCall = async (req, res) => {
   try {
-    const tenantId = req.user?.tenantId || req.tenantId
+    const tenantId = getEffectiveTenant(req).tenantId || req.user?.tenantId || req.tenantId
     const user = req.user
     const { callId, leadId = null, newLead = null } = req.body || {}
 
@@ -195,7 +196,7 @@ const matchCall = async (req, res) => {
  */
 const getStats = async (req, res) => {
   try {
-    const tenantId = req.user?.tenantId || req.tenantId
+    const tenantId = getEffectiveTenant(req).tenantId || req.user?.tenantId || req.tenantId
     const user = req.user
 
     const result = await callIngestionService.getIngestionStats({ tenantId, user })

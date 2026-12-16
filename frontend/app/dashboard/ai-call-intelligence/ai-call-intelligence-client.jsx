@@ -8,6 +8,7 @@ import { apiClient, API_BASE_URL } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
 import { ScrollableTabs } from "@/components/ui/scrollable-tabs"
 import TrialUpgradeModal from "@/components/trial-upgrade-modal"
+import InBrowserAudioPlayer from "@/components/in-browser-audio-player"
 import {
   Sparkles,
   PhoneCall,
@@ -303,21 +304,38 @@ export default function AICallIntelligenceClient() {
     fetchCallDetail(callId)
   }
 
+  // Active poll cleanup registry (prevents leaked timers on unmount or re-trigger)
+  const activePollTimersRef = useRef(new Set())
+  const [seekRequest, setSeekRequest] = useState(null)
+
+  const clearAllPollTimers = useCallback(() => {
+    activePollTimersRef.current.forEach((entry) => {
+      if (entry.intervalId) clearInterval(entry.intervalId)
+      if (entry.timeoutId) clearTimeout(entry.timeoutId)
+    })
+    activePollTimersRef.current.clear()
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      clearAllPollTimers()
+    }
+  }, [clearAllPollTimers])
+
   // Close Drawer
   const handleCloseDrawer = () => {
     setDrawerOpen(false)
+    setSeekRequest(null)
     if (audioRef.current) {
       audioRef.current.pause()
     }
     setIsPlaying(false)
   }
 
-  // Audio seek handler
+  // Audio seek handler (delegates to InBrowserAudioPlayer)
   const handleSeek = (seconds) => {
-    if (audioRef.current && !isNaN(seconds)) {
-      audioRef.current.currentTime = seconds
-      audioRef.current.play().catch(() => {})
-      setIsPlaying(true)
+    if (!isNaN(seconds)) {
+      setSeekRequest({ seconds: Number(seconds), nonce: Date.now() })
     }
   }
 
@@ -343,24 +361,31 @@ export default function AICallIntelligenceClient() {
               : c
           )
         )
-        // Reload detail and list immediately & start polling until terminal status
+        // Reload detail and list immediately & start polling until terminal status (cleaned up on unmount)
         fetchCallDetail(callId)
         fetchCallsList()
         fetchDashboardMetrics()
 
-        const pollInterval = setInterval(async () => {
+        const timerEntry = { intervalId: null, timeoutId: null }
+        const stopPoll = () => {
+          if (timerEntry.intervalId) clearInterval(timerEntry.intervalId)
+          if (timerEntry.timeoutId) clearTimeout(timerEntry.timeoutId)
+          activePollTimersRef.current.delete(timerEntry)
+        }
+        timerEntry.intervalId = setInterval(async () => {
           try {
             const statusRes = await apiClient.getAICallStatus(callId)
             const st = statusRes?.data || statusRes
             if (st?.overallStatus === "COMPLETED" || st?.overallStatus === "FAILED") {
-              clearInterval(pollInterval)
+              stopPoll()
               fetchCallDetail(callId)
               fetchCallsList()
               fetchDashboardMetrics()
             }
           } catch (_) {}
         }, 3000)
-        setTimeout(() => clearInterval(pollInterval), 900000)
+        timerEntry.timeoutId = setTimeout(stopPoll, 900000)
+        activePollTimersRef.current.add(timerEntry)
       } else {
         toast.error(res?.error || "Reprocess failed")
       }
@@ -477,20 +502,27 @@ export default function AICallIntelligenceClient() {
         fetchCallsList()
         fetchDashboardMetrics()
 
-        // Poll for completion (supports long 30-60+ min calls up to 15m UI poll)
-        const pollInterval = setInterval(async () => {
+        // Poll for completion (supports long 30-60+ min calls up to 15m UI poll, cleaned up on unmount)
+        const timerEntry = { intervalId: null, timeoutId: null }
+        const stopPoll = () => {
+          if (timerEntry.intervalId) clearInterval(timerEntry.intervalId)
+          if (timerEntry.timeoutId) clearTimeout(timerEntry.timeoutId)
+          activePollTimersRef.current.delete(timerEntry)
+        }
+        timerEntry.intervalId = setInterval(async () => {
           try {
             const statusRes = await apiClient.getAICallStatus(callId)
             const st = statusRes?.data || statusRes
             if (st?.overallStatus === "COMPLETED" || st?.overallStatus === "FAILED") {
-              clearInterval(pollInterval)
+              stopPoll()
               fetchCallDetail(callId)
               fetchCallsList()
               fetchDashboardMetrics()
             }
           } catch (_) {}
         }, 3000)
-        setTimeout(() => clearInterval(pollInterval), 900000)
+        timerEntry.timeoutId = setTimeout(stopPoll, 900000)
+        activePollTimersRef.current.add(timerEntry)
       } else {
         toast.error(res?.message || res?.error || "Analysis trigger failed")
       }
@@ -1367,52 +1399,18 @@ export default function AICallIntelligenceClient() {
               </div>
             </div>
 
-            {/* Audio Streaming Bar */}
+            {/* Authenticated Audio Streaming Player (supports Mode A & Mode B Blob fallback + transcript seeking) */}
             {selectedCallId && (
-              <div className="bg-slate-900 text-white px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800">
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!audioRef.current) return
-                      if (isPlaying) {
-                        audioRef.current.pause()
-                        setIsPlaying(false)
-                      } else {
-                        audioRef.current.play().catch(() => {})
-                        setIsPlaying(true)
-                      }
-                    }}
-                    className="p-2 rounded-full bg-indigo-600 hover:bg-indigo-500 text-white transition shadow-sm"
-                  >
-                    {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
-                  </button>
-                  <div className="text-xs">
-                    <p className="font-semibold">Call Recording Playback</p>
-                    <p className="text-[10px] text-slate-400">
-                      {formatDuration(audioCurrentTime)} / {formatDuration(audioDuration || detailData.call?.recording?.duration || 0)}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="w-full sm:flex-1 sm:max-w-xs sm:mx-4">
-                  <input
-                    type="range"
-                    min="0"
-                    max={audioDuration || detailData.call?.recording?.duration || 100}
-                    value={audioCurrentTime}
-                    onChange={(e) => handleSeek(Number(e.target.value))}
-                    className="w-full accent-indigo-500 cursor-pointer"
-                  />
-                </div>
-
-                <audio
-                  ref={audioRef}
-                  src={`${API_BASE_URL}/calls/${selectedCallId}/recording?format=mp3${authToken ? `&token=${encodeURIComponent(authToken)}` : ""}`}
-                  onTimeUpdate={(e) => setAudioCurrentTime(e.target.currentTime)}
-                  onLoadedMetadata={(e) => setAudioDuration(e.target.duration)}
-                  onEnded={() => setIsPlaying(false)}
-                  className="hidden"
+              <div className="px-4 sm:px-6 py-3 bg-slate-950 border-b border-slate-800">
+                <InBrowserAudioPlayer
+                  callId={selectedCallId}
+                  recording={detailData.call?.recording || { duration: detailData.call?.duration || detailData.call?.durationSeconds || 0 }}
+                  agentName={detailData.call?.agentName || detailData.call?.agentId?.name || "Agent"}
+                  leadPhone={detailData.call?.leadId?.phone || detailData.call?.phoneNumber || detailData.call?.number || ""}
+                  direction={detailData.call?.direction || "outbound"}
+                  compact={true}
+                  autoPlay={false}
+                  seekRequest={seekRequest}
                 />
               </div>
             )}

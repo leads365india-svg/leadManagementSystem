@@ -1,5 +1,6 @@
 const shopifyService = require("../services/shopifyService")
 const { Integration } = require("../models/Integration")
+const { encrypt } = require("../utils/cryptoUtils")
 
 /**
  * Leads-365 CRM - Shopify Controller (Phase 3A)
@@ -73,23 +74,27 @@ const connectShopifyIntegration = async (req, res) => {
       type: "shopify",
     })
 
+    const encryptedCreds = encrypt({ shopifySharedSecret: sharedSecret.trim() }).serialized
+
     if (!integration) {
       integration = new Integration({
         tenantId,
         name: name || `Shopify (${cleanDomain})`,
         type: "shopify",
         status: "active",
+        credentials: encryptedCreds,
         settings: {
           shopifyShopDomain: cleanDomain,
-          shopifySharedSecret: sharedSecret.trim(),
           duplicateHandling: duplicateHandling || "reject",
         },
       })
     } else {
       integration.name = name || integration.name
       integration.status = "active"
+      integration.credentials = encryptedCreds
       integration.settings.shopifyShopDomain = cleanDomain
-      integration.settings.shopifySharedSecret = sharedSecret.trim()
+      // Remove any legacy plaintext shared secret once encrypted at rest
+      integration.settings.shopifySharedSecret = undefined
       if (duplicateHandling) {
         integration.settings.duplicateHandling = duplicateHandling
       }

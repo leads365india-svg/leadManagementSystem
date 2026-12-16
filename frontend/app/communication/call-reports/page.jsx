@@ -477,7 +477,7 @@ function CallReportsClient() {
       <div className="space-y-3">
         <Breadcrumb
           items={[
-            { label: "Dashboard", href: "/portal/dashboard" },
+            { label: "Dashboard", href: "/dashboard" },
             { label: "Communication", href: "/communication/follow-ups" },
             { label: "Call Reports", active: true },
           ]}
@@ -729,6 +729,8 @@ function CallReportsClient() {
                   <option value="all">All Directions</option>
                   <option value="outbound">Outbound</option>
                   <option value="inbound">Inbound</option>
+                  <option value="missed">Missed</option>
+                  <option value="rejected">Rejected</option>
                 </select>
 
                 {/* Status */}
@@ -739,6 +741,8 @@ function CallReportsClient() {
                 >
                   <option value="all">All Statuses</option>
                   <option value="completed">Completed</option>
+                  <option value="missed">Missed</option>
+                  <option value="rejected">Rejected</option>
                   <option value="busy">Busy</option>
                   <option value="no-answer">No Answer</option>
                   <option value="failed">Failed</option>
@@ -829,7 +833,17 @@ function CallReportsClient() {
                     </tr>
                   ) : (
                     filteredCalls.map((call) => {
-                      const isOutbound = call.direction === "outbound"
+                      const normDirection = String(call.direction || "").toLowerCase()
+                      const isOutbound = normDirection === "outbound"
+                      const isMissedDir = normDirection === "missed"
+                      const isRejectedDir = normDirection === "rejected"
+                      const normStatus = String(call.status || "").toLowerCase()
+                      const displayStatus =
+                        normStatus === "missed" || (isMissedDir && normStatus === "completed")
+                          ? "missed"
+                          : normStatus === "rejected" || (isRejectedDir && normStatus === "completed")
+                          ? "rejected"
+                          : normStatus || "completed"
                       return (
                         <tr key={call._id || call.id} className="hover:bg-slate-50/60 transition-colors">
                           {/* Direction */}
@@ -839,11 +853,15 @@ function CallReportsClient() {
                                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold ${
                                   isOutbound
                                     ? "bg-emerald-50 text-emerald-700 border border-emerald-200/60"
+                                    : isMissedDir
+                                    ? "bg-amber-50 text-amber-700 border border-amber-200/60"
+                                    : isRejectedDir
+                                    ? "bg-rose-50 text-rose-700 border border-rose-200/60"
                                     : "bg-blue-50 text-blue-700 border border-blue-200/60"
                                 }`}
                               >
                                 {isOutbound ? <PhoneOutgoing className="w-3.5 h-3.5" /> : <PhoneIncoming className="w-3.5 h-3.5" />}
-                                <span className="capitalize">{call.direction}</span>
+                                <span className="capitalize">{normDirection || "inbound"}</span>
                               </span>
                               {call.source === "whatsapp_voip" && (
                                 <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
@@ -895,15 +913,15 @@ function CallReportsClient() {
                           <td className="px-5 py-4">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span
-                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                                  call.status === "completed"
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full capitalize ${
+                                  displayStatus === "completed"
                                     ? "bg-emerald-50 text-emerald-700 border border-emerald-200/50"
-                                    : call.status === "busy"
+                                    : displayStatus === "busy" || displayStatus === "missed"
                                     ? "bg-amber-50 text-amber-700 border border-amber-200/50"
                                     : "bg-rose-50 text-rose-700 border border-rose-200/50"
                                 }`}
                               >
-                                {call.status}
+                                {displayStatus}
                               </span>
                               {call.disposition && (
                                 <span className="text-[10px] font-medium bg-slate-100 text-slate-700 px-2 py-0.5 rounded-md border border-slate-200">

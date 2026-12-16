@@ -66,6 +66,17 @@ async function startWorker() {
     registerAllHandlers()
     console.log(`✅ [Worker] Job handlers registered.`)
 
+    // Initialize Meta Lead Ads queue worker (BullMQ + Redis or MongoDB fallback) & safety-net pollers
+    try {
+      const { initMetaLeadQueue } = require("./services/metaLeadQueue.service")
+      const { startMetaPollers } = require("./services/metaPoller.service")
+      initMetaLeadQueue({ startWorker: true })
+      startMetaPollers()
+      console.log(`✅ [Worker] Meta Lead Ads queue worker & pollers initialized.`)
+    } catch (metaErr) {
+      console.warn("⚠️ [Worker] Meta Lead Ads worker initialization notice:", metaErr.message)
+    }
+
     // Recover stale AI Call Intelligence jobs stuck >20 minutes on startup
     try {
       const { recoverStaleAiJobs, RECOVER_STALE_JOB_NAME } = require("./services/aiCallProcessingPipeline")
@@ -104,6 +115,11 @@ async function shutdown(signal) {
   }
 
   scheduler.stopScheduler()
+
+  try {
+    const { stopMetaPollers } = require("./services/metaPoller.service")
+    stopMetaPollers()
+  } catch (_) {}
 
   if (activeJob) {
     console.log(`⏳ [Worker] Waiting for in-flight job '${activeJob.name}' (${activeJob.jobId}) to finish...`)

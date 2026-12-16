@@ -512,8 +512,11 @@ export default function LeadDetailDrawer({
         .sort((a, b) => a.order - b.order)
     }
 
-    // 2. Fallback: Legacy plain key-value object in lead.metadata.customFields
-    const rawObj = lead?.metadata?.customFields
+    // 2. Fallback: Plain key-value object in lead.customFields (v2 Meta Lead Ads) or lead.metadata.customFields
+    const rawObj =
+      lead?.customFields && typeof lead.customFields === "object" && !Array.isArray(lead.customFields) && Object.keys(lead.customFields).length > 0
+        ? lead.customFields
+        : lead?.metadata?.customFields
     if (rawObj && typeof rawObj === "object" && !Array.isArray(rawObj)) {
       return Object.entries(rawObj)
         .filter(([key, val]) => {
@@ -2814,6 +2817,7 @@ export default function LeadDetailDrawer({
                           <span className="text-slate-800 break-words">
                             {lead?.attribution?.firstTouch?.campaign ||
                               lead?.metadata?.utmCampaign ||
+                              lead?.campaignName ||
                               lead?.metadata?.campaignName ||
                               "—"}
                           </span>
@@ -2823,6 +2827,7 @@ export default function LeadDetailDrawer({
                           <span className="text-slate-800 break-words">
                             {lead?.attribution?.firstTouch?.content ||
                               lead?.metadata?.utmContent ||
+                              lead?.adName ||
                               lead?.metadata?.adName ||
                               "—"}
                           </span>
@@ -2832,6 +2837,7 @@ export default function LeadDetailDrawer({
                           <span className="text-slate-800 break-words">
                             {lead?.attribution?.firstTouch?.term ||
                               lead?.metadata?.utmTerm ||
+                              lead?.adsetName ||
                               lead?.metadata?.adsetName ||
                               "—"}
                           </span>
@@ -2845,27 +2851,47 @@ export default function LeadDetailDrawer({
                         <div>
                           <span className="text-slate-400 block text-[10px]">Ad ID</span>
                           <span className="text-slate-800 truncate block">
-                            {lead?.attribution?.firstTouch?.adId || lead?.metadata?.adId || "—"}
+                            {lead?.attribution?.firstTouch?.adId || lead?.adId || lead?.metadata?.adId || "—"}
                           </span>
                         </div>
                         <div>
                           <span className="text-slate-400 block text-[10px]">Ad Set ID</span>
                           <span className="text-slate-800 truncate block">
-                            {lead?.attribution?.firstTouch?.adSetId || lead?.metadata?.adsetId || "—"}
+                            {lead?.attribution?.firstTouch?.adSetId || lead?.adsetId || lead?.metadata?.adsetId || "—"}
                           </span>
                         </div>
                         <div>
                           <span className="text-slate-400 block text-[10px]">Campaign ID</span>
                           <span className="text-slate-800 truncate block">
-                            {lead?.attribution?.firstTouch?.campaignId || lead?.metadata?.campaignId || "—"}
+                            {lead?.attribution?.firstTouch?.campaignId || lead?.campaignId || lead?.metadata?.campaignId || "—"}
                           </span>
                         </div>
                         <div>
-                          <span className="text-slate-400 block text-[10px]">Form ID</span>
-                          <span className="text-slate-800 truncate block">
-                            {lead?.formId || lead?.metadata?.formId || "—"}
+                          <span className="text-slate-400 block text-[10px]">Form</span>
+                          <span className="text-slate-800 truncate block" title={lead?.formName || lead?.formId || lead?.metadata?.formId || ""}>
+                            {lead?.formName || lead?.formId || lead?.metadata?.formId || "—"}
                           </span>
                         </div>
+                        {(lead?.platform || lead?.metadata?.platform) && (
+                          <div>
+                            <span className="text-slate-400 block text-[10px]">Platform</span>
+                            <span className="text-slate-800 truncate block uppercase">
+                              {String(lead?.platform || lead?.metadata?.platform) === "ig"
+                                ? "Instagram"
+                                : String(lead?.platform || lead?.metadata?.platform) === "fb"
+                                ? "Facebook"
+                                : lead?.platform || lead?.metadata?.platform}
+                            </span>
+                          </div>
+                        )}
+                        {lead?.metaLeadId && (
+                          <div>
+                            <span className="text-slate-400 block text-[10px]">Meta Lead ID</span>
+                            <span className="text-slate-800 truncate block" title={lead.metaLeadId}>
+                              {lead.metaLeadId}
+                            </span>
+                          </div>
+                        )}
                         <div>
                           <span className="text-slate-400 block text-[10px]">GCLID</span>
                           <span className="text-slate-800 truncate block">

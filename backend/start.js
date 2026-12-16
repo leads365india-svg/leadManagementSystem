@@ -261,9 +261,40 @@ app.use((req, res, next) => {
   return globalCorsMiddleware(req, res, next)
 })
 
-// Enforce HTTPS in production behind reverse proxies / balancers
+// Enforce HTTPS in production behind reverse proxies / balancers (with Host header validation)
+const isValidRedirectHost = async (rawHost) => {
+  if (!rawHost || typeof rawHost !== "string") return false
+  const cleanHost = rawHost.trim().toLowerCase()
+  if (!/^[a-z0-9.-]+(:\d{1,5})?$/.test(cleanHost) || cleanHost.includes("..")) {
+    return false
+  }
+  const hostnameOnly = cleanHost.split(":")[0]
+  const backendUrlHost = (() => {
+    try {
+      return process.env.BACKEND_URL ? new URL(process.env.BACKEND_URL).host.toLowerCase() : ""
+    } catch (_) {
+      return ""
+    }
+  })()
+  if (backendUrlHost && (cleanHost === backendUrlHost || hostnameOnly === backendUrlHost.split(":")[0])) {
+    return true
+  }
+  if (isAllowedOrigin(`https://${cleanHost}`)) {
+    return true
+  }
+  const { isPlatformDomain } = require("./utils/customDomainCache")
+  if (isPlatformDomain(hostnameOnly)) {
+    return true
+  }
+  try {
+    return await isCustomDomainAllowed(`https://${hostnameOnly}`)
+  } catch (_) {
+    return false
+  }
+}
+
 if (process.env.NODE_ENV === "production") {
-  app.use((req, res, next) => {
+  app.use(async (req, res, next) => {
     // OPTIONS preflight requests must NEVER be redirected (causes CORS preflight failure in browsers)
     if (req.method === "OPTIONS") {
       return next()
@@ -271,7 +302,14 @@ if (process.env.NODE_ENV === "production") {
     if (req.secure || req.headers["x-forwarded-proto"] === "https") {
       return next()
     }
-    return res.redirect(301, `https://${req.headers.host}${req.url}`)
+    const rawHost = String(req.headers.host || "").trim()
+    if (!(await isValidRedirectHost(rawHost))) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid Host header",
+      })
+    }
+    return res.redirect(301, `https://${rawHost}${req.url}`)
   })
 }
 
@@ -377,32 +415,20 @@ app.use("/api/tickets", ticketRoutes)
 app.use("/api/public/tickets", publicTicketRoutes)
 app.use("/api/inventory", inventoryRoutes)
 
-// Secure Call Recording Streaming & Playback endpoints (Phase 8 + Final Integration)
+// Secure Call Recording Legacy Path Streaming & Mobile Refresh endpoints (Phase 8 + Final Integration)
 const {
-  uploadMobileRecording,
   mobileRefreshToken,
-  streamCallRecording,
   streamRecordingByPath,
 } = require("./controllers/mobileController")
 const { authenticate, requireTenantFeature } = require("./middleware/authMiddleware")
-const { authenticateRecordingUpload } = require("./middleware/recordingAuthMiddleware")
 
-// Strictly authenticated recording access — prevents unauthenticated streaming or cross-tenant exposure
-app.get("/uploads/recordings/:tenantId/:fileName", checkDbConnection, authenticate, streamRecordingByPath)
+// Strictly authenticated legacy recording path access — canonical /api/calls/:id/recording lives in routes/callRoutes.js
 app.get(
-  "/api/calls/:callId/recording",
+  "/uploads/recordings/:tenantId/:fileName",
   checkDbConnection,
   authenticate,
   requireTenantFeature("callRecording"),
-  streamCallRecording,
-)
-app.put(
-  "/api/calls/:callId/recording",
-  checkDbConnection,
-  recordingUploadLimiter,
-  authenticateRecordingUpload,
-  requireTenantFeature("callRecording"),
-  uploadMobileRecording,
+  streamRecordingByPath
 )
 app.post("/api/auth/refresh", mobileRefreshToken)
 
@@ -410,7 +436,7 @@ app.use("/api/calls", callRoutes)
 app.use("/api/devices", deviceRoutes)
 app.use("/api/mobile", mobileRoutes)
 app.use("/api/mobile/v1", mobileRoutes)
-app.use("/mobile/v1", checkDbConnection, mobileRoutes)
+app.use("/mobile/v1", dashboardLimiter, checkDbConnection, tenantContextMiddleware, mobileRoutes)
 app.use("/api/privacy", privacyRoutes)
 app.use("/api/media", mediaRoutes)
 
@@ -496,6 +522,40 @@ const setupGracefulShutdown = (httpServer) => {
 
   process.on("SIGTERM", () => shutdown("SIGTERM"))
   process.on("SIGINT", () => shutdown("SIGINT"))
+}
+
+// Structured process-level safety handlers (prevents silent crashes or swallowed async failures)
+if (!global.__LEADS365_PROCESS_HANDLERS_REGISTERED__) {
+  global.__LEADS365_PROCESS_HANDLERS_REGISTERED__ = true
+  process.on("unhandledRejection", (reason, promise) => {
+    const errPayload =
+      reason instanceof Error
+        ? { name: reason.name, message: reason.message, stack: reason.stack }
+        : { reason: String(reason) }
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "process_unhandled_rejection",
+        timestamp: new Date().toISOString(),
+        ...errPayload,
+      })
+    )
+  })
+  process.on("uncaughtException", (err) => {
+    console.error(
+      JSON.stringify({
+        level: "fatal",
+        event: "process_uncaught_exception",
+        timestamp: new Date().toISOString(),
+        name: err?.name || "Error",
+        message: err?.message || String(err),
+        stack: err?.stack || "",
+      })
+    )
+    if (process.env.NODE_ENV === "production") {
+      setTimeout(() => process.exit(1), 1000).unref()
+    }
+  })
 }
 
 function configureHttpServerTimeouts(httpServer) {

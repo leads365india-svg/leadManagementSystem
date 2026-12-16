@@ -42,19 +42,26 @@ function normalizePhoneE164(phone, defaultPrefix = DEFAULT_COUNTRY_CODE) {
     return ""
   }
 
-  // 1. Explicit "+" prefix passed: preserve country code
-  if (hasPlus) {
-    // E.164 allows 7 to 15 digits
-    if (digitsOnly.length >= 6 && digitsOnly.length <= 15) {
-      return `+${digitsOnly}`
+  // Helper to strip India trunk prefix 0 after country code 91 (e.g. "+91 09876543210" -> "919876543210")
+  const cleanIndiaTrunkZero = (digits) => {
+    if (digits.length === 13 && digits.startsWith("910")) {
+      return `91${digits.slice(3)}`
     }
-    return `+${digitsOnly}`
+    return digits
   }
 
-  // 2. Explicit "00" international dialing prefix
+  // 1. Explicit "+" prefix passed: preserve country code (and strip trunk 0 in +91 0XXXXXXXXXX)
+  if (hasPlus) {
+    const normalizedDigits = cleanIndiaTrunkZero(digitsOnly)
+    return `+${normalizedDigits}`
+  }
+
+  // 2. Explicit "00" international dialing prefix (e.g. "009109876543210" or "0015550192834")
   if (hasDoubleZero && digitsOnly.length >= 7) {
-    const withoutDoubleZero = digitsOnly.replace(/^00/, "")
-    return `+${withoutDoubleZero}`
+    const withoutDoubleZero = cleanIndiaTrunkZero(digitsOnly.replace(/^00+/, ""))
+    if (withoutDoubleZero.length >= 5) {
+      return `+${withoutDoubleZero}`
+    }
   }
 
   // 3. Indian phone rules (defaultPrefix is "+91")
@@ -72,6 +79,11 @@ function normalizePhoneE164(phone, defaultPrefix = DEFAULT_COUNTRY_CODE) {
     // 12-digit starting with 91: e.g. 919876543210 -> +919876543210
     if (digitsOnly.length === 12 && digitsOnly.startsWith("91")) {
       return `+${digitsOnly}`
+    }
+
+    // 13-digit starting with 910 (country code + trunk 0): e.g. 9109876543210 -> +919876543210
+    if (digitsOnly.length === 13 && digitsOnly.startsWith("910")) {
+      return `+91${digitsOnly.slice(3)}`
     }
   }
 

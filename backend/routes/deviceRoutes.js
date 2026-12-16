@@ -5,7 +5,7 @@ const {
   updateDeviceStatus,
   getDeviceById,
 } = require("../controllers/callController")
-const { authenticate, requireTenantFeature } = require("../middleware/authMiddleware")
+const { authenticate, requireAccountAdmin, requireTenantFeature } = require("../middleware/authMiddleware")
 
 const router = express.Router()
 
@@ -25,7 +25,7 @@ router.post("/", requireTenantFeature("callRecording"), registerDevice)
 router.get("/:id", getDeviceById)
 
 // PATCH /api/devices/:id/status - Update device status (active or revoked)
-router.patch("/:id/status", requireTenantFeature("callRecording"), updateDeviceStatus)
+router.patch("/:id/status", requireAccountAdmin, requireTenantFeature("callRecording"), updateDeviceStatus)
 
 module.exports = router
 

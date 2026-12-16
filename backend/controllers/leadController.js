@@ -23,8 +23,8 @@ const pushAndCondition = (query, condition) => {
 }
 
 const ALLOWED_SORT_FIELDS = ["name", "email", "phone", "city", "source", "status", "assignedTo", "createdAt", "updatedAt", "lastInteractionAt", "lastActivityAt", "lastContactedAt"]
-const { getEffectiveTenant } = require("../middleware/tenantContext")
-const { scopeFilter, checkDirectObjectAccess } = require("../utils/rbacScope")
+const { getEffectiveTenant, applyWorkspaceScope } = require("../middleware/tenantContext")
+const { scopeFilter, checkDirectObjectAccess, hasPermission } = require("../utils/rbacScope")
 const leadService = require("../services/leadService")
 const { normalizePhoneE164 } = require("../utils/phoneNormalizer")
 const assignmentService = require("../services/assignmentService")
@@ -120,6 +120,12 @@ const getLeads = async (req, res) => {
         { "metadata.adName": { $regex: sanitizedSearch, $options: "i" } },
         { "metadata.adId": { $regex: sanitizedSearch, $options: "i" } },
         { "metadata.campaignName": { $regex: sanitizedSearch, $options: "i" } },
+        { campaignName: { $regex: sanitizedSearch, $options: "i" } },
+        { adName: { $regex: sanitizedSearch, $options: "i" } },
+        { adId: { $regex: sanitizedSearch, $options: "i" } },
+        { adsetName: { $regex: sanitizedSearch, $options: "i" } },
+        { metaFormId: { $regex: sanitizedSearch, $options: "i" } },
+        { metaLeadId: { $regex: sanitizedSearch, $options: "i" } },
       ]
 
       pushAndCondition(query, { $or: searchConditions })
@@ -160,8 +166,8 @@ const getLeads = async (req, res) => {
     // Source filter (align combined labels like Meta Ads / WhatsApp / Inbound Call while preserving exact per-platform filters)
     if (source && source !== "all") {
       const trimmedSource = String(source).trim()
-      if (trimmedSource === "Meta Ads") {
-        query.source = { $in: ["Facebook", "Instagram", "Meta Ads"] }
+      if (trimmedSource === "Meta Ads" || trimmedSource.toLowerCase() === "meta") {
+        query.source = { $in: ["Facebook", "Instagram", "Meta Ads", "meta", "Meta"] }
       } else if (trimmedSource === "WhatsApp") {
         query.source = { $in: ["WhatsApp", "WhatsApp Cloud API"] }
       } else if (trimmedSource === "Inbound Call" || trimmedSource === "Incoming Call") {
@@ -209,6 +215,8 @@ const getLeads = async (req, res) => {
             "attribution.lastTouch.campaign",
             "metadata.utmCampaign",
             "metadata.campaignName",
+            "campaignName",
+            "campaignId",
           ],
           utmCampaignVal
         )
@@ -227,6 +235,8 @@ const getLeads = async (req, res) => {
             "metadata.adName",
             "attribution.firstTouch.adId",
             "metadata.adId",
+            "adName",
+            "adId",
           ],
           utmContentVal
         )
@@ -243,6 +253,8 @@ const getLeads = async (req, res) => {
             "attribution.lastTouch.term",
             "metadata.utmTerm",
             "metadata.adsetName",
+            "adsetName",
+            "adsetId",
           ],
           utmTermVal
         )
@@ -526,7 +538,19 @@ const getLeads = async (req, res) => {
         quotationRequestedEvidence: lead.quotationRequestedEvidence || "",
         quotationStatus: lead.quotationStatus || "None",
         message: lead.message || "",
-        formId: lead.formId || "",
+        formId: lead.formId || lead.metaFormId || "",
+        formName: lead.formName || lead.metadata?.formName || "",
+        metaLeadId: lead.metaLeadId || lead.metadata?.metaLeadId || "",
+        metaPageId: lead.metaPageId || lead.metadata?.metaPageId || "",
+        metaFormId: lead.metaFormId || lead.metadata?.metaFormId || "",
+        campaignId: lead.campaignId || lead.metadata?.campaignId || lead.attribution?.firstTouch?.campaignId || "",
+        campaignName: lead.campaignName || lead.metadata?.campaignName || lead.attribution?.firstTouch?.campaign || "",
+        adsetId: lead.adsetId || lead.metadata?.adsetId || lead.attribution?.firstTouch?.adSetId || "",
+        adsetName: lead.adsetName || lead.metadata?.adsetName || lead.attribution?.firstTouch?.term || "",
+        adId: lead.adId || lead.metadata?.adId || lead.attribution?.firstTouch?.adId || "",
+        adName: lead.adName || lead.metadata?.adName || lead.attribution?.firstTouch?.content || "",
+        platform: lead.platform || lead.metadata?.platform || "",
+        customFields: Array.isArray(lead.customFields) ? lead.customFields : [],
         landingPage: lead.landingPage || "",
         isEmailVerified: Boolean(lead.isEmailVerified),
         verificationStatus: lead.verificationStatus || "unverified",
@@ -790,6 +814,7 @@ const getLeadById = async (req, res) => {
     if (lead.tenantId) {
       callFilter.tenantId = lead.tenantId
     }
+    applyWorkspaceScope(callFilter, req)
 
     const latestPlayableCall = await Call.findOne(callFilter)
       .setOptions({ skipTenantFilter: true })
@@ -942,7 +967,7 @@ const updateLead = async (req, res) => {
 
     // Deal & Closing Amount Handling - Phase 5
     // Rule 9: Prevent unauthorized users from changing another agent's closure data
-    if (lead.status === "Closed-Won" && req.user?.role !== "admin" && req.user?.role !== "superadmin") {
+    if (lead.status === "Closed-Won" && req.user?.role !== "account_admin" && req.user?.role !== "super_admin") {
       const isClosedByOther = lead.closedBy && req.user?._id && String(lead.closedBy) !== String(req.user._id)
       if (isClosedByOther && (req.body.closedWonAmount !== undefined || req.body.closingNotes !== undefined)) {
         res.status(403).json({
@@ -1068,8 +1093,6 @@ const updateLead = async (req, res) => {
       }
     }
     if (source !== undefined) updates.source = typeof source === "string" && source.trim() ? source.trim() : "Website"
-    if (assignedTo !== undefined) updates.assignedTo = typeof assignedTo === "string" && assignedTo.trim() ? assignedTo.trim() : "Unassigned"
-    if (req.body.assignedStaffId !== undefined) updates.assignedStaffId = typeof req.body.assignedStaffId === "string" ? req.body.assignedStaffId.trim() : "unassigned"
     if (message !== undefined) updates.message = typeof message === "string" ? message.trim() : ""
     if (req.body.company !== undefined) {
       const companyVal = typeof req.body.company === "string" ? req.body.company.trim() : ""
@@ -1086,19 +1109,78 @@ const updateLead = async (req, res) => {
     if (req.body.tags !== undefined && Array.isArray(req.body.tags)) {
       updates.tags = req.body.tags.map((t) => String(t).trim().toLowerCase()).filter(Boolean)
     }
-    if (req.body.ownerId !== undefined) {
-      if (req.body.ownerId && mongoose.Types.ObjectId.isValid(req.body.ownerId)) {
-        updates.ownerId = new mongoose.Types.ObjectId(req.body.ownerId)
-        updates.assignedStaffId = updates.ownerId.toString()
-      } else {
-        updates.ownerId = null
+
+    // Gate assignment mutations on `leads.assign` permission + verify target User/Team belongs to lead.tenantId
+    const incomingAssignedTo = assignedTo !== undefined ? (typeof assignedTo === "string" && assignedTo.trim() ? assignedTo.trim() : "Unassigned") : undefined
+    const incomingAssignedStaffId = req.body.assignedStaffId !== undefined ? (typeof req.body.assignedStaffId === "string" ? req.body.assignedStaffId.trim() : "unassigned") : undefined
+    const incomingOwnerIdStr = req.body.ownerId !== undefined
+      ? (req.body.ownerId && mongoose.Types.ObjectId.isValid(req.body.ownerId) ? String(req.body.ownerId) : "")
+      : undefined
+    const incomingTeamIdStr = req.body.teamId !== undefined
+      ? (req.body.teamId && mongoose.Types.ObjectId.isValid(req.body.teamId) ? String(req.body.teamId) : "")
+      : undefined
+
+    const assignmentChanged =
+      (incomingAssignedTo !== undefined && incomingAssignedTo !== (lead.assignedTo || "Unassigned")) ||
+      (incomingAssignedStaffId !== undefined && incomingAssignedStaffId !== (lead.assignedStaffId || "unassigned")) ||
+      (incomingOwnerIdStr !== undefined && incomingOwnerIdStr !== (lead.ownerId ? lead.ownerId.toString() : "")) ||
+      (incomingTeamIdStr !== undefined && incomingTeamIdStr !== (lead.teamId ? lead.teamId.toString() : ""))
+
+    if (assignmentChanged) {
+      if (!hasPermission(req.user, "leads.assign")) {
+        res.status(403).json({
+          success: false,
+          error: "Access denied. You do not have permission to reassign leads.",
+        })
+        return
       }
-    }
-    if (req.body.teamId !== undefined) {
-      if (req.body.teamId && mongoose.Types.ObjectId.isValid(req.body.teamId)) {
-        updates.teamId = new mongoose.Types.ObjectId(req.body.teamId)
-      } else {
-        updates.teamId = null
+
+      const targetUserIdCandidate =
+        (incomingOwnerIdStr && mongoose.Types.ObjectId.isValid(incomingOwnerIdStr) ? incomingOwnerIdStr : null) ||
+        (incomingAssignedStaffId && incomingAssignedStaffId !== "unassigned" && mongoose.Types.ObjectId.isValid(incomingAssignedStaffId) ? incomingAssignedStaffId : null)
+
+      if (targetUserIdCandidate) {
+        const User = require("../models/User")
+        const targetUser = await User.findOne({ _id: targetUserIdCandidate, tenantId: lead.tenantId })
+          .setOptions({ skipTenantFilter: true })
+          .select("_id name")
+          .lean()
+        if (!targetUser) {
+          res.status(400).json({
+            success: false,
+            error: "Invalid assignee: target user does not belong to this organization.",
+          })
+          return
+        }
+      }
+
+      if (incomingTeamIdStr) {
+        const Team = require("../models/Team")
+        const targetTeam = await Team.findOne({ _id: incomingTeamIdStr, tenantId: lead.tenantId })
+          .setOptions({ skipTenantFilter: true })
+          .select("_id")
+          .lean()
+        if (!targetTeam) {
+          res.status(400).json({
+            success: false,
+            error: "Invalid team: target team does not belong to this organization.",
+          })
+          return
+        }
+      }
+
+      if (incomingAssignedTo !== undefined) updates.assignedTo = incomingAssignedTo
+      if (incomingAssignedStaffId !== undefined) updates.assignedStaffId = incomingAssignedStaffId
+      if (req.body.ownerId !== undefined) {
+        if (incomingOwnerIdStr) {
+          updates.ownerId = new mongoose.Types.ObjectId(incomingOwnerIdStr)
+          updates.assignedStaffId = updates.ownerId.toString()
+        } else {
+          updates.ownerId = null
+        }
+      }
+      if (req.body.teamId !== undefined) {
+        updates.teamId = incomingTeamIdStr ? new mongoose.Types.ObjectId(incomingTeamIdStr) : null
       }
     }
     if (req.body.lastContactedAt !== undefined) {
@@ -1116,7 +1198,13 @@ const updateLead = async (req, res) => {
     }
     if (req.body.metadata !== undefined && typeof req.body.metadata === "object" && req.body.metadata !== null) {
       const meta = getMetadataObject()
-      Object.assign(meta, req.body.metadata)
+      const sanitizedMetadata = { ...req.body.metadata }
+      // Protect immutable audit history and admin-only privacy flags from generic lead edit payloads
+      delete sanitizedMetadata.statusHistory
+      if (req.user?.role !== "account_admin" && req.user?.role !== "super_admin") {
+        delete sanitizedMetadata.isDoNotRecord
+      }
+      Object.assign(meta, sanitizedMetadata)
     }
 
     if (newMetadata) {
@@ -1532,7 +1620,7 @@ const getLeadCalls = async (req, res) => {
       return res.status(400).json({ success: false, error: "Valid lead id is required" })
     }
 
-    const lead = await Lead.findById(id).lean()
+    const lead = await Lead.findOne(applyWorkspaceScope({ _id: id }, req)).lean()
     if (!lead) {
       return res.status(404).json({ success: false, error: "Lead not found" })
     }
@@ -1542,10 +1630,18 @@ const getLeadCalls = async (req, res) => {
       return res.status(403).json({ success: false, error: "Access denied. Cross-tenant access is prohibited." })
     }
 
+    // RBAC object-level view check
+    const leadAccess = await checkDirectObjectAccess(req.user, lead, "leads", "view")
+    if (!leadAccess.allowed) {
+      return res.status(403).json({
+        success: false,
+        error: leadAccess.reason || "Access denied. Outside assigned scope.",
+      })
+    }
+
     const phoneCandidates = [lead.phone, lead.phoneNormalized].filter(
       (p) => typeof p === "string" && p.trim().length > 0
     )
-    const { applyWorkspaceScope } = require("../middleware/tenantContext")
     const callQuery = {
       $or: [
         { leadId: id },
@@ -1692,6 +1788,8 @@ const bulkAssignLeads = async (req, res) => {
           actor: req.user,
           reason: reason || "Bulk reassignment",
           tenantId: assignedTenant,
+          workspaceId: req.tenantContext?.workspaceId || null,
+          workspaceMode: req.tenantContext?.mode || "standalone",
         },
         priority: 1,
       })

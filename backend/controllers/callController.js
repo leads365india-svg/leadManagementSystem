@@ -1,11 +1,12 @@
 const mongoose = require("mongoose")
 const Call = require("../models/Call")
 const Device = require("../models/Device")
+const User = require("../models/User")
 const callService = require("../services/callService")
 const recordingStorage = require("../services/recordingStorage")
 const { checkDirectObjectAccess } = require("../utils/rbacScope")
 const audit = require("../services/auditService")
-const { getEffectiveTenant } = require("../middleware/tenantContext")
+const { getEffectiveTenant, applyWorkspaceScope } = require("../middleware/tenantContext")
 const { enrichCallsWithRecordingStatus } = require("../utils/recordingStatusResolver")
 const { isTenantFeatureEnabled } = require("../services/trialEntitlementService")
 
@@ -29,7 +30,8 @@ const { isTenantFeatureEnabled } = require("../services/trialEntitlementService"
  */
 const createCallLog = async (req, res) => {
   try {
-    const tenantId = req.user.tenantId
+    const { tenantId: effectiveTenantId } = getEffectiveTenant(req)
+    const tenantId = effectiveTenantId || req.user.tenantId
     const {
       leadId,
       number,
@@ -147,7 +149,7 @@ const getCallReportMetrics = async (req, res) => {
         error: "Tenant context required. Please select an authorized tenant to compute call metrics.",
       })
     }
-    const result = await callService.getCallMetrics(effectiveTenantId, req.query)
+    const result = await callService.getCallMetrics(effectiveTenantId, req.query, req.user)
     const metricsData = result.data || result
     return res.status(200).json({
       success: true,
@@ -170,13 +172,14 @@ const getCallReportMetrics = async (req, res) => {
 const getCallById = async (req, res) => {
   try {
     const { id } = req.params
-    const tenantId = req.user.tenantId
+    const { tenantId: effectiveTenantId } = getEffectiveTenant(req)
+    const tenantId = effectiveTenantId || req.user.tenantId
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
       return res.status(400).json({ success: false, error: "Invalid call ID format" })
     }
 
-    const call = await Call.findOne({ _id: id, tenantId })
+    const call = await Call.findOne(applyWorkspaceScope({ _id: id, tenantId }, req))
       .setOptions({ skipTenantFilter: true })
       .populate("agentId", "name email role")
       .populate("leadId", "name phone email company status assignedTo")
@@ -216,7 +219,8 @@ const getCallById = async (req, res) => {
 const updateCallLog = async (req, res) => {
   try {
     const { id } = req.params
-    const tenantId = req.user.tenantId
+    const { tenantId: effectiveTenantId } = getEffectiveTenant(req)
+    const tenantId = effectiveTenantId || req.user.tenantId
     const { disposition, notes } = req.body || {}
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
@@ -247,15 +251,20 @@ const updateCallLog = async (req, res) => {
  */
 const listDevices = async (req, res) => {
   try {
-    const tenantId = req.user.tenantId
+    const { tenantId: effectiveTenantId } = getEffectiveTenant(req)
+    const tenantId = effectiveTenantId || req.user.tenantId
     const { status, userId } = req.query
     const filter = { tenantId }
 
     if (status) filter.status = status
     if (userId && mongoose.Types.ObjectId.isValid(userId)) filter.userId = userId
 
-    // If caller is agent (not admin), only see own devices
-    if (req.user.role === "agent") {
+    // Restrict non-admin / non-manager roles (including custom roles without all-scope permission) to own devices
+    const isPrivilegedRole = ["account_admin", "super_admin", "manager"].includes(req.user.role)
+    const hasAllDevicesScope =
+      Array.isArray(req.user.permissions) &&
+      (req.user.permissions.includes("calls.view.all") || req.user.permissions.includes("devices.view.all"))
+    if (!isPrivilegedRole && !hasAllDevicesScope) {
       filter.userId = req.user._id || req.user.id
     }
 
@@ -286,7 +295,8 @@ const listDevices = async (req, res) => {
  */
 const registerDevice = async (req, res) => {
   try {
-    const tenantId = req.user.tenantId
+    const { tenantId: effectiveTenantId } = getEffectiveTenant(req)
+    const tenantId = effectiveTenantId || req.user.tenantId
     const {
       userId,
       label = "",
@@ -337,7 +347,8 @@ const registerDevice = async (req, res) => {
  */
 const updateDeviceStatus = async (req, res) => {
   try {
-    const tenantId = req.user.tenantId
+    const { tenantId: effectiveTenantId } = getEffectiveTenant(req)
+    const tenantId = effectiveTenantId || req.user.tenantId
     const { id } = req.params
     const { status } = req.body || {}
 
@@ -360,6 +371,11 @@ const updateDeviceStatus = async (req, res) => {
 
     device.status = normalizedStatus.toUpperCase()
     await device.save()
+
+    if (normalizedStatus === "revoked" && device.userId) {
+      // Bump user tokenVersion so even pre-existing tokens without embedded deviceId are invalidated immediately
+      await User.findByIdAndUpdate(device.userId, { $inc: { tokenVersion: 1 } }).catch(() => {})
+    }
 
     // Audit log device revocation
     await audit.log({
@@ -394,12 +410,13 @@ const updateDeviceStatus = async (req, res) => {
  */
 const uploadCallRecording = async (req, res) => {
   try {
-    const callId = req.params.id
-    const tenantId = req.user?.tenantId || req.tenantId
+    const callId = req.params.id || req.params.callId
+    const { tenantId: effectiveTenantId } = getEffectiveTenant(req)
+    const tenantId = effectiveTenantId || req.user?.tenantId || req.tenantId
     const user = req.user
     const mimeType = req.headers["content-type"] || "audio/mp4"
-    const expectedSha256 = req.headers["x-audio-sha256"] || req.headers["x-sha256"] || null
-    const filename = req.headers["x-filename"] || null
+    const expectedSha256 = req.headers["x-content-sha256"] || req.headers["x-audio-sha256"] || req.headers["x-sha256"] || null
+    const filename = req.headers["x-file-name"] || req.headers["x-filename"] || null
     const contentLength = parseInt(req.headers["content-length"], 10) || 0
     const retentionDays = parseInt(process.env.RECORDING_RETENTION_DAYS, 10) || 30
 
@@ -429,10 +446,17 @@ const uploadCallRecording = async (req, res) => {
       retentionDays,
     })
 
+    const resolvedRecordingUrl = result.recordingUrl || `/api/calls/${callId}/recording`
     return res.status(result.isDuplicate ? 200 : 201).json({
       success: true,
       message: result.message,
-      data: result,
+      recordingUrl: resolvedRecordingUrl,
+      remoteRecordingUrl: result.remoteRecordingUrl || resolvedRecordingUrl,
+      data: {
+        ...result,
+        recordingUrl: resolvedRecordingUrl,
+        remoteRecordingUrl: result.remoteRecordingUrl || resolvedRecordingUrl,
+      },
     })
   } catch (err) {
     console.error("[CallController Upload Recording Error]:", err.message)
@@ -516,7 +540,8 @@ const associateCallWithLead = async (req, res) => {
       return res.status(400).json({ success: false, error: "Both call id and leadId are required" })
     }
 
-    const tenantId = req.user.tenantId
+    const { tenantId: effectiveTenantId } = getEffectiveTenant(req)
+    const tenantId = effectiveTenantId || req.user.tenantId
     const result = await callService.associateCallToLead({
       callId: id,
       leadId,
@@ -544,7 +569,8 @@ const associateCallWithLead = async (req, res) => {
  */
 const getDeviceById = async (req, res) => {
   try {
-    const tenantId = req.user.tenantId
+    const { tenantId: effectiveTenantId } = getEffectiveTenant(req)
+    const tenantId = effectiveTenantId || req.user.tenantId
     const { id } = req.params
 
     if (!mongoose.Types.ObjectId.isValid(id)) {

@@ -3,6 +3,7 @@ const { decrypt } = require("../utils/metaVault")
 const { graph } = require("../utils/metaGraph")
 const { saveMetaLead } = require("./metaLeadIngestion.service")
 const queueService = require("./queueService")
+const { runWithTenantContext } = require("../middleware/tenantContext")
 
 /**
  * Meta Lead Queue & Worker Service (Dual-Mode: BullMQ + Redis OR MongoDB queueService)
@@ -22,7 +23,9 @@ const LEADS_ACCESS_CODES = new Set([10, 100, 200])
 
 let bullQueue = null
 let bullWorker = null
-let bullInitialized = false
+let bullConnection = null
+let bullQueueInitialized = false
+let bullWorkerInitialized = false
 let queueMode = "mongodb"
 
 /**
@@ -73,7 +76,15 @@ async function processMetaLeadJob(jobData, deps = {}) {
       leadData.form_id = String(formId)
     }
 
-    const result = await saveMetaLeadFn(conn, leadData)
+    const result = await runWithTenantContext(
+      {
+        tenantId: conn.tenantId,
+        workspaceId: conn.workspaceId || null,
+        mode: conn.workspaceId ? "single_workspace" : "standalone",
+        isSuperAdmin: false,
+      },
+      () => saveMetaLeadFn(conn, leadData)
+    )
 
     await MetaConnModel.updateOne(
       { _id: conn._id },
@@ -152,9 +163,6 @@ function initMetaLeadQueue({ startWorker = true } = {}) {
     return await processMetaLeadJob(job?.payload || {})
   })
 
-  if (bullInitialized) return { mode: queueMode }
-  bullInitialized = true
-
   const redisUrl = (process.env.REDIS_URL || "").trim()
   if (!redisUrl || process.env.NODE_ENV === "test") {
     queueMode = "mongodb"
@@ -164,35 +172,41 @@ function initMetaLeadQueue({ startWorker = true } = {}) {
   try {
     const { Queue, Worker } = require("bullmq")
     const IORedis = require("ioredis")
-    const connection = new IORedis(redisUrl, { maxRetriesPerRequest: null })
 
-    bullQueue = new Queue(BULL_QUEUE_NAME, {
-      connection,
-      defaultJobOptions: {
-        attempts: 6,
-        backoff: { type: "exponential", delay: 5000 },
-        removeOnComplete: 500,
-        removeOnFail: 1000,
-      },
-    })
+    if (!bullQueueInitialized) {
+      bullConnection = new IORedis(redisUrl, { maxRetriesPerRequest: null })
+      bullQueue = new Queue(BULL_QUEUE_NAME, {
+        connection: bullConnection,
+        defaultJobOptions: {
+          attempts: 6,
+          backoff: { type: "exponential", delay: 5000 },
+          removeOnComplete: 500,
+          removeOnFail: 1000,
+        },
+      })
+      bullQueueInitialized = true
+      queueMode = "bullmq"
+    }
 
-    if (startWorker) {
+    if (startWorker && !bullWorkerInitialized && bullConnection) {
       bullWorker = new Worker(
         BULL_QUEUE_NAME,
         async (job) => await processMetaLeadJob(job.data),
-        { connection: connection.duplicate(), concurrency: 5 }
+        { connection: bullConnection.duplicate(), concurrency: 5 }
       )
       bullWorker.on("failed", (job, err) => {
         console.warn(`[MetaLeadQueue] BullMQ job ${job?.id} failed:`, err?.message || err)
       })
+      bullWorkerInitialized = true
+      console.log("✅ [MetaLeadQueue] BullMQ + Redis worker active (concurrency=5).")
     }
-
-    queueMode = "bullmq"
-    console.log("✅ [MetaLeadQueue] BullMQ + Redis worker active (concurrency=5).")
   } catch (_) {
     // bullmq or ioredis not installed — fall back cleanly to MongoDB queueService
     bullQueue = null
     bullWorker = null
+    bullConnection = null
+    bullQueueInitialized = false
+    bullWorkerInitialized = false
     queueMode = "mongodb"
   }
 

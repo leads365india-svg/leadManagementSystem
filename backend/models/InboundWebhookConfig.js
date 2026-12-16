@@ -20,6 +20,12 @@ const inboundWebhookConfigSchema = new mongoose.Schema(
       trim: true,
       unique: true,
     },
+    workspaceId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Workspace",
+      default: null,
+      index: true,
+    },
     webhookKey: {
       type: String,
       required: true,

@@ -147,7 +147,20 @@ const getJwtSecret = () => {
   return (secret && secret.trim()) || "leadflow-dev-secret-key-min32-chars-for-local-only"
 }
 
-// Extract candidate JWT tokens from Authorization header, cookies, or query
+const isQueryTokenAllowedRoute = (req) => {
+  if (!req || req.method !== "GET") return false
+  const rawPath = String(req.originalUrl || `${req.baseUrl || ""}${req.path || ""}` || "").split("?")[0]
+  const cleanPath = rawPath.replace(/\/+$/, "")
+  return (
+    /^\/api\/calls\/[^/]+\/recording$/.test(cleanPath) ||
+    cleanPath.startsWith("/uploads/recordings/") ||
+    /^\/api\/quotations\/[^/]+\/download$/.test(cleanPath) ||
+    /^\/api\/brochures\/[^/]+\/download$/.test(cleanPath) ||
+    cleanPath.startsWith("/api/media/")
+  )
+}
+
+// Extract candidate JWT tokens from Authorization header, cookies, or restricted media/download query routes
 const extractCandidateTokens = (req) => {
   const isSuperAdminRoute =
     Boolean(req.originalUrl && req.originalUrl.includes("/super-admin")) ||
@@ -178,7 +191,7 @@ const extractCandidateTokens = (req) => {
       }
     }
   }
-  if (req.query && req.query.token) {
+  if (req.query && req.query.token && isQueryTokenAllowedRoute(req)) {
     tokens.push(req.query.token)
   }
   return [...new Set(tokens.filter(Boolean))]
@@ -263,16 +276,48 @@ const authenticate = async (req, res, next) => {
       })
     }
 
-    // Invalidate session if user tokenVersion has incremented (e.g., logout-all or deactivation)
+    // Invalidate session if user tokenVersion has incremented (e.g., logout-all or password reset).
+    // Legacy tokens lacking tokenVersion remain valid while user.tokenVersion is still 1,
+    // and are immediately rejected once user.tokenVersion > 1.
+    const currentUserTokenVersion = user.tokenVersion || 1
     if (
-      decoded.tokenVersion !== undefined &&
-      user.tokenVersion !== undefined &&
-      decoded.tokenVersion !== user.tokenVersion
+      (decoded.tokenVersion !== undefined && decoded.tokenVersion !== currentUserTokenVersion) ||
+      (decoded.tokenVersion === undefined && currentUserTokenVersion > 1)
     ) {
       return res.status(401).json({
         success: false,
         error: "Session has been invalidated. Please log in again.",
       })
+    }
+
+    // Enforce device revocation for mobile tokens carrying deviceId or X-Device-Id header
+    const tokenDeviceId = decoded.deviceId ? String(decoded.deviceId).trim() : ""
+    const headerDeviceId =
+      typeof req.headers?.["x-device-id"] === "string" ? req.headers["x-device-id"].trim() : ""
+    const candidateDeviceIds = Array.from(new Set([tokenDeviceId, headerDeviceId].filter(Boolean)))
+    if (candidateDeviceIds.length > 0 && user.tenantId) {
+      const mongoose = require("mongoose")
+      const devOr = []
+      for (const devKey of candidateDeviceIds) {
+        devOr.push({ deviceId: devKey }, { deviceUuid: devKey })
+        if (mongoose.Types.ObjectId.isValid(devKey)) {
+          devOr.push({ _id: devKey })
+        }
+      }
+      const revokedDevice = await Device.findOne({
+        tenantId: user.tenantId,
+        status: "REVOKED",
+        $or: devOr,
+      })
+        .setOptions({ skipTenantFilter: true })
+        .lean()
+      if (revokedDevice) {
+        return res.status(403).json({
+          success: false,
+          code: "DEVICE_REVOKED",
+          error: "This device has been revoked by your agency administrator.",
+        })
+      }
     }
 
     // Check if the tenant account is suspended or has an expired trial
@@ -456,16 +501,32 @@ const authenticate = async (req, res, next) => {
       }
     }
 
-    // Check device revocation status if x-device-id header is provided
-    const deviceIdHeader = req.headers["x-device-id"]
+    // Check device revocation status from BOTH x-device-id header AND mobile JWT deviceId claim
+    const deviceCandidates = []
+    const deviceIdHeader = typeof req.headers["x-device-id"] === "string" ? req.headers["x-device-id"].trim() : ""
     if (deviceIdHeader) {
+      deviceCandidates.push(
+        { deviceId: deviceIdHeader },
+        { deviceUuid: deviceIdHeader },
+        ...(mongoose.Types.ObjectId.isValid(deviceIdHeader) ? [{ _id: deviceIdHeader }] : [])
+      )
+    }
+    const jwtDeviceId = decoded.deviceId ? String(decoded.deviceId).trim() : ""
+    if (jwtDeviceId) {
+      deviceCandidates.push(
+        { deviceId: jwtDeviceId },
+        { deviceUuid: jwtDeviceId },
+        ...(mongoose.Types.ObjectId.isValid(jwtDeviceId) ? [{ _id: jwtDeviceId }] : [])
+      )
+    }
+    if (deviceCandidates.length > 0) {
       const device = await Device.findOne({
-        $or: [
-          { deviceId: deviceIdHeader.trim() },
-          { deviceUuid: deviceIdHeader.trim() },
-        ],
-      }).lean()
-      if (device && (device.status === "REVOKED" || device.status === "revoked")) {
+        $or: deviceCandidates,
+        ...(user.tenantId && user.role !== "super_admin" ? { tenantId: user.tenantId } : {}),
+      })
+        .setOptions({ skipTenantFilter: true })
+        .lean()
+      if (device && String(device.status || "").toUpperCase() === "REVOKED") {
         return res.status(403).json({
           success: false,
           error: "This device has been revoked by your agency administrator.",
@@ -808,27 +869,58 @@ const verifyCSRF = (allowedOrigins = []) => {
       return next()
     }
 
+    // Use exact pathname (without query string) so ?x=/webhooks/ cannot bypass CSRF
+    const cleanPath = String(req.path || "").replace(/\/+$/, "") || "/"
+
     // Skip CSRF verification for public integration webhooks and login/trial signup routes (no session to protect)
-    if (
-      req.originalUrl &&
-      (req.originalUrl.includes("/integrations/leads/website") ||
-        req.originalUrl.includes("/integrations/webhooks") ||
-        req.originalUrl.includes("/public/tickets") ||
-        req.originalUrl.includes("/webhooks/") ||
-        req.originalUrl.includes("/auth/login") ||
-        req.originalUrl.includes("/auth/trial-signup") ||
-        req.originalUrl.includes("/auth/trial-handoff") ||
-        req.originalUrl.includes("/super-admin/login"))
-    ) {
+    const isCsrfExemptPath =
+      cleanPath === "/api/integrations/leads/website" ||
+      cleanPath.startsWith("/api/integrations/webhooks") ||
+      cleanPath.startsWith("/api/webhooks/") ||
+      cleanPath.startsWith("/api/public/tickets") ||
+      cleanPath === "/api/auth/login" ||
+      cleanPath === "/api/auth/trial-signup" ||
+      cleanPath === "/api/auth/trial-handoff" ||
+      cleanPath === "/api/auth/refresh" ||
+      cleanPath === "/api/super-admin/login" ||
+      cleanPath === "/api/superadmin/login"
+
+    if (isCsrfExemptPath) {
+      return next()
+    }
+
+    // Requests authenticated explicitly via Authorization: Bearer are not vulnerable to ambient cookie CSRF
+    const authHeader = req.headers?.authorization
+    const hasBearerToken =
+      typeof authHeader === "string" &&
+      /^Bearer\s+\S+/i.test(authHeader.trim()) &&
+      !/^Bearer\s+(null|undefined)$/i.test(authHeader.trim())
+
+    if (hasBearerToken) {
       return next()
     }
 
     if (req.cookies && (req.cookies.superadmin_token || req.cookies.client_token)) {
       const originHeader = req.headers.origin || req.headers.referer
-      if (originHeader) {
-        try {
-          // Exact-origin match check (parse with new URL(origin).origin) to block prefix-spoofed domains
-          const parsedOrigin = new URL(originHeader).origin
+      if (!originHeader) {
+        return res.status(403).json({
+          success: false,
+          error: "CSRF verification failed: Missing Origin or Referer header",
+          code: "CSRF_ORIGIN_MISSING",
+        })
+      }
+
+      try {
+        // Exact-origin match check (parse with new URL(origin).origin) to block prefix-spoofed domains
+        const parsedUrl = new URL(originHeader)
+        const parsedOrigin = parsedUrl.origin
+        const reqHost = String(req.headers?.["x-forwarded-host"] || req.headers?.host || "")
+          .split(",")[0]
+          .trim()
+          .toLowerCase()
+        const isSameHost = Boolean(reqHost && parsedUrl.host.toLowerCase() === reqHost)
+
+        if (!isSameHost) {
           const isExplicitlyAllowed = isOriginAllowed(
             parsedOrigin,
             allowedOrigins,
@@ -841,15 +933,17 @@ const verifyCSRF = (allowedOrigins = []) => {
               return res.status(403).json({
                 success: false,
                 error: "CSRF verification failed: Origin not allowed",
+                code: "CSRF_ORIGIN_FORBIDDEN",
               })
             }
           }
-        } catch (_) {
-          return res.status(403).json({
-            success: false,
-            error: "CSRF verification failed: Malformed origin header",
-          })
         }
+      } catch (_) {
+        return res.status(403).json({
+          success: false,
+          error: "CSRF verification failed: Malformed origin header",
+          code: "CSRF_ORIGIN_MALFORMED",
+        })
       }
     }
 

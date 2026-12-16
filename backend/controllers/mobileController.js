@@ -226,11 +226,18 @@ const syncMobileLeads = async (req, res) => {
     applyWorkspaceScope(leadQuery, req)
 
     if (!isTenantAdmin) {
-      // Regular agent: only retrieve leads assigned to their user ID or agent name
-      leadQuery.$or = [
-        { assignedStaffId: user.id },
-        { assignedTo: user.name }
-      ]
+      // Regular agent: only retrieve leads assigned to their user ID or agent name.
+      // Combine with $and if applyWorkspaceScope already added an $or clause (e.g., unassigned_review).
+      const agentOrClause = {
+        $or: [{ assignedStaffId: user.id }, { assignedTo: user.name }],
+      }
+      if (leadQuery.$or) {
+        const existingOr = leadQuery.$or
+        delete leadQuery.$or
+        leadQuery.$and = [...(leadQuery.$and || []), { $or: existingOr }, agentOrClause]
+      } else {
+        leadQuery.$or = agentOrClause.$or
+      }
     }
 
     if (sinceDate) {
@@ -456,7 +463,7 @@ const reportMobileCall = async (req, res) => {
     const tenantAutoLeadOutgoingEnabled = tenantAccount?.metadata?.autoLeadCaptureOutgoingEnabled !== undefined
       ? Boolean(tenantAccount.metadata.autoLeadCaptureOutgoingEnabled)
       : tenantAutoLeadEnabled
-    const validDurations = [5, 10, 15, 30]
+    const validDurations = [0, 5, 10, 15, 30]
     const configuredMinDuration = validDurations.includes(Number(tenantAccount?.metadata?.autoLeadMinDurationSeconds))
       ? Number(tenantAccount.metadata.autoLeadMinDurationSeconds)
       : 10
@@ -514,6 +521,139 @@ const reportMobileCall = async (req, res) => {
       isAnsweredCall
     const isAutoLead = clientRequestedAutoLead && isValidCallerId && (isInboundAutoLead || isOutgoingAutoLead)
 
+    // 1c-bis. Resolve workspaceId early so auto-created leads inherit active Mode B workspaceId (Mode A stays null)
+    let resolvedWorkspaceId = null
+    let workspaceConflict = null
+
+    const resolveCallWorkspace = async (currentLead = null) => {
+      let nextWorkspaceId = null
+      let nextConflict = null
+
+      if (!tenantAccount || !tenantAccount.workspaceModeEnabled) {
+        return { workspaceId: null, conflict: null, forbidden: false }
+      }
+
+      const WorkspaceMembership = require("../models/WorkspaceMembership")
+      const Workspace = require("../models/Workspace")
+
+      const explicitWorkspaceId = req.body.workspace_id || req.body.workspaceId || req.headers?.["x-workspace-id"] || null
+      const isAccountAdmin = user.role === "account_admin" || user.role === "super_admin"
+      const simWorkspaceId = req.body.sim_workspace_id || null
+
+      let leadWorkspaceId = currentLead?.workspaceId ? currentLead.workspaceId.toString() : null
+      if (!leadWorkspaceId && (effectivePhone || normPhone)) {
+        const phoneMatchQuery = applyWorkspaceScope(
+          {
+            tenantId: targetTenantId,
+            $or: [
+              { phoneNormalized: normPhone },
+              { phone: effectivePhone },
+              { alternatePhone: normPhone },
+              { alternatePhone: effectivePhone },
+              { "metadata.normalizedPhone": normPhone },
+            ],
+            deletedAt: null,
+          },
+          req
+        )
+        const phoneMatch = await Lead.findOne(phoneMatchQuery)
+          .setOptions({ skipTenantFilter: true })
+          .select("_id workspaceId")
+          .lean()
+        if (phoneMatch?.workspaceId) {
+          leadWorkspaceId = phoneMatch.workspaceId.toString()
+        }
+      }
+
+      let agentDefaultWorkspaceId = null
+      const agentMemberships = await WorkspaceMembership.find({
+        tenantId: targetTenantId,
+        userId: user.id || user._id,
+        status: "active",
+      })
+        .setOptions({ skipTenantFilter: true })
+        .lean()
+
+      if (agentMemberships.length > 0) {
+        const defaultWs = await Workspace.findOne({
+          _id: { $in: agentMemberships.map((m) => m.workspaceId) },
+          isDefault: true,
+          status: "active",
+          isSystemManaged: { $ne: true },
+        })
+          .setOptions({ skipTenantFilter: true })
+          .lean()
+        agentDefaultWorkspaceId = defaultWs ? defaultWs._id.toString() : agentMemberships[0].workspaceId.toString()
+      }
+
+      const isInbound = isIncomingDirection || isMissedOrRejected
+      if (isInbound) {
+        if (simWorkspaceId && leadWorkspaceId && simWorkspaceId !== leadWorkspaceId) {
+          nextConflict = {
+            simWorkspace: simWorkspaceId,
+            leadWorkspace: leadWorkspaceId,
+            detectedAt: new Date(),
+          }
+          nextWorkspaceId = leadWorkspaceId
+        } else {
+          nextWorkspaceId =
+            simWorkspaceId ||
+            leadWorkspaceId ||
+            (explicitWorkspaceId ? explicitWorkspaceId.toString() : null) ||
+            agentDefaultWorkspaceId
+        }
+      } else {
+        nextWorkspaceId =
+          leadWorkspaceId ||
+          (explicitWorkspaceId ? explicitWorkspaceId.toString() : null) ||
+          simWorkspaceId ||
+          agentDefaultWorkspaceId
+      }
+
+      if (nextWorkspaceId) {
+        const activeResolvedWs = mongoose.Types.ObjectId.isValid(nextWorkspaceId)
+          ? await Workspace.findOne({
+              _id: nextWorkspaceId,
+              tenantId: targetTenantId,
+              status: "active",
+            })
+              .setOptions({ skipTenantFilter: true })
+              .select("_id")
+              .lean()
+          : null
+
+        if (!activeResolvedWs) {
+          nextWorkspaceId =
+            agentDefaultWorkspaceId ||
+            (req.tenantContext?.workspaceId ? req.tenantContext.workspaceId.toString() : null)
+        }
+      }
+
+      if (nextWorkspaceId && !isAccountAdmin) {
+        const isMember = agentMemberships.some((m) => m.workspaceId.toString() === nextWorkspaceId.toString())
+        if (!isMember) {
+          if (agentDefaultWorkspaceId) {
+            nextWorkspaceId = agentDefaultWorkspaceId
+          } else {
+            return { workspaceId: null, conflict: null, forbidden: true }
+          }
+        }
+      }
+
+      return { workspaceId: nextWorkspaceId || null, conflict: nextConflict, forbidden: false }
+    }
+
+    const preLeadWorkspace = await resolveCallWorkspace(null)
+    if (preLeadWorkspace.forbidden) {
+      return res.status(403).json({
+        success: false,
+        code: "FORBIDDEN_WORKSPACE_ACCESS",
+        error: "Access denied: You are not authorized to report calls in this workspace.",
+      })
+    }
+    resolvedWorkspaceId = preLeadWorkspace.workspaceId
+    workspaceConflict = preLeadWorkspace.conflict
+
     let lead = null
     let autoLeadCreated = false
     let isUnlinkedCall = (!lead_id || lead_id === "unlinked" || String(lead_id).startsWith("lead_auto_"))
@@ -526,6 +666,8 @@ const reportMobileCall = async (req, res) => {
         $or: [
           { phone: effectivePhone },
           { phoneNormalized: normPhone },
+          { alternatePhone: normPhone },
+          { alternatePhone: effectivePhone },
           { "metadata.normalizedPhone": normPhone },
         ],
         "metadata.isDoNotRecord": true,
@@ -547,6 +689,8 @@ const reportMobileCall = async (req, res) => {
           $or: [
             { phoneNormalized: normPhone },
             { phone: effectivePhone },
+            { alternatePhone: normPhone },
+            { alternatePhone: effectivePhone },
             { "metadata.normalizedPhone": normPhone },
           ],
         },
@@ -583,6 +727,7 @@ const reportMobileCall = async (req, res) => {
             name: autoLeadName,
             phone: effectivePhone,
             status: "New",
+            workspaceId: resolvedWorkspaceId || null,
             ownerId: user.id || user._id,
             assignedStaffId: (user.id || user._id)?.toString(),
             assignedTo: user.name || "Agent",
@@ -704,118 +849,18 @@ const reportMobileCall = async (req, res) => {
     targetTenantId = (lead ? lead.tenantId : user.tenantId) || "default"
     const trimmedClientCallId = client_call_id.trim()
 
-    // 1d. Workspace Attribution and Precedence Resolution
-    let resolvedWorkspaceId = null
-    let workspaceConflict = null
-
-    if (tenantAccount && tenantAccount.workspaceModeEnabled) {
-      const WorkspaceMembership = require("../models/WorkspaceMembership")
-      const Workspace = require("../models/Workspace")
-
-      const explicitWorkspaceId = req.body.workspace_id || req.body.workspaceId || req.headers?.["x-workspace-id"] || null
-      const isAccountAdmin = user.role === "account_admin" || user.role === "super_admin"
-
-      // 1. Identify SIM/DID mapping if present
-      let simWorkspaceId = req.body.sim_workspace_id || null
-
-      // 2. Identify existing CRM lead's workspace
-      let leadWorkspaceId = lead?.workspaceId ? lead.workspaceId.toString() : null
-      if (!leadWorkspaceId && (effectivePhone || normPhone)) {
-        const phoneMatchQuery = applyWorkspaceScope(
-          {
-            tenantId: targetTenantId,
-            $or: [
-              { phoneNormalized: normPhone },
-              { phone: effectivePhone },
-              { "metadata.normalizedPhone": normPhone },
-            ],
-            deletedAt: null,
-          },
-          req
-        )
-        const phoneMatch = await Lead.findOne(phoneMatchQuery)
-          .setOptions({ skipTenantFilter: true })
-          .select("_id workspaceId")
-          .lean()
-        if (phoneMatch?.workspaceId) {
-          leadWorkspaceId = phoneMatch.workspaceId.toString()
-        }
-      }
-
-      // 3. Resolve agent default workspace
-      let agentDefaultWorkspaceId = null
-      const agentMemberships = await WorkspaceMembership.find({
-        tenantId: targetTenantId,
-        userId: user.id || user._id,
-        status: "active",
-      })
-        .setOptions({ skipTenantFilter: true })
-        .lean()
-
-      if (agentMemberships.length > 0) {
-        const defaultWs = await Workspace.findOne({
-          _id: { $in: agentMemberships.map((m) => m.workspaceId) },
-          isDefault: true,
-          status: "active",
-          isSystemManaged: { $ne: true },
+    // 1d. Re-verify Workspace Attribution if an existing lead with its own workspaceId was resolved
+    if (lead && lead.workspaceId && tenantAccount && tenantAccount.workspaceModeEnabled) {
+      const postLeadWorkspace = await resolveCallWorkspace(lead)
+      if (postLeadWorkspace.forbidden) {
+        return res.status(403).json({
+          success: false,
+          code: "FORBIDDEN_WORKSPACE_ACCESS",
+          error: "Access denied: You are not authorized to report calls in this workspace.",
         })
-          .setOptions({ skipTenantFilter: true })
-          .lean()
-        agentDefaultWorkspaceId = defaultWs ? defaultWs._id.toString() : agentMemberships[0].workspaceId.toString()
       }
-
-      // 4. Apply Precedence Rules
-      const isInbound = isIncomingDirection || isMissedOrRejected
-      if (isInbound) {
-        // Inbound: (1) SIM/DID mapping -> (2) Unique lead phone -> (3) Explicit client selection -> (4) Agent default
-        if (simWorkspaceId && leadWorkspaceId && simWorkspaceId !== leadWorkspaceId) {
-          workspaceConflict = {
-            simWorkspace: simWorkspaceId,
-            leadWorkspace: leadWorkspaceId,
-            detectedAt: new Date(),
-          }
-          resolvedWorkspaceId = leadWorkspaceId
-        } else {
-          resolvedWorkspaceId = simWorkspaceId || leadWorkspaceId || (explicitWorkspaceId ? explicitWorkspaceId.toString() : null) || agentDefaultWorkspaceId
-        }
-      } else {
-        // Outbound: (1) CRM lead -> (2) App context / explicit -> (3) SIM mapping -> (4) Agent default
-        resolvedWorkspaceId = leadWorkspaceId || (explicitWorkspaceId ? explicitWorkspaceId.toString() : null) || simWorkspaceId || agentDefaultWorkspaceId
-      }
-
-      // 5. Validate resolvedWorkspaceId belongs to active workspace in tenant; safely fall back if archived/foreign
-      if (resolvedWorkspaceId) {
-        const activeResolvedWs = mongoose.Types.ObjectId.isValid(resolvedWorkspaceId)
-          ? await Workspace.findOne({
-              _id: resolvedWorkspaceId,
-              tenantId: targetTenantId,
-              status: "active",
-            })
-              .setOptions({ skipTenantFilter: true })
-              .select("_id")
-              .lean()
-          : null
-
-        if (!activeResolvedWs) {
-          resolvedWorkspaceId = agentDefaultWorkspaceId || (req.tenantContext?.workspaceId ? req.tenantContext.workspaceId.toString() : null)
-        }
-      }
-
-      // 6. Authorization Check: Agent must be a member of the resolved workspace (unless account admin)
-      if (resolvedWorkspaceId && !isAccountAdmin) {
-        const isMember = agentMemberships.some((m) => m.workspaceId.toString() === resolvedWorkspaceId.toString())
-        if (!isMember) {
-          if (agentDefaultWorkspaceId) {
-            resolvedWorkspaceId = agentDefaultWorkspaceId
-          } else {
-            return res.status(403).json({
-              success: false,
-              code: "FORBIDDEN_WORKSPACE_ACCESS",
-              error: "Access denied: You are not authorized to report calls in this workspace.",
-            })
-          }
-        }
-      }
+      resolvedWorkspaceId = postLeadWorkspace.workspaceId
+      workspaceConflict = postLeadWorkspace.conflict
     }
 
     // Helper: Idempotently create or update follow-up for a call event
@@ -1259,11 +1304,15 @@ const reportMobileCall = async (req, res) => {
     const resolvedCallDirection = isOutgoingDirection
       ? "OUTGOING"
       : isMissedOrRejected
-        ? (normalizedDirectionInput === "REJECTED" || resolvedCallTypeNum === 5 ? "REJECTED" : "MISSED")
+        ? (normalizedDirectionInput === "REJECTED" || resolvedCallTypeNum === 5 || resolvedCallTypeNum === 6 ? "REJECTED" : "MISSED")
         : (isIncomingDirection || resolvedCallTypeNum === 1 ? "INCOMING" : "OUTGOING")
     const resolvedCallOutcome = (call_outcome && call_outcome !== "Connected")
       ? call_outcome
       : (isMissedOrRejected ? "Missed" : "Connected")
+
+    const resolvedCallStatus = isMissedOrRejected
+      ? (resolvedCallDirection === "REJECTED" ? "rejected" : "missed")
+      : "completed"
 
     const newCall = await Call.create({
       clientCallId: trimmedClientCallId,
@@ -1275,6 +1324,7 @@ const reportMobileCall = async (req, res) => {
       agentName: user.name || "Agent",
       phoneNumber: effectivePhone,
       callDirection: resolvedCallDirection,
+      status: resolvedCallStatus,
       startTimeMs: start_time_ms,
       endedAt: ended_at_ms
         ? new Date(ended_at_ms)
@@ -1297,9 +1347,35 @@ const reportMobileCall = async (req, res) => {
       },
     })
 
-    // 5. Update CRM Lead State & Create FollowUp if applicable
+    // 5. Update CRM Lead State, Activity Timeline & FollowUp if applicable
     if (lead) {
       await syncLeadState(lead, newCall)
+      try {
+        const { activity } = require("../services/activityService")
+        activity.record({
+          tenantId: targetTenantId,
+          workspaceId: resolvedWorkspaceId || lead.workspaceId || null,
+          leadId: lead._id,
+          type: "call.logged",
+          actor: {
+            id: user.id || user._id,
+            name: user.name || "Agent",
+            email: user.email || "",
+            role: user.role || "agent",
+          },
+          payload: {
+            callId: newCall._id,
+            clientCallId: trimmedClientCallId,
+            direction: newCall.direction,
+            callDirection: resolvedCallDirection,
+            status: resolvedCallStatus,
+            durationSeconds: newCall.durationSeconds || 0,
+            disposition: resolvedCallOutcome,
+            source: newCall.source,
+            autoLeadCreated,
+          },
+        }).catch(() => {})
+      } catch (_) {}
     }
 
     return res.status(201).json({
@@ -1482,6 +1558,12 @@ async function resolveTenantWorkspacesForUser(user, account) {
 const mobileLogin = async (req, res) => {
   try {
     const { email, password, deviceId } = req.body
+    const headerDeviceId =
+      typeof req.headers?.["x-device-id"] === "string" && req.headers["x-device-id"].trim()
+        ? req.headers["x-device-id"].trim()
+        : null
+    const resolvedDeviceId =
+      typeof deviceId === "string" && deviceId.trim() ? deviceId.trim() : headerDeviceId
 
     if (!email || !password) {
       return res.status(400).json({
@@ -1501,10 +1583,19 @@ const mobileLogin = async (req, res) => {
       return invalidCreds()
     }
 
-    if (user.status === "suspended") {
+    // Verify password BEFORE revealing account suspension, agency status, or device revocation details
+    const isMatch = await user.comparePassword(password)
+    if (!isMatch) {
+      return invalidCreds()
+    }
+
+    if (user.status === "suspended" || user.isActive === false) {
       return res.status(403).json({
         success: false,
-        error: "Account has been suspended. Please contact support.",
+        error:
+          user.status === "suspended"
+            ? "Account has been suspended. Please contact support."
+            : "Account has been deactivated. Please contact your administrator.",
       })
     }
 
@@ -1520,10 +1611,16 @@ const mobileLogin = async (req, res) => {
       }
     }
 
-    // Check device revocation status if deviceId provided
-    if (deviceId && typeof deviceId === "string" && deviceId.trim()) {
-      const dev = await Device.findOne({ deviceId: deviceId.trim() }).lean()
-      if (dev && dev.status === "REVOKED") {
+    // Check device revocation status if deviceId provided (body or X-Device-Id header)
+    if (resolvedDeviceId) {
+      const devOr = [{ deviceId: resolvedDeviceId }, { deviceUuid: resolvedDeviceId }]
+      if (mongoose.Types.ObjectId.isValid(resolvedDeviceId)) {
+        devOr.push({ _id: resolvedDeviceId })
+      }
+      const dev = await Device.findOne({ $or: devOr, tenantId: user.tenantId })
+        .setOptions({ skipTenantFilter: true })
+        .lean()
+      if (dev && String(dev.status || "").toUpperCase() === "REVOKED") {
         return res.status(200).json({
           success: true,
           data: {
@@ -1549,11 +1646,6 @@ const mobileLogin = async (req, res) => {
           message: "Device session has been revoked by agency administrator.",
         })
       }
-    }
-
-    const isMatch = await user.comparePassword(password)
-    if (!isMatch) {
-      return invalidCreds()
     }
 
     if (user.tenantId && user.role !== "super_admin") {
@@ -1582,13 +1674,16 @@ const mobileLogin = async (req, res) => {
     }
 
     const secret = getJwtSecret()
+    const currentTokenVersion = user.tokenVersion || 1
     const accessToken = jwt.sign(
       {
         id: user._id.toString(),
         email: user.email,
         role: user.role,
         tenantId: user.tenantId,
+        tokenVersion: currentTokenVersion,
         type: "access",
+        ...(resolvedDeviceId ? { deviceId: resolvedDeviceId } : {}),
       },
       secret,
       { expiresIn: "24h" }
@@ -1599,7 +1694,9 @@ const mobileLogin = async (req, res) => {
         id: user._id.toString(),
         email: user.email,
         tenantId: user.tenantId,
+        tokenVersion: currentTokenVersion,
         type: "refresh",
+        ...(resolvedDeviceId ? { deviceId: resolvedDeviceId } : {}),
       },
       secret,
       { expiresIn: "30d" }
@@ -1690,10 +1787,10 @@ const mobileRefreshToken = async (req, res) => {
       })
     }
 
+    const userTokenVersion = user.tokenVersion || 1
     if (
-      decoded.tokenVersion !== undefined &&
-      user.tokenVersion !== undefined &&
-      decoded.tokenVersion !== user.tokenVersion
+      (decoded.tokenVersion !== undefined && decoded.tokenVersion !== userTokenVersion) ||
+      (decoded.tokenVersion === undefined && userTokenVersion > 1)
     ) {
       return res.status(401).json({
         success: false,
@@ -1701,11 +1798,27 @@ const mobileRefreshToken = async (req, res) => {
       })
     }
 
-    if (decoded.deviceId) {
-      const device = await Device.findOne({ _id: decoded.deviceId, tenantId: user.tenantId })
+    const headerRefreshDeviceId =
+      typeof req.headers?.["x-device-id"] === "string" && req.headers["x-device-id"].trim()
+        ? req.headers["x-device-id"].trim()
+        : null
+    const refreshDeviceLookupId = decoded.deviceId
+      ? String(decoded.deviceId).trim()
+      : headerRefreshDeviceId
+
+    if (refreshDeviceLookupId) {
+      const devOr = [{ deviceId: refreshDeviceLookupId }, { deviceUuid: refreshDeviceLookupId }]
+      if (mongoose.Types.ObjectId.isValid(refreshDeviceLookupId)) {
+        devOr.push({ _id: refreshDeviceLookupId })
+      }
+      const device = await Device.findOne({ $or: devOr, tenantId: user.tenantId })
         .setOptions({ skipTenantFilter: true })
         .lean()
-      if (!device || String(device.status || "").toUpperCase() === "REVOKED") {
+      const isObjectIdTokenOnly =
+        Boolean(decoded.deviceId) &&
+        mongoose.Types.ObjectId.isValid(String(decoded.deviceId)) &&
+        !device
+      if (isObjectIdTokenOnly || (device && String(device.status || "").toUpperCase() === "REVOKED")) {
         return res.status(403).json({
           success: false,
           code: "DEVICE_REVOKED",
@@ -1747,6 +1860,10 @@ const mobileRefreshToken = async (req, res) => {
       }
     }
 
+    const persistedRefreshDeviceId = decoded.deviceId
+      ? String(decoded.deviceId).trim()
+      : headerRefreshDeviceId
+
     const newAccessToken = jwt.sign(
       {
         id: user._id.toString(),
@@ -1755,7 +1872,7 @@ const mobileRefreshToken = async (req, res) => {
         tenantId: user.tenantId,
         type: "access",
         ...(user.tokenVersion !== undefined ? { tokenVersion: user.tokenVersion } : {}),
-        ...(decoded.deviceId ? { deviceId: decoded.deviceId } : {}),
+        ...(persistedRefreshDeviceId ? { deviceId: persistedRefreshDeviceId } : {}),
       },
       secret,
       { expiresIn: "24h" }
@@ -1768,7 +1885,7 @@ const mobileRefreshToken = async (req, res) => {
         tenantId: user.tenantId,
         type: "refresh",
         ...(user.tokenVersion !== undefined ? { tokenVersion: user.tokenVersion } : {}),
-        ...(decoded.deviceId ? { deviceId: decoded.deviceId } : {}),
+        ...(persistedRefreshDeviceId ? { deviceId: persistedRefreshDeviceId } : {}),
       },
       secret,
       { expiresIn: "30d" }
@@ -1831,6 +1948,13 @@ const mobileRegisterDevice = async (req, res) => {
     }
 
     if (device) {
+      if (String(device.status || "").toUpperCase() === "REVOKED") {
+        return res.status(403).json({
+          success: false,
+          code: "DEVICE_REVOKED",
+          error: "This device has been revoked by your agency administrator.",
+        })
+      }
       if (deviceModel !== undefined) device.deviceModel = String(deviceModel).trim()
       if (manufacturer !== undefined) device.manufacturer = String(manufacturer).trim()
       if (osVersion !== undefined) device.osVersion = String(osVersion).trim()
@@ -2011,25 +2135,51 @@ const mobileLogout = async (req, res) => {
  */
 const mobileRevokeDevice = async (req, res) => {
   try {
+    const user = req.user
+    if (!user || (!user.tenantId && user.role !== "super_admin")) {
+      return res.status(401).json({ success: false, error: "Authentication required" })
+    }
+
     const { deviceId } = req.params
-    if (!deviceId) {
+    if (!deviceId || !String(deviceId).trim()) {
       return res.status(400).json({ success: false, error: "deviceId is required" })
     }
 
-    const device = await Device.findOneAndUpdate(
-      { deviceId: deviceId.trim() },
-      { status: "REVOKED", lastSeenAt: new Date() },
-      { new: true }
-    )
+    const trimmedDeviceId = String(deviceId).trim()
+    const lookupQuery = {
+      $or: [
+        { deviceId: trimmedDeviceId },
+        { deviceUuid: trimmedDeviceId },
+        ...(mongoose.Types.ObjectId.isValid(trimmedDeviceId) ? [{ _id: trimmedDeviceId }] : []),
+      ],
+    }
+    if (user.role !== "super_admin") {
+      lookupQuery.tenantId = user.tenantId
+    }
 
+    const device = await Device.findOne(lookupQuery).setOptions({ skipTenantFilter: true })
     if (!device) {
       return res.status(404).json({ success: false, error: "Device not found" })
     }
 
+    const isPrivileged = user.role === "account_admin" || user.role === "super_admin"
+    const currentUserId = String(user.id || user._id || "")
+    const isOwnDevice = device.userId && currentUserId && String(device.userId) === currentUserId
+    if (!isPrivileged && !isOwnDevice) {
+      return res.status(403).json({
+        success: false,
+        error: "Forbidden: Only administrators or the device owner can revoke this device.",
+      })
+    }
+
+    device.status = "REVOKED"
+    device.lastSeenAt = new Date()
+    await device.save()
+
     return res.status(200).json({
       success: true,
       data: {
-        deviceId: device.deviceId,
+        deviceId: device.deviceId || device.deviceUuid || device._id.toString(),
         status: device.status,
       },
       message: "Device revoked successfully",
@@ -2055,7 +2205,7 @@ const uploadMobileRecording = async (req, res) => {
     }
     if (!(await ensureMobileCallRecordingEnabled(req, res))) return
 
-    const { callId } = req.params
+    const callId = req.params.callId || req.params.id
     if (!callId || !callId.trim()) {
       return res.status(400).json({
         success: false,
@@ -2081,7 +2231,7 @@ const uploadMobileRecording = async (req, res) => {
     // Fallback reconciliation: If not found by ID, attempt candidate matching from headers
     if (!call && user?.tenantId) {
       const explicitPhone = req.headers["x-phone-number"] || null
-      const clientFileName = req.headers["x-file-name"] || ""
+      const clientFileName = req.headers["x-file-name"] || req.headers["x-filename"] || ""
       const phoneCandidate = explicitPhone || (clientFileName.match(/\d{10,12}/)?.[0] || null)
 
       if (phoneCandidate) {
@@ -2223,19 +2373,40 @@ const uploadMobileRecording = async (req, res) => {
       })
     }
 
-    // 6. Idempotency Check: if call already has confirmed recording with matching SHA-256
-    const clientProvidedSha = (req.headers["x-content-sha256"] || req.headers["x-audio-sha256"] || "").trim().toLowerCase()
-    if (call.hasRecording && call.metadata?.recordingSha256 && clientProvidedSha) {
-      if (clientProvidedSha === call.metadata.recordingSha256.toLowerCase()) {
-        return res.status(200).json({
-          success: true,
-          message: "Recording already uploaded (idempotent)",
-          callId: call.clientCallId || call._id.toString(),
-          recordingUrl: call.metadata.recordingUrl,
-          checksum: call.metadata.recordingSha256,
-          alreadyUploaded: true
-        })
-      }
+    // 6. Idempotency Check: if call already has confirmed recording with matching SHA-256 (checks original, MP3 & metadata hashes)
+    const clientProvidedSha = (
+      req.headers["x-content-sha256"] ||
+      req.headers["x-audio-sha256"] ||
+      req.headers["x-sha256"] ||
+      ""
+    ).trim().toLowerCase()
+    const allowOverwrite = String(req.headers["x-allow-overwrite"] || "").trim().toLowerCase() === "true"
+    const knownRecordingShas = [
+      call.recording?.sha256,
+      call.recording?.mp3Sha256,
+      call.metadata?.recordingSha256,
+    ]
+      .filter(Boolean)
+      .map((s) => String(s).trim().toLowerCase())
+
+    if (!allowOverwrite && call.hasRecording && clientProvidedSha && knownRecordingShas.includes(clientProvidedSha)) {
+      const canonicalRecordingUrl = call.metadata?.recordingUrl || `/api/calls/${call._id}/recording`
+      return res.status(200).json({
+        success: true,
+        message: "Recording already uploaded (idempotent)",
+        callId: call.clientCallId || call._id.toString(),
+        recordingUrl: canonicalRecordingUrl,
+        remoteRecordingUrl: canonicalRecordingUrl,
+        checksum: call.recording?.sha256 || call.metadata?.recordingSha256 || clientProvidedSha,
+        alreadyUploaded: true,
+        data: {
+          recordingUrl: canonicalRecordingUrl,
+          remoteRecordingUrl: canonicalRecordingUrl,
+          sha256: call.recording?.sha256 || call.metadata?.recordingSha256 || clientProvidedSha,
+          status: call.recording?.status || "stored",
+          isDuplicate: true,
+        },
+      })
     }
 
     // 7. Persistent Streaming Storage to MongoDB GridFS with SHA-256 verification
@@ -2254,7 +2425,9 @@ const uploadMobileRecording = async (req, res) => {
       "application/octet-stream": "m4a"
     }
     const ext = extMap[mimeType] || "m4a"
-    const safeFilename = `${call.clientCallId || call._id}_${Date.now()}.${ext}`
+    const rawHeaderFilename = String(req.headers["x-file-name"] || req.headers["x-filename"] || "").trim()
+    const safeBaseHeaderName = rawHeaderFilename ? path.basename(rawHeaderFilename).replace(/[^a-zA-Z0-9._-]/g, "_") : ""
+    const safeFilename = safeBaseHeaderName || `${call.clientCallId || call._id}_${Date.now()}.${ext}`
 
     const result = await recordingStorage.streamUpload({
       callId: call._id.toString(),
@@ -2267,7 +2440,7 @@ const uploadMobileRecording = async (req, res) => {
       contentLength,
       expectedSha256: clientProvidedSha,
       retentionDays: 30,
-      allowOverwrite: true,
+      allowOverwrite,
       allowUnmatchedReview: Boolean(!call.leadId || call.isUnlinked),
       uploadTaskId: req.headers["x-upload-task-id"] || null,
     })
@@ -2283,15 +2456,24 @@ const uploadMobileRecording = async (req, res) => {
       }
     } catch (_) {}
 
+    const resolvedRecordingUrl = result.recordingUrl || `/api/calls/${call._id}/recording`
+    const resolvedRemoteUrl = result.remoteRecordingUrl || resolvedRecordingUrl
+
     return res.status(result.isDuplicate ? 200 : 201).json({
       success: true,
       message: result.message || "Recording uploaded successfully",
       callId: call.clientCallId || call._id.toString(),
-      recordingUrl: `/api/calls/${call._id}/recording`,
+      recordingUrl: resolvedRecordingUrl,
+      remoteRecordingUrl: resolvedRemoteUrl,
       checksum: result.sha256,
       sizeBytes: result.sizeBytes,
       status: result.status,
       alreadyUploaded: Boolean(result.isDuplicate),
+      data: {
+        ...result,
+        recordingUrl: resolvedRecordingUrl,
+        remoteRecordingUrl: resolvedRemoteUrl,
+      },
     })
   } catch (error) {
     const maxMb = Math.max(1, parseInt(process.env.MAX_RECORDING_UPLOAD_MB, 10) || 200)
@@ -2366,7 +2548,7 @@ const getMobilePolicy = async (req, res) => {
         }
         if (account.metadata?.autoLeadMinDurationSeconds !== undefined) {
           const val = Number(account.metadata.autoLeadMinDurationSeconds)
-          if ([5, 10, 15, 30].includes(val)) {
+          if ([0, 5, 10, 15, 30].includes(val)) {
             autoLeadMinDurationSeconds = val
           }
         }
@@ -2485,13 +2667,13 @@ const setMobileAutoLeadPolicy = async (req, res) => {
       })
     }
 
-    const validDurations = [5, 10, 15, 30]
+    const validDurations = [0, 5, 10, 15, 30]
     if (min_duration_seconds !== undefined) {
       const dur = Number(min_duration_seconds)
       if (!validDurations.includes(dur)) {
         return res.status(400).json({
           success: false,
-          error: "Invalid 'min_duration_seconds' parameter: must be one of [5, 10, 15, 30].",
+          error: "Invalid 'min_duration_seconds' parameter: must be one of [0, 5, 10, 15, 30].",
         })
       }
     }
@@ -2523,7 +2705,10 @@ const setMobileAutoLeadPolicy = async (req, res) => {
     account.markModified("metadata")
     await account.save()
 
-    const resolvedAutoEnabled = Boolean(account.metadata.autoLeadCaptureEnabled)
+    const resolvedAutoEnabled =
+      account.metadata.autoLeadCaptureEnabled !== undefined
+        ? Boolean(account.metadata.autoLeadCaptureEnabled)
+        : true
     const resolvedOutgoingEnabled =
       account.metadata.autoLeadCaptureOutgoingEnabled !== undefined
         ? Boolean(account.metadata.autoLeadCaptureOutgoingEnabled)
@@ -2604,7 +2789,7 @@ const streamCallRecording = async (req, res) => {
       })
     }
 
-    const { callId } = req.params
+    const callId = req.params.callId || req.params.id
     if (!callId || !callId.trim()) {
       return res.status(400).json({
         success: false,
@@ -2669,8 +2854,22 @@ const streamRecordingByPath = async (req, res) => {
     }
 
     const { tenantId, fileName } = req.params
+    const rawFileName = String(fileName || "")
+    if (!rawFileName || /[\/\\\0]/.test(rawFileName) || rawFileName.includes("..")) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid recording filename.",
+      })
+    }
     const safeTenantId = (tenantId || "").replace(/[^a-zA-Z0-9_-]/g, "")
-    const safeFileName = path.basename(fileName || "")
+    const safeFileName = path.basename(rawFileName)
+
+    if (!safeTenantId || !safeFileName || safeFileName === "." || safeFileName === "..") {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid recording path parameters.",
+      })
+    }
 
     if (user.role !== "super_admin" && user.tenantId !== safeTenantId) {
       return res.status(403).json({
@@ -2679,36 +2878,67 @@ const streamRecordingByPath = async (req, res) => {
       })
     }
 
-    // Check ownership if call is registered
+    // Fail closed: require matching call record scoped by tenant & workspace
     const recordingUrlPattern = `/uploads/recordings/${safeTenantId}/${safeFileName}`
-    const call = await Call.findOne({
-      tenantId: safeTenantId,
-      "metadata.recordingUrl": recordingUrlPattern,
-    })
+    const call = await Call.findOne(
+      applyWorkspaceScope(
+        {
+          tenantId: safeTenantId,
+          "metadata.recordingUrl": recordingUrlPattern,
+        },
+        req
+      )
+    )
 
-    if (call) {
-      const isTenantAdmin = user.role === "account_admin" || user.role === "super_admin"
-      const isCallAgent = call.agentId && call.agentId.toString() === user.id.toString()
-      if (!isTenantAdmin && !isCallAgent) {
-        const lead = call.leadId ? await Lead.findById(call.leadId).lean() : null
-        const userIdStr = (user.id || user._id)?.toString()
-        const isLeadAgent = lead && (
-          (lead.assignedStaffId && userIdStr && lead.assignedStaffId.toString() === userIdStr) ||
-          (lead.assignedTo && userIdStr && lead.assignedTo.toString() === userIdStr) ||
-          (lead.assignedTo && user.name && typeof lead.assignedTo === "string" && lead.assignedTo.toLowerCase() === user.name.toLowerCase())
+    if (!call) {
+      return res.status(404).json({
+        success: false,
+        error: "Call recording record not found",
+        code: "RECORDING_NOT_FOUND",
+      })
+    }
+
+    const { checkDirectObjectAccess } = require("../utils/rbacScope")
+    const access = await checkDirectObjectAccess(user, call, "calls", "view")
+    if (!access.allowed) {
+      const lead = call.leadId ? await Lead.findById(call.leadId).lean() : null
+      const userIdStr = (user.id || user._id)?.toString()
+      const isLeadAgent = Boolean(
+        lead && (
+          (lead.ownerId && userIdStr && lead.ownerId.toString() === userIdStr) ||
+          (lead.assignedStaffId && userIdStr && lead.assignedStaffId.toString() === userIdStr)
         )
-        if (!isLeadAgent) {
-          return res.status(403).json({
-            success: false,
-            error: "Access denied. Recording playback is restricted to assigned agents or administrators.",
-          })
-        }
+      )
+      if (!isLeadAgent) {
+        return res.status(403).json({
+          success: false,
+          error: "Access denied. Recording playback is restricted to assigned agents or administrators.",
+        })
+      }
+    }
+
+    if (call.leadId) {
+      const leadDnr = await Lead.findOne({ _id: call.leadId, tenantId: safeTenantId })
+        .setOptions({ skipTenantFilter: true })
+        .select("metadata.isDoNotRecord")
+        .lean()
+      if (leadDnr?.metadata?.isDoNotRecord === true) {
+        return res.status(403).json({
+          success: false,
+          error: "Recording playback prohibited: Lead is designated Do-Not-Record (DNR).",
+          code: "RECORDING_FORBIDDEN_DNR",
+        })
       }
     }
 
     const baseUploadDir = path.resolve(__dirname, "../uploads/recordings")
-    const filePath = path.resolve(baseUploadDir, safeTenantId, safeFileName)
-    if (!filePath.startsWith(baseUploadDir) || !fs.existsSync(filePath)) {
+    const tenantUploadDir = path.resolve(baseUploadDir, safeTenantId)
+    const filePath = path.resolve(tenantUploadDir, safeFileName)
+    if (
+      !filePath.startsWith(tenantUploadDir + path.sep) ||
+      !fs.existsSync(filePath) ||
+      !fs.statSync(filePath).isFile()
+    ) {
       return res.status(404).json({
         success: false,
         error: "Audio recording is no longer available (legacy storage expired)",
@@ -2744,12 +2974,16 @@ const linkCallToLead = async (req, res) => {
     }
 
     const trimmedCallId = (callId || "").trim()
-    const callQuery = {
-      $or: [
-        { clientCallId: trimmedCallId },
-        ...(mongoose.Types.ObjectId.isValid(trimmedCallId) ? [{ _id: trimmedCallId }] : [])
-      ]
-    }
+    const callQuery = applyWorkspaceScope(
+      {
+        $or: [
+          { clientCallId: trimmedCallId },
+          ...(mongoose.Types.ObjectId.isValid(trimmedCallId) ? [{ _id: trimmedCallId }] : [])
+        ],
+        ...(user.role !== "super_admin" ? { tenantId: user.tenantId } : {}),
+      },
+      req
+    )
     const call = await Call.findOne(callQuery)
     if (!call) {
       return res.status(404).json({ success: false, error: "Call not found" })
@@ -2759,9 +2993,41 @@ const linkCallToLead = async (req, res) => {
       return res.status(403).json({ success: false, error: "Access denied. Cross-tenant operation prohibited." })
     }
 
-    const lead = await Lead.findById(lead_id)
+    const lead = await Lead.findOne(
+      applyWorkspaceScope(
+        {
+          _id: lead_id,
+          ...(user.role !== "super_admin" ? { tenantId: user.tenantId } : { tenantId: call.tenantId }),
+        },
+        req
+      )
+    )
     if (!lead || (user.role !== "super_admin" && lead.tenantId !== user.tenantId)) {
       return res.status(404).json({ success: false, error: "Target lead not found in this tenant" })
+    }
+
+    const { checkDirectObjectAccess } = require("../utils/rbacScope")
+    const callAccess = await checkDirectObjectAccess(user, call, "calls", "edit")
+    if (!callAccess.allowed) {
+      return res.status(403).json({ success: false, error: callAccess.reason || "Forbidden: Cannot link this call" })
+    }
+    const leadAccess = await checkDirectObjectAccess(user, lead, "leads", "view")
+    if (!leadAccess.allowed) {
+      return res.status(403).json({ success: false, error: leadAccess.reason || "Forbidden: Cannot access target lead" })
+    }
+
+    const callHasRecording = Boolean(
+      call.hasRecording ||
+      ["stored", "ready", "uploading", "processing"].includes(call.recording?.status) ||
+      call.recording?.fileId ||
+      call.recording?.imagekitUrl
+    )
+    if (callHasRecording && lead.metadata?.isDoNotRecord === true) {
+      return res.status(403).json({
+        success: false,
+        code: "RECORDING_FORBIDDEN_DNR",
+        error: "Cannot link a recorded call to a Do-Not-Record (DNR) lead.",
+      })
     }
 
     call.leadId = lead._id

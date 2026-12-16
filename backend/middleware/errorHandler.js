@@ -26,6 +26,46 @@ const errorHandler = (err, req, res, next) => {
     })
   }
 
+  // Multer upload errors (file size / field limits)
+  if (err.name === "MulterError") {
+    if (err.code === "LIMIT_FILE_SIZE") {
+      return res.status(413).json({
+        success: false,
+        code: "LIMIT_FILE_SIZE",
+        error: "Uploaded file exceeds maximum allowed size limit.",
+      })
+    }
+    return res.status(400).json({
+      success: false,
+      code: err.code || "UPLOAD_ERROR",
+      error: err.message || "Invalid file upload request.",
+    })
+  }
+
+  // Unsupported MIME type or invalid upload filter errors
+  if (
+    err.statusCode === 415 ||
+    err.status === 415 ||
+    err.code === "INVALID_FILE_TYPE" ||
+    err.code === "UNSUPPORTED_MEDIA_TYPE" ||
+    /unsupported file type|invalid file type|invalid mime|only .* files are allowed/i.test(String(err.message || ""))
+  ) {
+    return res.status(415).json({
+      success: false,
+      code: err.code || "UNSUPPORTED_MEDIA_TYPE",
+      error: err.message || "Unsupported file media type.",
+    })
+  }
+
+  // Explicit 4xx HTTP errors thrown by middlewares/controllers
+  if (Number.isInteger(err.statusCode || err.status) && (err.statusCode || err.status) >= 400 && (err.statusCode || err.status) < 500) {
+    return res.status(err.statusCode || err.status).json({
+      success: false,
+      code: err.code || undefined,
+      error: err.message || "Request failed",
+    })
+  }
+
   // Default error
   res.status(500).json({
     success: false,

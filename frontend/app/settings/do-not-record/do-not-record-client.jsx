@@ -49,7 +49,7 @@ export default function DoNotRecordClient() {
       setLoading(true)
       const res = await apiClient.getDnrRules()
       if (res && res.success) {
-        setRules(res.data?.rules || [])
+        setRules(Array.isArray(res.data) ? res.data : (res.data?.rules || []))
       } else {
         toast.error(res?.message || "Failed to load Do-Not-Record rules")
       }

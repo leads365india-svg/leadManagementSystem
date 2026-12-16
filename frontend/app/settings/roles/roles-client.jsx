@@ -83,18 +83,22 @@ export default function RolesClient() {
       ])
 
       if (rolesRes?.success) {
-        setRoles(rolesRes.data.roles || [])
-        setCeiling(rolesRes.data.ceiling || [])
+        setRoles(rolesRes.data?.roles || [])
       } else if (rolesRes?.error) {
         toast.error(`Roles: ${rolesRes.error}`)
       }
 
       if (permsRes?.success) {
-        setAvailableModules(permsRes.data.modules || [])
-        if (!rolesRes?.data?.ceiling && permsRes.data.ceiling) {
-          setCeiling(permsRes.data.ceiling)
-        }
+        setAvailableModules(permsRes.data?.modules || [])
       }
+
+      const resolvedCeiling =
+        rolesRes?.data?.ceiling ||
+        rolesRes?.data?.allowedKeys ||
+        permsRes?.data?.allowedKeys ||
+        permsRes?.data?.ceiling ||
+        []
+      setCeiling(resolvedCeiling)
     } catch (err) {
       console.error("Fetch roles error:", err)
       toast.error("Failed to load role definitions")

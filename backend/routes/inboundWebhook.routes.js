@@ -5,6 +5,9 @@ const leadService = require("../services/leadService")
 const { toStructuredCustomFields } = require("../services/metaLeadIngestion.service")
 const { buildNonWebsiteLeadAttribution } = require("../utils/leadAttribution")
 const { IntegrationEvent } = require("../models/IntegrationEvent")
+const { runWithTenantContext } = require("../middleware/tenantContext")
+const Account = require("../models/Account")
+const Workspace = require("../models/Workspace")
 
 /**
  * Method 3 — Tenant Inbound Webhook Endpoint (Zapier / Pabbly / Make / Website)
@@ -145,43 +148,76 @@ router.post("/:tenantWebhookKey", perKeyLimiter, async (req, res) => {
       .join(" | ")
     if (extraSummary) messageParts.push(extraSummary)
 
-    const result = await leadService.createOrMergeLead({
-      tenantId: config.tenantId,
-      source: sourceLabel,
-      payload: {
-        name: safeName,
-        email,
-        phone,
-        city,
-        company,
-        status: "New",
-        formId: body.form_id ? String(body.form_id).trim() : "",
-        campaignId: body.campaign_id ? String(body.campaign_id).trim() : "",
-        campaignName: String(body.campaign_name || body.campaign || "").trim(),
-        adsetId: body.adset_id ? String(body.adset_id).trim() : "",
-        adsetName: body.adset_name ? String(body.adset_name).trim() : "",
-        adId: body.ad_id ? String(body.ad_id).trim() : "",
-        adName: body.ad_name ? String(body.ad_name).trim() : "",
-        platform: body.platform === "fb" || body.platform === "ig" ? body.platform : "",
-        customFields: toStructuredCustomFields(extraCustomMap),
-        raw: body,
-        message: messageParts.join("\n").slice(0, 1900),
-        ...(attribution.payloadFields || {}),
-        metadata: {
-          ...(attribution.metadataFields || {}),
-          inboundWebhookKeyId: config._id.toString(),
-          customFieldsMap: extraCustomMap,
-        },
+    let targetWorkspaceId = config.workspaceId || null
+    if (!targetWorkspaceId) {
+      try {
+        const account = await Account.findOne({ accountId: config.tenantId })
+          .select("workspaceModeEnabled")
+          .lean()
+        if (account?.workspaceModeEnabled) {
+          const defaultWs = await Workspace.findOne({
+            tenantId: config.tenantId,
+            status: "active",
+            isSystemManaged: { $ne: true },
+          })
+            .setOptions({ skipTenantFilter: true })
+            .sort({ isDefault: -1, createdAt: 1 })
+            .select("_id")
+            .lean()
+          if (defaultWs?._id) {
+            targetWorkspaceId = defaultWs._id
+          }
+        }
+      } catch (_) {}
+    }
+
+    const result = await runWithTenantContext(
+      {
+        tenantId: config.tenantId,
+        workspaceId: targetWorkspaceId || null,
+        mode: targetWorkspaceId ? "single_workspace" : "standalone",
+        isBackgroundJob: true,
       },
-      options: {
-        duplicateHandling: "merge",
-        defaultCountry: "+91",
-      },
-      actor: {
-        role: "system",
-        name: "Inbound Webhook",
-      },
-    })
+      () =>
+        leadService.createOrMergeLead({
+          tenantId: config.tenantId,
+          source: sourceLabel,
+          payload: {
+            name: safeName,
+            email,
+            phone,
+            city,
+            company,
+            status: "New",
+            workspaceId: targetWorkspaceId || null,
+            formId: body.form_id ? String(body.form_id).trim() : "",
+            campaignId: body.campaign_id ? String(body.campaign_id).trim() : "",
+            campaignName: String(body.campaign_name || body.campaign || "").trim(),
+            adsetId: body.adset_id ? String(body.adset_id).trim() : "",
+            adsetName: body.adset_name ? String(body.adset_name).trim() : "",
+            adId: body.ad_id ? String(body.ad_id).trim() : "",
+            adName: body.ad_name ? String(body.ad_name).trim() : "",
+            platform: body.platform === "fb" || body.platform === "ig" ? body.platform : "",
+            customFields: toStructuredCustomFields(extraCustomMap),
+            raw: body,
+            message: messageParts.join("\n").slice(0, 1900),
+            ...(attribution.payloadFields || {}),
+            metadata: {
+              ...(attribution.metadataFields || {}),
+              inboundWebhookKeyId: config._id.toString(),
+              customFieldsMap: extraCustomMap,
+            },
+          },
+          options: {
+            duplicateHandling: "merge",
+            defaultCountry: "+91",
+          },
+          actor: {
+            role: "system",
+            name: "Inbound Webhook",
+          },
+        })
+    )
 
     await InboundWebhookConfig.updateOne(
       { _id: config._id },

@@ -33,6 +33,7 @@ const ALLOWED_MIME_TYPES = new Set([
   "audio/x-wav",
   "audio/3gpp",
   "audio/3gp",
+  "audio/ogg",
   "application/octet-stream",
 ])
 
@@ -580,14 +581,26 @@ async function streamUpload({
       (call.recording.imagekitUrl || call.recording.imagekitMp3Url || call.recording.imagekitFileId)
     )
     if (existingFile || existingOnImageKit) {
-      if (!expectedSha256 || expectedSha256.toLowerCase() === (call.recording.sha256 || "").toLowerCase()) {
+      const normalizedExpected = expectedSha256 ? expectedSha256.trim().toLowerCase() : ""
+      const knownHashes = [
+        call.recording.sha256,
+        call.recording.mp3Sha256,
+        call.metadata?.recordingSha256,
+        existingFile?.metadata?.sha256,
+      ]
+        .filter(Boolean)
+        .map((h) => String(h).trim().toLowerCase())
+
+      if (!normalizedExpected || knownHashes.includes(normalizedExpected)) {
         return {
           success: true,
           message: "Recording already uploaded (idempotent submission)",
           fileId: existingFile ? existingFile._id : null,
           imagekitFileId: call.recording.imagekitMp3FileId || call.recording.imagekitFileId || null,
+          recordingUrl: `/api/calls/${call._id}/recording`,
+          remoteRecordingUrl: `/api/calls/${call._id}/recording`,
           sizeBytes: call.recording.mp3SizeBytes || existingFile?.length || call.recording.sizeBytes || 0,
-          sha256: call.recording.mp3Sha256 || existingFile?.metadata?.sha256 || call.recording.sha256,
+          sha256: call.recording.sha256 || call.recording.mp3Sha256 || existingFile?.metadata?.sha256 || call.metadata?.recordingSha256,
           status: "stored",
           duration: call.recording.duration || 0,
           expiresAt: existingFile?.metadata?.expiresAt || call.recording.expiresAt,
@@ -726,7 +739,13 @@ async function streamUpload({
 
         const previousFileId = call.recording?.fileId
         const previousMp3FileId = call.recording?.mp3FileId
-        const isOverwrite = Boolean(previousFileId && previousFileId.toString() !== uploadStream.id.toString())
+        const previousImagekitFileId = call.recording?.imagekitFileId || null
+        const previousImagekitMp3FileId = call.recording?.imagekitMp3FileId || null
+        const isOverwrite = Boolean(
+          (previousFileId && previousFileId.toString() !== uploadStream.id.toString()) ||
+          previousImagekitFileId ||
+          previousImagekitMp3FileId
+        )
         const uploadedAt = new Date()
 
         // Immediately mark recording as stored & playable in GridFS so HTTP uploads return promptly
@@ -770,11 +789,21 @@ async function streamUpload({
         call.markModified("recording")
         await persistCallRecordingUpdate(call)
 
-        // Safely clean up previous storage chunks if overwriting
+        // Safely clean up previous storage chunks & ImageKit assets if overwriting
         if (isOverwrite) {
-          await bucket.delete(previousFileId).catch(() => {})
-          if (previousMp3FileId && previousMp3FileId.toString() !== uploadStream.id.toString() && previousMp3FileId.toString() !== previousFileId.toString()) {
+          if (previousFileId) {
+            await bucket.delete(previousFileId).catch(() => {})
+          }
+          if (previousMp3FileId && previousMp3FileId.toString() !== uploadStream.id.toString() && previousMp3FileId.toString() !== previousFileId?.toString()) {
             await bucket.delete(previousMp3FileId).catch(() => {})
+          }
+          if (typeof mediaStorage.isImageKitConfigured === "function" && mediaStorage.isImageKitConfigured()) {
+            if (previousImagekitFileId) {
+              await mediaStorage.deleteFile(previousImagekitFileId, tenantId).catch(() => {})
+            }
+            if (previousImagekitMp3FileId && previousImagekitMp3FileId !== previousImagekitFileId) {
+              await mediaStorage.deleteFile(previousImagekitMp3FileId, tenantId).catch(() => {})
+            }
           }
         }
 
@@ -904,6 +933,8 @@ async function streamUpload({
             message: "Recording uploaded and stored successfully",
             fileId: uploadStream.id,
             mp3FileId: call.recording?.mp3FileId || uploadStream.id,
+            recordingUrl: `/api/calls/${call._id}/recording`,
+            remoteRecordingUrl: `/api/calls/${call._id}/recording`,
             sizeBytes: call.recording?.mp3SizeBytes || bytesWritten,
             sha256: call.recording?.mp3Sha256 || computedSha256,
             duration: call.recording?.duration || 0,
@@ -940,6 +971,8 @@ async function streamUpload({
           message: "Recording uploaded and stored successfully",
           fileId: uploadStream.id,
           mp3FileId: uploadStream.id,
+          recordingUrl: `/api/calls/${call._id}/recording`,
+          remoteRecordingUrl: `/api/calls/${call._id}/recording`,
           sizeBytes: bytesWritten,
           sha256: computedSha256,
           duration: call.recording?.duration || 0,
@@ -1517,6 +1550,8 @@ async function purgeExpiredRecordings({ tenantId = null, retentionDays = DEFAULT
       async () => {
         const fileId = call.recording?.fileId
         const mp3FileId = call.recording?.mp3FileId
+        const imagekitFileId = call.recording?.imagekitFileId || null
+        const imagekitMp3FileId = call.recording?.imagekitMp3FileId || null
 
         if (fileId) {
           try {
@@ -1536,10 +1571,34 @@ async function purgeExpiredRecordings({ tenantId = null, retentionDays = DEFAULT
           }
         }
 
+        if (typeof mediaStorage.isImageKitConfigured === "function" && mediaStorage.isImageKitConfigured()) {
+          if (imagekitFileId) {
+            try {
+              await mediaStorage.deleteFile(imagekitFileId, call.tenantId)
+              purgedFileIds.push(String(imagekitFileId))
+            } catch (err) {
+              console.warn(`[Purge] Could not delete ImageKit file ${imagekitFileId}:`, err.message)
+            }
+          }
+          if (imagekitMp3FileId && imagekitMp3FileId !== imagekitFileId) {
+            try {
+              await mediaStorage.deleteFile(imagekitMp3FileId, call.tenantId)
+              purgedFileIds.push(String(imagekitMp3FileId))
+            } catch (err) {
+              console.warn(`[Purge] Could not delete ImageKit MP3 file ${imagekitMp3FileId}:`, err.message)
+            }
+          }
+        }
+
         call.hasRecording = false
         call.recording = {
           fileId: null,
           mp3FileId: null,
+          imagekitFileId: null,
+          imagekitUrl: null,
+          imagekitPath: null,
+          imagekitMp3FileId: null,
+          imagekitMp3Url: null,
           sizeBytes: 0,
           mp3SizeBytes: 0,
           sha256: "",

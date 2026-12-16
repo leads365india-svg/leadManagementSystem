@@ -1,6 +1,7 @@
 const leadService = require("./leadService")
 const { buildNonWebsiteLeadAttribution } = require("../utils/leadAttribution")
 const { IntegrationEvent } = require("../models/IntegrationEvent")
+const { runWithTenantContext } = require("../middleware/tenantContext")
 
 /**
  * Meta Lead Mapping & Ingestion Service
@@ -220,44 +221,56 @@ async function saveMetaLead(conn, metaLead, { leadServiceImpl = leadService } = 
   }
 
   try {
-    const result = await leadServiceImpl.createOrMergeLead({
-      tenantId: conn.tenantId,
-      source: "meta",
-      payload: leadPayload,
-      options: {
-        duplicateHandling: "allow",
-        defaultCountry: "+91",
+    const result = await runWithTenantContext(
+      {
+        tenantId: conn.tenantId,
+        workspaceId: conn.workspaceId || null,
+        mode: conn.workspaceId ? "single_workspace" : "standalone",
+        isSuperAdmin: false,
       },
-      actor: {
-        role: "system",
-        name: "Meta Lead Ads",
-      },
-    })
+      async () => {
+        const res = await leadServiceImpl.createOrMergeLead({
+          tenantId: conn.tenantId,
+          source: "meta",
+          payload: leadPayload,
+          options: {
+            duplicateHandling: "allow",
+            defaultCountry: "+91",
+          },
+          actor: {
+            role: "system",
+            name: "Meta Lead Ads",
+          },
+        })
 
-    // Non-blocking Event Ledger audit record
-    IntegrationEvent.create({
-      tenantId: conn.tenantId,
-      workspaceId: conn.workspaceId || null,
-      integrationType: "meta",
-      source: "meta",
-      idempotencyKey: `meta_lead_${conn.tenantId}_${metaLead.id}`,
-      status: "processed",
-      leadId: result.lead?._id || null,
-      rawPayload: metaLead,
-      normalizedPayload: {
-        name: safeName,
-        email: mapped.email,
-        phone: mapped.phone,
-        city: mapped.city,
-        metaLeadId: String(metaLead.id),
-        metaPageId: conn.pageId,
-        metaFormId: formId,
-        campaignName: leadPayload.campaignName,
-        adName: leadPayload.adName,
-        platform,
-      },
-      processedAt: new Date(),
-    }).catch(() => {})
+        // Non-blocking Event Ledger audit record inside the same tenant context
+        IntegrationEvent.create({
+          tenantId: conn.tenantId,
+          workspaceId: conn.workspaceId || null,
+          integrationType: "meta",
+          source: "meta",
+          idempotencyKey: `meta_lead_${conn.tenantId}_${metaLead.id}`,
+          status: "processed",
+          leadId: res.lead?._id || null,
+          rawPayload: metaLead,
+          normalizedPayload: {
+            name: safeName,
+            email: mapped.email,
+            phone: mapped.phone,
+            city: mapped.city,
+            metaLeadId: String(metaLead.id),
+            metaPageId: conn.pageId,
+            metaFormId: formId,
+            campaignName: leadPayload.campaignName,
+            adName: leadPayload.adName,
+            platform,
+          },
+          processedAt: new Date(),
+        }).catch(() => {})
+
+        return res
+      }
+    )
 
     return {
       saved: true,

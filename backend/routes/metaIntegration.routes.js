@@ -4,6 +4,7 @@ const { authenticate, requireAccountAdmin } = require("../middleware/authMiddlew
 const { decrypt } = require("../utils/metaVault")
 const {
   verifyOAuthState,
+  consumeOAuthStateNonce,
   verifyOAuthStateForCallback,
   buildMetaOAuthUrl,
   exchangeOAuthCode,
@@ -121,11 +122,12 @@ router.get("/status", async (req, res) => {
       return res.status(403).json({ success: false, error: "Tenant context missing from authenticated session." })
     }
 
+    const workspaceId = req.tenantContext?.workspaceId || null
     const [connections, inboundConfig] = await Promise.all([
       MetaConnection.find({ tenantId })
         .sort({ createdAt: -1 })
         .setOptions({ skipTenantFilter: true }),
-      getOrCreateInboundWebhookConfig(tenantId),
+      getOrCreateInboundWebhookConfig(tenantId, workspaceId),
     ])
 
     const baseUrl = getPublicBaseUrl(req)
@@ -279,7 +281,7 @@ router.post("/oauth/select-page", async (req, res) => {
     }
 
     const { state, pageId, accessToken } = req.body || {}
-    verifyOAuthState(state, tenantId)
+    const statePayload = verifyOAuthState(state, tenantId, { consume: false })
 
     const workspaceId = req.tenantContext?.workspaceId || null
     const conn = await connectPage({
@@ -289,6 +291,8 @@ router.post("/oauth/select-page", async (req, res) => {
       anyToken: accessToken,
       method: "oauth",
     })
+
+    consumeOAuthStateNonce(statePayload)
 
     return res.status(200).json({
       success: true,
@@ -449,7 +453,8 @@ router.post("/inbound-webhook/regenerate", async (req, res) => {
       return res.status(403).json({ success: false, error: "Tenant context missing from authenticated session." })
     }
 
-    const config = await regenerateInboundWebhookKey(tenantId)
+    const workspaceId = req.tenantContext?.workspaceId || null
+    const config = await regenerateInboundWebhookKey(tenantId, workspaceId)
     const baseUrl = getPublicBaseUrl(req)
 
     return res.status(200).json({

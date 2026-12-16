@@ -20,7 +20,7 @@ const {
   mobileHeartbeat,
   mobileDiagnostics,
 } = mobileController
-const { authenticate, requireTenantFeature } = require("../middleware/authMiddleware")
+const { authenticate, requireAccountAdmin, requireTenantFeature } = require("../middleware/authMiddleware")
 const { authenticateRecordingUpload } = require("../middleware/recordingAuthMiddleware")
 const {
   authenticateDevice,
@@ -171,8 +171,8 @@ router.get("/calls/:callId/recording", authenticateAnyMobile, requireMobileCallR
 // Phase 9: Agency Privacy, Consent & DNR Policy
 // ----------------------------------------------------
 router.get("/policy", authenticateAnyMobile, requireMobileCallRecording, getMobilePolicy)
-router.post("/policy/pause", authenticateAnyMobile, requireMobileCallRecording, setMobileRecordingSyncPause)
-router.post("/policy/auto-lead", authenticateAnyMobile, requireMobileCallRecording, setMobileAutoLeadPolicy)
+router.post("/policy/pause", authenticateAnyMobile, requireAccountAdmin, requireMobileCallRecording, setMobileRecordingSyncPause)
+router.post("/policy/auto-lead", authenticateAnyMobile, requireAccountAdmin, requireMobileCallRecording, setMobileAutoLeadPolicy)
 
 // ----------------------------------------------------
 // Phase 11: Diagnostics & Health Heartbeat

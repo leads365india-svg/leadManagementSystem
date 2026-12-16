@@ -131,8 +131,8 @@ async function loginDevice({
   }).setOptions({ skipTenantFilter: true })
 
   if (device) {
-    // If device was revoked, reject immediately
-    if (device.status === "revoked") {
+    // If device was revoked, reject immediately (case-insensitive across REVOKED/revoked)
+    if (String(device.status || "").toUpperCase() === "REVOKED") {
       const err = new Error("Device access has been revoked by an administrator")
       err.statusCode = 403
       err.code = "DEVICE_REVOKED"
@@ -482,7 +482,7 @@ async function updateDevicePushToken(deviceIdOrPayload, pushTokenParam = null, t
     throw err
   }
 
-  if (device.status === "revoked") {
+  if (String(device.status || "").toUpperCase() === "REVOKED") {
     const err = new Error("Device access has been revoked")
     err.status = 403
     err.statusCode = 403

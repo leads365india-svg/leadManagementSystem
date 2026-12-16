@@ -68,7 +68,7 @@ async function acquireLeadIdentityLock({
   }
 
   const ownerToken = crypto.randomUUID()
-  const maxWaitMs = 2500
+  const maxWaitMs = 4000
   const startTime = Date.now()
   const acquiredIds = []
 
@@ -133,6 +133,19 @@ async function acquireLeadIdentityLock({
         throw err
       }
     }
+  }
+
+  // Never fail open unlocked: if lock could not be acquired within maxWaitMs, roll back & throw retryable 409
+  if (acquiredIds.length !== lockKeys.length) {
+    if (acquiredIds.length > 0) {
+      await LeadConcurrencyLock.deleteMany({ _id: { $in: acquiredIds }, ownerToken }).catch(() => {})
+    }
+    const lockErr = new Error("Lead identity lock timeout: concurrent request in progress. Please retry.")
+    lockErr.statusCode = 409
+    lockErr.status = 409
+    lockErr.code = "LEAD_LOCK_TIMEOUT"
+    lockErr.retryable = true
+    throw lockErr
   }
 
   // Active lease heartbeat renewal: renews lock lease every 3 seconds while operation executes

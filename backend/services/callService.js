@@ -6,7 +6,7 @@ const Device = require("../models/Device")
 const { activity } = require("./activityService")
 const { normalizePhoneE164 } = require("../utils/phoneNormalizer")
 const { checkDirectObjectAccess, scopeFilter } = require("../utils/rbacScope")
-const { getTenantContext } = require("../middleware/tenantContext")
+const { getTenantContext, applyWorkspaceScope } = require("../middleware/tenantContext")
 const {
   buildInitialRecordingSubdoc,
   enrichCallsWithRecordingStatus,
@@ -445,7 +445,7 @@ async function updateCall(callId, tenantIdOrUpdates, maybeUpdates = null, maybeU
     throw new Error("Missing callId or tenantId")
   }
 
-  const call = await Call.findOne({ _id: callId, tenantId }).setOptions({ skipTenantFilter: true })
+  const call = await Call.findOne(applyWorkspaceScope({ _id: callId, tenantId })).setOptions({ skipTenantFilter: true })
   if (!call) {
     const err = new Error("Call record not found")
     err.statusCode = 404
@@ -492,7 +492,7 @@ async function listCalls(query = {}, user = null, explicitTenantId = null) {
     throw new Error("tenantId is required to list calls")
   }
 
-  const filter = { tenantId }
+  const filter = applyWorkspaceScope({ tenantId })
 
   // Apply RBAC scope filter if user provided
   if (user) {
@@ -507,8 +507,15 @@ async function listCalls(query = {}, user = null, explicitTenantId = null) {
   if (query.agentId && mongoose.Types.ObjectId.isValid(query.agentId)) {
     filter.agentId = query.agentId
   }
-  if (query.direction && ["inbound", "outbound"].includes(query.direction)) {
-    filter.direction = query.direction
+  if (query.direction) {
+    const dirToken = String(query.direction).trim().toLowerCase()
+    if (dirToken === "inbound" || dirToken === "outbound") {
+      filter.direction = dirToken
+    } else if (dirToken === "missed") {
+      filter.direction = { $in: ["MISSED", "missed"] }
+    } else if (dirToken === "rejected") {
+      filter.direction = { $in: ["REJECTED", "rejected"] }
+    }
   }
   if (query.status) {
     filter.status = query.status
@@ -655,7 +662,7 @@ async function listCalls(query = {}, user = null, explicitTenantId = null) {
 /**
  * Aggregates call reports metrics for a tenant.
  */
-async function getCallMetrics(queryOrTenantId = {}, maybeQuery = {}) {
+async function getCallMetrics(queryOrTenantId = {}, maybeQuery = {}, user = null) {
   let tenantId = null
   let query = {}
 
@@ -678,9 +685,42 @@ async function getCallMetrics(queryOrTenantId = {}, maybeQuery = {}) {
     throw new Error("tenantId is required for metrics calculation")
   }
 
-  const matchStage = { tenantId }
+  const toObjIdIfValid = (val) => {
+    if (val instanceof mongoose.Types.ObjectId) return val
+    if (typeof val === "string" && mongoose.Types.ObjectId.isValid(val)) {
+      return new mongoose.Types.ObjectId(val)
+    }
+    return val
+  }
+
+  const matchStage = applyWorkspaceScope({ tenantId })
+  if (matchStage.workspaceId) {
+    matchStage.workspaceId = toObjIdIfValid(matchStage.workspaceId)
+  }
+
+  if (user) {
+    const scoped = await scopeFilter(user, "calls", "view")
+    if (scoped && typeof scoped === "object") {
+      for (const [key, val] of Object.entries(scoped)) {
+        if (val && typeof val === "object" && Array.isArray(val.$in)) {
+          matchStage[key] = { $in: val.$in.map(toObjIdIfValid) }
+        } else {
+          matchStage[key] = toObjIdIfValid(val)
+        }
+      }
+    }
+  }
+
   if (query.agentId && mongoose.Types.ObjectId.isValid(query.agentId)) {
-    matchStage.agentId = new mongoose.Types.ObjectId(query.agentId)
+    // Only allow overriding agentId if caller isn't already locked to a single agent by RBAC scope
+    if (!matchStage.agentId) {
+      matchStage.agentId = new mongoose.Types.ObjectId(query.agentId)
+    } else if (matchStage.agentId?.$in && Array.isArray(matchStage.agentId.$in)) {
+      const requestedId = String(query.agentId)
+      if (matchStage.agentId.$in.some((id) => String(id) === requestedId)) {
+        matchStage.agentId = new mongoose.Types.ObjectId(query.agentId)
+      }
+    }
   }
   if (query.startDate || query.endDate) {
     matchStage.startedAt = {}
@@ -714,6 +754,34 @@ async function getCallMetrics(queryOrTenantId = {}, maybeQuery = {}) {
         },
         outboundCalls: {
           $sum: { $cond: [{ $eq: ["$direction", "outbound"] }, 1, 0] },
+        },
+        missedCalls: {
+          $sum: {
+            $cond: [
+              {
+                $or: [
+                  { $eq: ["$status", "missed"] },
+                  { $in: ["$direction", ["MISSED", "missed"]] },
+                ],
+              },
+              1,
+              0,
+            ],
+          },
+        },
+        rejectedCalls: {
+          $sum: {
+            $cond: [
+              {
+                $or: [
+                  { $eq: ["$status", "rejected"] },
+                  { $in: ["$direction", ["REJECTED", "rejected"]] },
+                ],
+              },
+              1,
+              0,
+            ],
+          },
         },
         totalDurationSeconds: { $sum: "$duration" },
         avgDurationSeconds: { $avg: "$duration" },
@@ -807,6 +875,8 @@ async function getCallMetrics(queryOrTenantId = {}, maybeQuery = {}) {
       totalCalls,
       inboundCalls: summary?.inboundCalls || 0,
       outboundCalls: summary?.outboundCalls || 0,
+      missedCalls: summary?.missedCalls || 0,
+      rejectedCalls: summary?.rejectedCalls || 0,
       totalDurationSeconds: summary?.totalDurationSeconds || 0,
       avgDurationSeconds: Math.round(summary?.avgDurationSeconds || 0),
       completedCalls,
@@ -1151,12 +1221,12 @@ async function associateCallToLead({ callId, leadId, tenantId = null, user = nul
 
   const trimmedCallId = String(callId).trim()
   const isObjectId = mongoose.Types.ObjectId.isValid(trimmedCallId)
-  const callQuery = {
+  const callQuery = applyWorkspaceScope({
     $or: [
       { clientCallId: trimmedCallId },
       ...(isObjectId ? [{ _id: trimmedCallId }] : [])
     ]
-  }
+  })
   if (tenantId) {
     callQuery.tenantId = tenantId
   }
@@ -1169,10 +1239,40 @@ async function associateCallToLead({ callId, leadId, tenantId = null, user = nul
   }
 
   const effectiveTenantId = tenantId || call.tenantId
-  const lead = await Lead.findOne({ _id: leadId, tenantId: effectiveTenantId }).setOptions({ skipTenantFilter: true })
+  const lead = await Lead.findOne(applyWorkspaceScope({ _id: leadId, tenantId: effectiveTenantId })).setOptions({ skipTenantFilter: true })
   if (!lead) {
     const err = new Error("Target lead not found in this tenant partition")
     err.statusCode = 404
+    throw err
+  }
+
+  // Enforce ownership/RBAC scope on both call and target lead
+  if (user && (user._id || user.id || user.role)) {
+    const callAccess = await checkDirectObjectAccess(user, call, "calls", "edit")
+    if (!callAccess.allowed) {
+      const err = new Error(callAccess.reason || "Forbidden: You do not have permission to associate this call")
+      err.statusCode = 403
+      throw err
+    }
+    const leadAccess = await checkDirectObjectAccess(user, lead, "leads", "view")
+    if (!leadAccess.allowed) {
+      const err = new Error(leadAccess.reason || "Forbidden: You do not have permission to associate a call with this lead")
+      err.statusCode = 403
+      throw err
+    }
+  }
+
+  // Prevent linking a recorded call to a Do-Not-Record (DNR) lead
+  const callHasRecording = Boolean(
+    call.hasRecording ||
+    ["stored", "ready", "uploading", "processing"].includes(call.recording?.status) ||
+    call.recording?.fileId ||
+    call.recording?.imagekitUrl
+  )
+  if (callHasRecording && lead.metadata?.isDoNotRecord === true) {
+    const err = new Error("Cannot associate a recorded call with a Do-Not-Record (DNR) lead.")
+    err.statusCode = 403
+    err.code = "RECORDING_FORBIDDEN_DNR"
     throw err
   }
 

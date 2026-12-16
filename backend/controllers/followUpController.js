@@ -303,7 +303,7 @@ const getFollowUps = async (req, res) => {
     const totalPages = Math.ceil(total / limitNum) || 1
 
     // Transform follow-ups with computed flags and flattened lead details
-    const transformed = followUps.map(formatFollowUp)
+    const transformed = followUps.map((f) => formatFollowUp(f))
 
     res.status(200).json({
       success: true,

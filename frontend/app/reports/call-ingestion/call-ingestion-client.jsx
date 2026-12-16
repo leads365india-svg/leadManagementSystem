@@ -78,6 +78,7 @@ export default function CallIngestionClient() {
   const [loadingReview, setLoadingReview] = useState(false)
   const [searchReview, setSearchReview] = useState("")
   const [reviewPage, setReviewPage] = useState(1)
+  const [playingReviewCallId, setPlayingReviewCallId] = useState(null)
 
   // Match Modal State
   const [selectedCallForMatch, setSelectedCallForMatch] = useState(null)
@@ -259,7 +260,7 @@ export default function CallIngestionClient() {
     try {
       setSearchingLeads(true)
       const res = await apiClient.getLeads({ search: query, limit: 8 })
-      setLeadsList(res.data || res.leads || [])
+      setLeadsList(Array.isArray(res.data) ? res.data : (res.data?.leads || res.leads || []))
     } catch (err) {
       console.warn("Lead search error:", err.message)
     } finally {
@@ -974,15 +975,33 @@ export default function CallIngestionClient() {
                               <Lock className="w-3 h-3" />
                               Pro Plan Only
                             </button>
-                          ) : call.recording?.fileId || call.recording?.status === "stored" ? (
-                            <div className="w-48">
-                              <InBrowserAudioPlayer
-                                callId={call._id}
-                                leadName={call.number}
-                                duration={call.duration}
-                                compact={true}
-                              />
-                            </div>
+                          ) : call.recording?.fileId ||
+                            call.recording?.mp3FileId ||
+                            call.recording?.imagekitUrl ||
+                            call.recording?.imagekitMp3Url ||
+                            call.recording?.status === "stored" ? (
+                            playingReviewCallId === call._id ? (
+                              <div className="min-w-[240px]">
+                                <InBrowserAudioPlayer
+                                  callId={call._id}
+                                  recording={call.recording || { duration: call.duration || 0 }}
+                                  leadPhone={call.number || call.phoneNormalized || ""}
+                                  direction={call.direction || "outbound"}
+                                  compact={true}
+                                  autoPlay={true}
+                                  onClose={() => setPlayingReviewCallId(null)}
+                                />
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setPlayingReviewCallId(call._id)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold transition cursor-pointer"
+                              >
+                                <Music className="w-3.5 h-3.5" />
+                                <span>Play Audio</span>
+                              </button>
+                            )
                           ) : (
                             <span className="text-xs text-slate-400 italic">No audio</span>
                           )}

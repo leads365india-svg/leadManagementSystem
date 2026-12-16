@@ -290,18 +290,7 @@ export default function LeadFeedsClient() {
   })
   const [loadingMeta, setLoadingMeta] = useState(false)
   const [reconcilingMeta, setReconcilingMeta] = useState(false)
-  const [refreshingMetaForms, setRefreshingMetaForms] = useState(false)
-  const [showMetaModal, setShowMetaModal] = useState(false)
-  const [connectingMeta, setConnectingMeta] = useState(false)
-  const [metaForm, setMetaForm] = useState({
-    pageId: "",
-    pageName: "",
-    pageAccessToken: "",
-    appSecret: "",
-    duplicateHandling: "update",
-    assignedStaffId: "unassigned",
-  })
-  const [backfillDays, setBackfillDays] = useState(7)
+  const [backfillDays] = useState(7)
 
   // ==========================================
   // Google Lead Forms Integration State (Phase 23)
@@ -1559,101 +1548,45 @@ export default function LeadFeedsClient() {
     }
   }
 
-  // Meta: Open Connect/Update Modal pre-filling safe non-secret configuration
-  const openMetaModal = () => {
-    const existingSettings = metaData.integration?.settings || {}
-    setMetaForm({
-      pageId: existingSettings.pageId || "",
-      pageName: existingSettings.pageName || "",
-      pageAccessToken: "",
-      appSecret: "",
-      duplicateHandling: existingSettings.duplicateHandling || "update",
-      assignedStaffId: metaData.integration?.assignedStaffId || "unassigned",
-    })
-    setShowMetaModal(true)
-  }
-
-  // Meta: Refresh actual Lead Forms from Graph API
-  const handleRefreshMetaForms = async () => {
-    const integrationId = metaData.integration?._id || metaData.integration?.id
-    if (!integrationId) return
-    try {
-      setRefreshingMetaForms(true)
-      const res = await apiClient.getMetaForms(integrationId)
-      if (res && res.success) {
-        toast.success(`Synced ${res.count || 0} Meta lead form(s) from Page`)
-        loadMetaStatus()
-      } else {
-        toast.error(res?.error || "Failed to fetch Meta lead forms")
-      }
-    } catch (err) {
-      toast.error(err.message || "Failed to fetch Meta lead forms")
-    } finally {
-      setRefreshingMetaForms(false)
-    }
-  }
-
-  // Meta: Connect Form Submit
-  const handleConnectMetaSubmit = async (e) => {
-    e.preventDefault()
-    if (!metaForm.pageId.trim() || !metaForm.pageAccessToken.trim()) {
-      toast.error("Page ID and Page Access Token are required to connect Meta Lead Ads")
-      return
-    }
-
-    try {
-      setConnectingMeta(true)
-      const res = await apiClient.connectMetaIntegration({
-        pageId: metaForm.pageId.trim(),
-        pageName: metaForm.pageName.trim() || `Facebook Page ${metaForm.pageId.trim()}`,
-        pageAccessToken: metaForm.pageAccessToken.trim(),
-        appSecret: metaForm.appSecret.trim(),
-        duplicateHandling: metaForm.duplicateHandling,
-        assignedStaffId: metaForm.assignedStaffId,
-      })
-
-      if (res && res.success && res.subscribed !== false) {
-        toast.success(`Meta Lead Ads connected & subscribed (${res.formsCount || 0} form(s) discovered)!`)
-        setShowMetaModal(false)
-        setMetaForm({
-          pageId: "",
-          pageName: "",
-          pageAccessToken: "",
-          appSecret: "",
-          duplicateHandling: "update",
-          assignedStaffId: "unassigned",
-        })
-        loadMetaStatus()
-      } else {
-        toast.error(res?.error || "Meta Page subscription failed. Please verify Page Access Token and permissions.")
-        loadMetaStatus()
-      }
-    } catch (err) {
-      toast.error(err.message || "Failed to connect Meta integration")
-      loadMetaStatus()
-    } finally {
-      setConnectingMeta(false)
-    }
-  }
-
-  // Meta: Reconcile / Backfill Leads
+  // Meta (v2): Sync / Reconcile Leads across connected Facebook Pages
   const handleReconcileMeta = async () => {
-    if (!metaData.integration?._id && !metaData.integration?.id) {
-      toast.error("Meta Lead Ads is not connected. Click 'Connect Facebook Page' first.")
+    const activeConnections = (metaData.connections || []).filter(
+      (c) => c?.pageId && c.status !== "disconnected"
+    )
+    const fallbackPageId = metaData.integration?.pageId
+    const pageIds =
+      activeConnections.length > 0
+        ? activeConnections.map((c) => c.pageId)
+        : fallbackPageId
+        ? [fallbackPageId]
+        : []
+
+    if (pageIds.length === 0) {
+      toast.error("No connected Facebook Page found. Connect a Page in the Meta Lead Ads panel below first.")
       return
     }
-    const integrationId = metaData.integration._id || metaData.integration.id
 
     try {
       setReconcilingMeta(true)
-      const res = await apiClient.triggerMetaBackfill(integrationId, backfillDays)
-      if (res && res.success) {
-        toast.success(res.message || `Meta reconciliation completed for last ${backfillDays} days`)
-        loadMetaStatus()
-      } else {
-        toast.error(res?.error || "Failed to reconcile Meta leads")
-        loadMetaStatus()
+      let syncedPages = 0
+      let lastError = ""
+      for (const pageId of pageIds) {
+        const res = await apiClient.syncMetaConnectionNow(pageId, backfillDays)
+        if (res && res.success) {
+          syncedPages += 1
+        } else {
+          lastError = res?.error || "Failed to sync Meta Page"
+        }
       }
+
+      if (syncedPages > 0) {
+        toast.success(
+          `Synced ${syncedPages} Meta Page${syncedPages > 1 ? "s" : ""} for the last ${backfillDays} days`
+        )
+      } else {
+        toast.error(lastError || "Failed to reconcile Meta leads")
+      }
+      loadMetaStatus()
     } catch (err) {
       toast.error(err.message || "Reconciliation failed")
       loadMetaStatus()
@@ -1959,15 +1892,16 @@ export default function LeadFeedsClient() {
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white text-sm font-medium shadow-sm shadow-blue-100 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               <RotateCw className={`w-4 h-4 ${reconcilingMeta ? "animate-spin" : ""}`} />
-              {reconcilingMeta ? "Reconciling..." : "Reconcile Leads"}
+              {reconcilingMeta ? "Syncing..." : "Sync Leads Now"}
             </button>
             <button
               type="button"
-              onClick={openMetaModal}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium shadow-sm transition-all cursor-pointer"
+              onClick={loadMetaStatus}
+              disabled={loadingMeta}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium shadow-sm transition-all disabled:opacity-50 cursor-pointer"
             >
-              <Share2 className="w-4 h-4 text-blue-600" />
-              {metaData.configured ? "Update Meta Page" : "Connect Facebook Page"}
+              <RefreshCw className={`w-4 h-4 text-blue-600 ${loadingMeta ? "animate-spin" : ""}`} />
+              Refresh Status
             </button>
           </div>
         )}
@@ -5258,132 +5192,6 @@ export default function LeadFeedsClient() {
                 >
                   {connectingIndiaMart ? <RefreshCw className="w-3.5 h-3.5 animate-spin text-white" /> : <Check className="w-3.5 h-3.5 text-white" />}
                   Connect & Verify
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================
-          MODAL: CONNECT META LEAD ADS (PHASE 12)
-      ======================================================== */}
-      {showMetaModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full p-6 space-y-5 animate-in fade-in zoom-in-95 duration-150">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center">
-                  <Share2 className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">Connect Meta Facebook Page</h3>
-                  <p className="text-xs text-slate-500">Subscribe Page to leadgen webhook updates</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowMetaModal(false)}
-                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleConnectMetaSubmit} className="space-y-4 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Facebook Page ID <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={metaForm.pageId}
-                  onChange={(e) => setMetaForm({ ...metaForm, pageId: e.target.value })}
-                  placeholder="e.g. 104829104819028"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 font-mono text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Page Name (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={metaForm.pageName}
-                  onChange={(e) => setMetaForm({ ...metaForm, pageName: e.target.value })}
-                  placeholder="e.g. Medical 365 Official"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Page Access Token <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="password"
-                  required
-                  value={metaForm.pageAccessToken}
-                  onChange={(e) => setMetaForm({ ...metaForm, pageAccessToken: e.target.value })}
-                  placeholder="EAABw..."
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 font-mono text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                />
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Page Access Token for this Page (must not be a User Access Token) with leads_retrieval &amp; pages_manage_metadata permissions.
-                </p>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Meta App Secret (Recommended for Signature Validation)
-                </label>
-                <input
-                  type="password"
-                  value={metaForm.appSecret}
-                  onChange={(e) => setMetaForm({ ...metaForm, appSecret: e.target.value })}
-                  placeholder="Leave blank to use server META_APP_SECRET"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 font-mono text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                />
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Required to verify incoming <code className="font-mono">X-Hub-Signature-256</code> Meta webhook signatures unless <code className="font-mono">META_APP_SECRET</code> is set on the server.
-                </p>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Default Assigned Staff Member
-                </label>
-                <select
-                  value={metaForm.assignedStaffId}
-                  onChange={(e) => setMetaForm({ ...metaForm, assignedStaffId: e.target.value })}
-                  className="w-full bg-white border border-slate-200 rounded-lg p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                >
-                  <option value="unassigned">Unassigned (Round-Robin Pool)</option>
-                  {staffList.map((m) => (
-                    <option key={m.id || m._id} value={m.id || m._id}>
-                      {m.name} ({m.role})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex justify-end gap-3 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowMetaModal(false)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={connectingMeta}
-                  className="inline-flex items-center gap-2 px-5 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
-                >
-                  {connectingMeta ? <RefreshCw className="w-3.5 h-3.5 animate-spin text-white" /> : <Check className="w-3.5 h-3.5 text-white" />}
-                  Connect Page
                 </button>
               </div>
             </form>

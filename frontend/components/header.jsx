@@ -502,6 +502,7 @@ export default function Header() {
   const [headerProfileOpen, setHeaderProfileOpen] = useState(false)
   const [headerSearchOpen, setHeaderSearchOpen] = useState(false)
   const [callbacksList, setCallbacksList] = useState([])
+  const [polledAlertTasks, setPolledAlertTasks] = useState(null)
   const [callbackCounts, setCallbackCounts] = useState({ today: 0, overdue: 0, total: 0 })
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [searchQuery, setSearchQuery] = useState("")
@@ -560,7 +561,7 @@ export default function Header() {
       try {
         const [statsRes, listRes] = await Promise.all([
           apiClient.getFollowUpStats().catch(() => null),
-          apiClient.getFollowUps({ status: "pending", limit: 5, sortBy: "scheduledAt", sortOrder: "asc" }).catch(() => null),
+          apiClient.getFollowUps({ status: "pending", limit: 20, sortBy: "scheduledAt", sortOrder: "asc" }).catch(() => null),
         ])
         if (!isMounted) return
         if (statsRes?.isRateLimit || listRes?.isRateLimit) {
@@ -580,7 +581,8 @@ export default function Header() {
           })
         }
         if (listRes?.success && listRes.data?.followUps) {
-          setCallbacksList(listRes.data.followUps)
+          setCallbacksList(listRes.data.followUps.slice(0, 5))
+          setPolledAlertTasks(listRes.data.followUps)
         }
       } catch (_) {
       } finally {
@@ -1925,8 +1927,8 @@ export default function Header() {
         </div>
       </nav>
 
-      {/* Persistent In-App Follow-up & Callback Alarms */}
-      {!isTrialExpiredForUser && <FollowUpAlertManager />}
+      {/* Persistent In-App Follow-up & Callback Alarms (reuses Header's 60s poll) */}
+      {!isTrialExpiredForUser && <FollowUpAlertManager externalFollowUps={polledAlertTasks} />}
     </>
   )
 }

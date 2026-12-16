@@ -190,7 +190,10 @@ async function getWebhookVerificationSecret(tenantId = null) {
  */
 function verifyWebhookSignature(rawBody, signatureHeader, appSecret) {
   if (!appSecret) {
-    // If no app secret is configured anywhere, allow webhook in test/sandbox environments
+    // Fail closed in production when no App Secret is configured; only permit unsigned webhooks in dev/test
+    if (process.env.NODE_ENV === "production") {
+      return false
+    }
     return true
   }
 
