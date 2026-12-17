@@ -1,6 +1,7 @@
 "use client"
 
 import React, { useEffect, useState, useCallback, useRef } from "react"
+import { createPortal } from "react-dom"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
@@ -38,6 +39,12 @@ import {
   Shield,
   Layers,
   MessageSquare,
+  LogIn,
+  MoreVertical,
+  TrendingUp,
+  Pencil,
+  PauseCircle,
+  PlayCircle,
 } from "lucide-react"
 
 function matchesPlanFilter(account, filterValue) {
@@ -158,6 +165,117 @@ export default function SuperAdminDashboardPage() {
   const [isWhatsAppGlobalOpen, setIsWhatsAppGlobalOpen] = useState(false)
   const [whatsAppTargetAccount, setWhatsAppTargetAccount] = useState(null)
   const [trialAction, setTrialAction] = useState("plan")
+  const [openActionsMenu, setOpenActionsMenu] = useState(null)
+  const actionsMenuRef = useRef(null)
+  const activeMenuTriggerRef = useRef(null)
+
+  const closeActionsMenu = useCallback(({ restoreFocus = false } = {}) => {
+    setOpenActionsMenu(null)
+    if (restoreFocus && activeMenuTriggerRef.current) {
+      activeMenuTriggerRef.current.focus()
+    }
+    activeMenuTriggerRef.current = null
+  }, [])
+
+  const handleToggleActionsMenu = useCallback((event, account) => {
+    const rowKey = account.id || account.accountId
+    if (openActionsMenu?.rowKey === rowKey) {
+      closeActionsMenu()
+      return
+    }
+    const rect = event.currentTarget.getBoundingClientRect()
+    activeMenuTriggerRef.current = event.currentTarget
+    const estimatedMenuHeight = 340
+    const spaceBelow = window.innerHeight - rect.bottom - 8
+    const spaceAbove = rect.top - 8
+    const openUpward = spaceBelow < estimatedMenuHeight && spaceAbove > spaceBelow
+    setOpenActionsMenu({
+      rowKey,
+      top: Math.max(8, rect.bottom + 6),
+      bottom: Math.max(8, window.innerHeight - rect.top + 6),
+      right: Math.min(
+        Math.max(8, window.innerWidth - rect.right),
+        Math.max(8, window.innerWidth - 238)
+      ),
+      openUpward,
+    })
+  }, [openActionsMenu?.rowKey, closeActionsMenu])
+
+  useEffect(() => {
+    if (!openActionsMenu) return
+
+    actionsMenuRef.current?.focus({ preventScroll: true })
+
+    const handlePointerDown = (event) => {
+      if (
+        actionsMenuRef.current?.contains(event.target) ||
+        activeMenuTriggerRef.current?.contains(event.target)
+      ) {
+        return
+      }
+      closeActionsMenu()
+    }
+
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault()
+        closeActionsMenu({ restoreFocus: true })
+        return
+      }
+      if (event.key === "Tab") {
+        closeActionsMenu()
+        return
+      }
+      if (
+        event.key === "ArrowDown" ||
+        event.key === "ArrowUp" ||
+        event.key === "Home" ||
+        event.key === "End"
+      ) {
+        const items = Array.from(
+          actionsMenuRef.current?.querySelectorAll('[role="menuitem"]') || []
+        )
+        if (!items.length) return
+        event.preventDefault()
+        const currentIndex = items.indexOf(document.activeElement)
+        if (event.key === "Home") {
+          items[0].focus()
+        } else if (event.key === "End") {
+          items[items.length - 1].focus()
+        } else if (event.key === "ArrowDown") {
+          const nextIndex = currentIndex >= 0 ? (currentIndex + 1) % items.length : 0
+          items[nextIndex].focus()
+        } else {
+          const prevIndex =
+            currentIndex >= 0
+              ? (currentIndex - 1 + items.length) % items.length
+              : items.length - 1
+          items[prevIndex].focus()
+        }
+      }
+    }
+
+    const handleResize = () => {
+      closeActionsMenu()
+    }
+
+    const handleScroll = (event) => {
+      if (actionsMenuRef.current?.contains(event.target)) return
+      closeActionsMenu()
+    }
+
+    document.addEventListener("mousedown", handlePointerDown)
+    document.addEventListener("keydown", handleKeyDown)
+    window.addEventListener("resize", handleResize)
+    window.addEventListener("scroll", handleScroll, true)
+
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown)
+      document.removeEventListener("keydown", handleKeyDown)
+      window.removeEventListener("resize", handleResize)
+      window.removeEventListener("scroll", handleScroll, true)
+    }
+  }, [openActionsMenu, closeActionsMenu])
 
   // Success Notification Banner State
   const [successMessage, setSuccessMessage] = useState(null)
@@ -1783,101 +1901,41 @@ Please sign in at the URL above to access your dedicated CRM pipeline.`
 
                       {/* Column 6: Actions */}
                       <td className="py-3.5 pl-2 pr-5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1 whitespace-nowrap">
-                          {account.status === "active" && (
-                            <button
-                              type="button"
-                              onClick={() => handleAccessTenant(account)}
-                              className="h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-all duration-150 hover:-translate-y-0.5 cursor-pointer text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100"
-                              title="Access CRM"
-                              aria-label="Access CRM"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5 text-emerald-600" />
-                            </button>
-                          )}
+                        {(() => {
+                          const rowKey = account.id || account.accountId
+                          const isActionsMenuOpen = openActionsMenu?.rowKey === rowKey
+                          return (
+                            <div className="flex items-center justify-end gap-2">
+                              {account.status === "active" && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleAccessTenant(account)}
+                                  className="h-[34px] px-3 inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer"
+                                  title="Access CRM"
+                                  aria-label="Access CRM"
+                                >
+                                  <LogIn className="w-[15px] h-[15px] text-[#059669] shrink-0" />
+                                  <span className="whitespace-nowrap">Access CRM</span>
+                                </button>
+                              )}
 
-                          <button
-                            type="button"
-                            onClick={() => setWhatsAppTargetAccount(account)}
-                            className="h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-all duration-150 hover:-translate-y-0.5 cursor-pointer text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100"
-                            title="WhatsApp Cloud API"
-                            aria-label="Configure WhatsApp Cloud API"
-                          >
-                            <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => openTrialModal(account, "plan")}
-                            className={`h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-all duration-150 hover:-translate-y-0.5 cursor-pointer ${
-                              trialInfo.isTrial
-                                ? "text-violet-700 bg-violet-50 border-violet-200 hover:bg-violet-100"
-                                : "text-[#4F46E5] bg-indigo-50/80 border-indigo-200 hover:bg-indigo-100"
-                            }`}
-                            title={planActionLabel}
-                            aria-label={planActionLabel}
-                          >
-                            <Sparkles className="w-3.5 h-3.5" />
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedAccount(account)
-                              setIsDetailsModalOpen(true)
-                            }}
-                            className="h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-all duration-150 hover:-translate-y-0.5 cursor-pointer text-slate-700 bg-white border-slate-200 hover:bg-slate-50"
-                            title="Details"
-                            aria-label="Details"
-                          >
-                            <Eye className="w-3.5 h-3.5 text-slate-500" />
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditModal(account)}
-                            className="h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-all duration-150 hover:-translate-y-0.5 cursor-pointer text-[#2563EB] bg-blue-50 border-blue-200 hover:bg-blue-100"
-                            title="Edit Account"
-                            aria-label="Edit Account"
-                          >
-                            <Edit2 className="w-3.5 h-3.5 text-[#2563EB]" />
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAccountToToggle(account)
-                              setIsConfirmSuspendOpen(true)
-                            }}
-                            className={`h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-all duration-150 hover:-translate-y-0.5 cursor-pointer ${
-                              isSuspended
-                                ? "text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100"
-                                : "text-amber-700 bg-amber-50 border-amber-200 hover:bg-amber-100"
-                            }`}
-                            title={statusActionLabel}
-                            aria-label={statusActionLabel}
-                          >
-                            {isSuspended ? (
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                            ) : (
-                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-                            )}
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAccountToDelete(account)
-                              setDeleteConfirmationInput("")
-                              setIsConfirmDeleteOpen(true)
-                            }}
-                            className="h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-all duration-150 hover:-translate-y-0.5 cursor-pointer text-rose-700 bg-rose-50 border-rose-200 hover:bg-rose-100"
-                            title="Delete Account"
-                            aria-label="Delete Account"
-                          >
-                            <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                          </button>
-                        </div>
+                              <button
+                                type="button"
+                                onClick={(e) => handleToggleActionsMenu(e, account)}
+                                className="h-[34px] w-[34px] inline-flex items-center justify-center rounded-lg bg-white border border-slate-200 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+                                title="More actions"
+                                aria-label="More actions"
+                                aria-haspopup="menu"
+                                aria-expanded={isActionsMenuOpen}
+                                aria-controls={
+                                  isActionsMenuOpen ? `account-actions-menu-${rowKey}` : undefined
+                                }
+                              >
+                                <MoreVertical className="w-4 h-4 text-slate-600" />
+                              </button>
+                            </div>
+                          )
+                        })()}
                       </td>
                     </tr>
                   )
@@ -3057,6 +3115,155 @@ Please sign in at the URL above to access your dedicated CRM pipeline.`
         onClose={() => setWhatsAppTargetAccount(null)}
         onUpdated={() => loadAccounts(debouncedSearch, statusFilter, page, true, planFilter)}
       />
+
+      {/* --- PORTAL: Row Actions Dropdown Menu --- */}
+      {typeof document !== "undefined" &&
+        openActionsMenu &&
+        (() => {
+          const activeMenuAccount = displayedAccounts.find(
+            (acc) => (acc.id || acc.accountId) === openActionsMenu.rowKey
+          )
+          if (!activeMenuAccount) return null
+          const isMenuAccountSuspended = activeMenuAccount.status !== "active"
+          const menuPositionStyle = {
+            right: `${openActionsMenu.right}px`,
+            ...(openActionsMenu.openUpward
+              ? { bottom: `${openActionsMenu.bottom}px` }
+              : { top: `${openActionsMenu.top}px` }),
+          }
+
+          return createPortal(
+            <div
+              ref={actionsMenuRef}
+              id={`account-actions-menu-${openActionsMenu.rowKey}`}
+              role="menu"
+              aria-label={`Actions for ${activeMenuAccount.companyName || activeMenuAccount.accountId || "account"}`}
+              tabIndex={-1}
+              style={menuPositionStyle}
+              className="fixed z-[9999] bg-white rounded-2xl border border-slate-200 shadow-xl py-2 min-w-[230px] max-h-[calc(100vh-16px)] overflow-y-auto outline-none"
+            >
+              {/* Group 1 */}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  closeActionsMenu()
+                  setWhatsAppTargetAccount(activeMenuAccount)
+                }}
+                className="w-full px-3 py-2 flex items-center gap-3 text-sm font-medium text-left hover:bg-slate-50 focus-visible:bg-slate-50 focus:outline-none transition-colors cursor-pointer"
+              >
+                <span className="h-8 w-8 rounded-lg bg-emerald-50 flex items-center justify-center shrink-0">
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    className="w-4 h-4 text-[#16a34a]"
+                    aria-hidden="true"
+                  >
+                    <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2zm5.81 14.07c-.24.68-1.41 1.31-1.95 1.39-.5.07-1.14.1-1.84-.12-.43-.14-.98-.32-1.69-.63-2.97-1.28-4.91-4.27-5.06-4.47-.15-.2-1.21-1.61-1.21-3.07 0-1.46.76-2.18 1.03-2.48.27-.3.59-.37.79-.37.2 0 .39.01.56.01.18 0 .42-.07.66.5.24.59.83 2.02.9 2.17.07.15.12.32.02.52-.1.2-.15.32-.3.5-.15.17-.31.38-.44.51-.15.15-.3.31-.13.61.17.3.77 1.27 1.66 2.06 1.14 1.02 2.11 1.34 2.41 1.49.3.15.47.12.65-.07.17-.2.74-.86.94-1.16.2-.3.4-.25.67-.15.27.1 1.72.81 2.01.96.3.15.49.22.56.34.07.12.07.7-.17 1.38z" />
+                  </svg>
+                </span>
+                <span className="text-slate-800 whitespace-nowrap">WhatsApp Cloud API</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  closeActionsMenu()
+                  openTrialModal(activeMenuAccount, "plan")
+                }}
+                className="w-full px-3 py-2 flex items-center gap-3 text-sm font-medium text-left hover:bg-slate-50 focus-visible:bg-slate-50 focus:outline-none transition-colors cursor-pointer"
+              >
+                <span className="h-8 w-8 rounded-lg bg-violet-50 flex items-center justify-center shrink-0">
+                  <TrendingUp className="w-4 h-4 text-violet-600" />
+                </span>
+                <span className="text-slate-800 whitespace-nowrap">Upgrade Plan &amp; Seats</span>
+              </button>
+
+              <div className="my-1.5 border-t border-slate-100" role="separator" />
+
+              {/* Group 2 */}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  closeActionsMenu()
+                  setSelectedAccount(activeMenuAccount)
+                  setIsDetailsModalOpen(true)
+                }}
+                className="w-full px-3 py-2 flex items-center gap-3 text-sm font-medium text-left hover:bg-slate-50 focus-visible:bg-slate-50 focus:outline-none transition-colors cursor-pointer"
+              >
+                <span className="h-8 w-8 rounded-lg bg-slate-100 flex items-center justify-center shrink-0">
+                  <Eye className="w-4 h-4 text-slate-600" />
+                </span>
+                <span className="text-slate-800 whitespace-nowrap">View Details</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  closeActionsMenu()
+                  handleOpenEditModal(activeMenuAccount)
+                }}
+                className="w-full px-3 py-2 flex items-center gap-3 text-sm font-medium text-left hover:bg-slate-50 focus-visible:bg-slate-50 focus:outline-none transition-colors cursor-pointer"
+              >
+                <span className="h-8 w-8 rounded-lg bg-blue-50 flex items-center justify-center shrink-0">
+                  <Pencil className="w-4 h-4 text-blue-600" />
+                </span>
+                <span className="text-slate-800 whitespace-nowrap">Edit Account</span>
+              </button>
+
+              <div className="my-1.5 border-t border-slate-100" role="separator" />
+
+              {/* Group 3 */}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  closeActionsMenu()
+                  setAccountToToggle(activeMenuAccount)
+                  setIsConfirmSuspendOpen(true)
+                }}
+                className="w-full px-3 py-2 flex items-center gap-3 text-sm font-medium text-left hover:bg-slate-50 focus-visible:bg-slate-50 focus:outline-none transition-colors cursor-pointer"
+              >
+                {isMenuAccountSuspended ? (
+                  <>
+                    <span className="h-8 w-8 rounded-lg bg-emerald-50 flex items-center justify-center shrink-0">
+                      <PlayCircle className="w-4 h-4 text-emerald-600" />
+                    </span>
+                    <span className="text-emerald-700 whitespace-nowrap">Activate Account</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="h-8 w-8 rounded-lg bg-amber-50 flex items-center justify-center shrink-0">
+                      <PauseCircle className="w-4 h-4 text-amber-600" />
+                    </span>
+                    <span className="text-amber-700 whitespace-nowrap">Suspend Account</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  closeActionsMenu()
+                  setAccountToDelete(activeMenuAccount)
+                  setDeleteConfirmationInput("")
+                  setIsConfirmDeleteOpen(true)
+                }}
+                className="w-full px-3 py-2 flex items-center gap-3 text-sm font-medium text-left hover:bg-slate-50 focus-visible:bg-slate-50 focus:outline-none transition-colors cursor-pointer"
+              >
+                <span className="h-8 w-8 rounded-lg bg-red-50 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-4 h-4 text-red-600" />
+                </span>
+                <span className="text-red-600 whitespace-nowrap">Delete Account</span>
+              </button>
+            </div>,
+            document.body
+          )
+        })()}
     </div>
   )
 }
