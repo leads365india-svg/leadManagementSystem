@@ -211,9 +211,11 @@ async function probeAudio(filePath) {
  *
  * @param {string} inputPath - Path to source audio file
  * @param {string} [outputPath] - Destination path for MP3 (optional, auto-generated if omitted)
+ * @param {Object} [options] - Optional conversion flags
+ * @param {boolean} [options.enhanceVoipSpeech=false] - Apply VoIP-only speech bandpass + dynaudnorm leveling
  * @returns {Promise<{outputPath: string, sizeBytes: number, duration: number, sha256: string}>}
  */
-async function convertToMp3(inputPath, outputPath = null) {
+async function convertToMp3(inputPath, outputPath = null, options = {}) {
   if (!inputPath || !fs.existsSync(inputPath)) {
     throw new Error("Input audio file does not exist for conversion")
   }
@@ -255,7 +257,10 @@ async function convertToMp3(inputPath, outputPath = null) {
     ? ["-ar", String(probe.sampleRate)]
     : ["-ar", "44100"]
 
-  const ffmpegArgs = [
+  const enhanceVoipSpeech = Boolean(options?.enhanceVoipSpeech)
+  const baseAudioFilter = "aresample=async=1000:first_pts=0"
+  const voipAudioFilter = "aresample=async=1000:first_pts=0,highpass=f=120,lowpass=f=7000,dynaudnorm=f=150:g=15:p=0.9:m=15:r=0.9"
+  const buildFfmpegArgs = (audioFilter) => [
     "-y",
     "-i", inputPath,
     "-vn", // Drop video stream if container had one
@@ -263,12 +268,28 @@ async function convertToMp3(inputPath, outputPath = null) {
     "-b:a", "128k",
     ...channelArgs,
     ...sampleRateArgs,
-    "-af", "aresample=async=1000:first_pts=0",
+    "-af", audioFilter,
     finalOutput,
   ]
 
   try {
-    await runFFmpeg(ffmpegArgs, DEFAULT_FFMPEG_CONVERT_TIMEOUT_MS)
+    if (enhanceVoipSpeech) {
+      try {
+        await runFFmpeg(buildFfmpegArgs(voipAudioFilter), DEFAULT_FFMPEG_CONVERT_TIMEOUT_MS)
+      } catch (voipFilterErr) {
+        console.warn(
+          `[AudioConverter] Enhanced VoIP filter failed (${voipFilterErr.message}); retrying with plain aresample.`
+        )
+        if (fs.existsSync(finalOutput)) {
+          try {
+            fs.unlinkSync(finalOutput)
+          } catch (_) {}
+        }
+        await runFFmpeg(buildFfmpegArgs(baseAudioFilter), DEFAULT_FFMPEG_CONVERT_TIMEOUT_MS)
+      }
+    } else {
+      await runFFmpeg(buildFfmpegArgs(baseAudioFilter), DEFAULT_FFMPEG_CONVERT_TIMEOUT_MS)
+    }
 
     if (!fs.existsSync(finalOutput)) {
       throw new Error("FFmpeg completed but output MP3 file was not created")

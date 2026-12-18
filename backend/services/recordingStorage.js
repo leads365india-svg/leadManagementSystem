@@ -343,7 +343,17 @@ async function processAndConvertGridFSRecording({
       call.recording.codec = "mp3"
     } else {
       // Transcode unsupported format (M4A, AMR, 3GP, WAV, AAC) to MP3 (128 kbps, 44.1 kHz)
-      const convResult = await audioConverter.convertToMp3(tempInputPath)
+      // Apply speech-focused normalization strictly for WhatsApp VoIP recordings; SIM calls stay untouched.
+      const isVoip = Boolean(
+        call?.recordingOrigin === "whatsapp_voip" ||
+        call?.metadata?.recordingOrigin === "whatsapp_voip" ||
+        call?.source === "whatsapp_voip" ||
+        call?.metadata?.source === "whatsapp_voip" ||
+        String(call?.clientCallId || "").startsWith("wa_voip_")
+      )
+      const convResult = await audioConverter.convertToMp3(tempInputPath, null, {
+        enhanceVoipSpeech: isVoip,
+      })
       tempOutputPath = convResult.outputPath
 
       const mp3Filename = `call_${call._id}_${Date.now()}.mp3`
