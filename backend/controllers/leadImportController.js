@@ -8,6 +8,8 @@ const {
   SUPPORTED_LEAD_FIELDS,
   parseLeadImportFile,
   suggestColumnMapping,
+  suggestColumnSuggestions,
+  createImportCustomFields,
   detectNestedFieldConflicts,
   previewImportLeads,
   executeImportLeads,
@@ -67,6 +69,12 @@ const getImportConfig = async (req, res) => {
       }
     }
 
+    const canCreateCustomFields = Boolean(
+      req.user?.role === "account_admin" ||
+        (Array.isArray(req.user?.permissions) &&
+          (req.user.permissions.includes("settings.manage") || req.user.permissions.includes("*"))),
+    )
+
     return res.status(200).json({
       success: true,
       data: {
@@ -78,6 +86,7 @@ const getImportConfig = async (req, res) => {
           type: cf.type,
           options: cf.options || [],
           required: Boolean(cf.required),
+          order: cf.order || 0,
         })),
         limits: {
           maxFileBytes: MAX_IMPORT_FILE_BYTES,
@@ -90,6 +99,7 @@ const getImportConfig = async (req, res) => {
           workspaceName: scope.workspaceName || null,
           workspaceModeEnabled: Boolean(account?.workspaceModeEnabled),
           canChooseWorkspace: scope.mode === "authorized_all_workspaces" && req.user.role === "account_admin",
+          canCreateCustomFields,
           availableWorkspaces: availableWorkspaces.map((w) => ({
             id: w._id.toString(),
             name: w.name,
@@ -137,6 +147,12 @@ const parseImportFileHandler = async (req, res) => {
     const autoMapping = suggestColumnMapping(parsed.headers, customFields, {
       nestedColumnMeta: parsed.nestedColumnMeta,
     })
+    const columnSuggestions = suggestColumnSuggestions(
+      parsed.headers,
+      customFields,
+      autoMapping,
+      parsed.nestedColumnMeta,
+    )
     const conflicts = detectNestedFieldConflicts({
       headers: parsed.headers,
       rows: parsed.rows,
@@ -155,6 +171,7 @@ const parseImportFileHandler = async (req, res) => {
         headers: parsed.headers,
         totalRows: parsed.totalRows,
         autoMapping,
+        columnSuggestions,
         sampleRows: parsed.sampleRows,
         rows: parsed.rows,
         nestedColumnMeta: parsed.nestedColumnMeta || {},
@@ -271,9 +288,56 @@ const executeImportHandler = async (req, res) => {
   }
 }
 
+/**
+ * POST /api/leads/import/custom-fields
+ * Creates one or more tenant-scoped CustomField definitions from CSV headers ONLY on explicit user action.
+ */
+const createImportCustomFieldsHandler = async (req, res) => {
+  try {
+    const { items, fields, header, label, name, type = "text", targetWorkspaceId = null } = req.body || {}
+    const scope = await resolveImportScope(req, targetWorkspaceId)
+
+    let normalizedItems = []
+    if (Array.isArray(items)) {
+      normalizedItems = items
+    } else if (Array.isArray(fields)) {
+      normalizedItems = fields
+    } else if (header || label) {
+      normalizedItems = [
+        {
+          header: header || label,
+          ...(label !== undefined && label !== null && String(label).trim() !== "" ? { label } : {}),
+          name,
+          type,
+        },
+      ]
+    }
+
+    const result = await createImportCustomFields({
+      tenantId: scope.tenantId,
+      items: normalizedItems,
+      actor: req.user,
+      req,
+    })
+
+    return res.status(201).json({
+      success: true,
+      message: `Created ${result.created.length} custom field(s) successfully.`,
+      data: result,
+    })
+  } catch (error) {
+    return res.status(error.status || 400).json({
+      success: false,
+      error: error.message || "Failed to create custom field(s) for lead import",
+      ...(error.code ? { code: error.code } : {}),
+    })
+  }
+}
+
 module.exports = {
   getImportConfig,
   parseImportFileHandler,
+  createImportCustomFieldsHandler,
   previewImportHandler,
   executeImportHandler,
 }

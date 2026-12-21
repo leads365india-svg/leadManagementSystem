@@ -1,8 +1,9 @@
+const crypto = require("crypto")
 const mongoose = require("mongoose")
 const xlsx = require("xlsx")
 const Lead = require("../models/Lead")
 const Workspace = require("../models/Workspace")
-const { CustomField } = require("../models/CustomField")
+const { CustomField, ALLOWED_FIELD_TYPES } = require("../models/CustomField")
 const leadService = require("./leadService")
 const audit = require("./auditService")
 const { normalizePhoneE164, isValidE164 } = require("../utils/phoneNormalizer")
@@ -244,8 +245,697 @@ function stripBom(str) {
   return str.charCodeAt(0) === 0xfeff ? str.slice(1) : str
 }
 
+const MONTH_NAME_MAP = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+}
+
+function getDaysInCalendarMonth(year, month) {
+  if (month === 2) {
+    const isLeap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+    return isLeap ? 29 : 28
+  }
+  if (month === 4 || month === 6 || month === 9 || month === 11) return 30
+  return 31
+}
+
+function validateCalendarParts(year, month, day, hour = 0, minute = 0, second = 0, tzOffset = null) {
+  if (!Number.isInteger(year) || year < 1900 || year > 2199) return false
+  if (!Number.isInteger(month) || month < 1 || month > 12) return false
+  if (!Number.isInteger(day) || day < 1 || day > getDaysInCalendarMonth(year, month)) return false
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23) return false
+  if (!Number.isInteger(minute) || minute < 0 || minute > 59) return false
+  if (!Number.isInteger(second) || second < 0 || second > 59) return false
+  if (tzOffset && !/^z$/i.test(tzOffset)) {
+    const m = /^([+-])(\d{2}):?(\d{2})$/.exec(tzOffset)
+    if (!m) return false
+    const tzH = Number(m[2])
+    const tzM = Number(m[3])
+    if (tzH > 14 || tzM > 59 || (tzH === 14 && tzM > 0)) return false
+  }
+  return true
+}
+
+/**
+ * Safely validates date / ISO 8601 datetime strings (including explicit offsets like +05:30)
+ * WITHOUT performing silent calendar rollovers or converting the value into another timezone.
+ * Returns the exact original trimmed string on success.
+ */
+function parseAndValidateImportDate(rawValue) {
+  if (rawValue === undefined || rawValue === null) {
+    return { valid: false, error: "Date value is empty" }
+  }
+  const str = String(rawValue).trim()
+  if (!str) {
+    return { valid: false, error: "Date value is empty" }
+  }
+
+  // 1. Strict ISO 8601 date or timestamp with optional timezone offset (e.g. 2026-12-21T10:00:28+05:30)
+  const isoMatch =
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:?\d{2})?)?$/i.exec(
+      str,
+    )
+  if (isoMatch) {
+    const year = Number(isoMatch[1])
+    const month = Number(isoMatch[2])
+    const day = Number(isoMatch[3])
+    const hour = isoMatch[4] !== undefined ? Number(isoMatch[4]) : 0
+    const minute = isoMatch[5] !== undefined ? Number(isoMatch[5]) : 0
+    const second = isoMatch[6] !== undefined ? Number(isoMatch[6]) : 0
+    const tz = isoMatch[8] || null
+    if (!validateCalendarParts(year, month, day, hour, minute, second, tz)) {
+      return { valid: false, error: `Invalid calendar date or timestamp '${str}'` }
+    }
+    return { valid: true, value: str }
+  }
+
+  // 2. Numeric DD/MM/YYYY, DD-MM-YYYY, or MM/DD/YYYY with optional time
+  const slashMatch =
+    /^(\d{1,2})([/-])(\d{1,2})\2(\d{4})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?(?:\s*(Z|[+-]\d{2}:?\d{2}))?)?$/i.exec(
+      str,
+    )
+  if (slashMatch) {
+    const p1 = Number(slashMatch[1])
+    const p2 = Number(slashMatch[3])
+    const year = Number(slashMatch[4])
+    const ampm = slashMatch[8] ? slashMatch[8].toUpperCase() : ""
+    let hour = slashMatch[5] !== undefined ? Number(slashMatch[5]) : 0
+    const minute = slashMatch[6] !== undefined ? Number(slashMatch[6]) : 0
+    const second = slashMatch[7] !== undefined ? Number(slashMatch[7]) : 0
+    const tz = slashMatch[9] || null
+
+    if (ampm) {
+      if (hour < 1 || hour > 12) return { valid: false, error: `Invalid 12-hour clock value '${str}'` }
+      if (ampm === "PM" && hour < 12) hour += 12
+      if (ampm === "AM" && hour === 12) hour = 0
+    }
+
+    let day = null
+    let month = null
+    if (p1 > 12 && p2 >= 1 && p2 <= 12) {
+      day = p1
+      month = p2
+    } else if (p2 > 12 && p1 >= 1 && p1 <= 12) {
+      month = p1
+      day = p2
+    } else if (p1 >= 1 && p1 <= 12 && p2 >= 1 && p2 <= 12) {
+      day = p1
+      month = p2
+    } else {
+      return { valid: false, error: `Invalid calendar date '${str}'` }
+    }
+
+    if (!validateCalendarParts(year, month, day, hour, minute, second, tz)) {
+      return { valid: false, error: `Invalid calendar date '${str}'` }
+    }
+    return { valid: true, value: str }
+  }
+
+  // 3. Explicit named-month date ("21 Dec 2026", "Dec 21, 2026", optionally with HH:mm[:ss] + offset)
+  const dmyTextMatch =
+    /^(\d{1,2})[ -]([A-Za-z]{3,9})[ -,]+\s*(\d{4})(?:[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?(?:\s*(Z|[+-]\d{2}:?\d{2}))?)?$/i.exec(
+      str,
+    )
+  const mdyTextMatch =
+    /^([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})(?:[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?(?:\s*(Z|[+-]\d{2}:?\d{2}))?)?$/i.exec(
+      str,
+    )
+  const textMatch = dmyTextMatch || mdyTextMatch
+  if (textMatch) {
+    const day = Number(dmyTextMatch ? textMatch[1] : textMatch[2])
+    const monthToken = String(dmyTextMatch ? textMatch[2] : textMatch[1]).toLowerCase()
+    const month = MONTH_NAME_MAP[monthToken]
+    const year = Number(textMatch[3])
+    const ampm = textMatch[7] ? textMatch[7].toUpperCase() : ""
+    let hour = textMatch[4] !== undefined ? Number(textMatch[4]) : 0
+    const minute = textMatch[5] !== undefined ? Number(textMatch[5]) : 0
+    const second = textMatch[6] !== undefined ? Number(textMatch[6]) : 0
+    const tz = textMatch[8] || null
+
+    if (!month) return { valid: false, error: `Unrecognized month '${monthToken}'` }
+    if (ampm) {
+      if (hour < 1 || hour > 12) return { valid: false, error: `Invalid 12-hour clock value '${str}'` }
+      if (ampm === "PM" && hour < 12) hour += 12
+      if (ampm === "AM" && hour === 12) hour = 0
+    }
+    if (!validateCalendarParts(year, month, day, hour, minute, second, tz)) {
+      return { valid: false, error: `Invalid calendar date '${str}'` }
+    }
+    return { valid: true, value: str }
+  }
+
+  return { valid: false, error: `Invalid date or ISO 8601 timestamp '${str}'` }
+}
+
+function normalizeMetaPhoneInput(rawPhone) {
+  const str = rawPhone !== undefined && rawPhone !== null ? String(rawPhone).trim() : ""
+  if (!str) return ""
+  // Meta Ads exported CSVs frequently prefix phone numbers with "p:" to avoid scientific notation
+  return str.replace(/^p:(?=[+\d(])/i, "").trim()
+}
+
+function hasExcessiveBinaryControlChars(text) {
+  if (!text) return false
+  if (text.includes("\u0000")) return true
+  let ctrlCount = 0
+  let replacementCount = 0
+  const sampleLen = Math.min(text.length, 20000)
+  for (let i = 0; i < sampleLen; i++) {
+    const code = text.charCodeAt(i)
+    if (code === 0xfffd) {
+      replacementCount++
+    } else if ((code >= 0x01 && code <= 0x08) || code === 0x0b || code === 0x0c || (code >= 0x0e && code <= 0x1f)) {
+      ctrlCount++
+    }
+  }
+  if (ctrlCount > 0 && (ctrlCount >= 8 || ctrlCount / sampleLen > 0.02)) {
+    return true
+  }
+  if (replacementCount > 0 && replacementCount / sampleLen > 0.15) {
+    return true
+  }
+  return false
+}
+
+function looksLikeBinaryMagicBytes(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 2) return false
+  // %PDF-
+  if (buffer.length >= 4 && buffer[0] === 0x25 && buffer[1] === 0x50 && buffer[2] === 0x44 && buffer[3] === 0x46) {
+    return "PDF"
+  }
+  // PNG
+  if (buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+    return "PNG"
+  }
+  // JPEG
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return "JPEG"
+  }
+  // GIF
+  if (
+    buffer.length >= 6 &&
+    buffer[0] === 0x47 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x38
+  ) {
+    return "GIF"
+  }
+  // ZIP / OOXML (.xlsx/.docx/.zip)
+  if (
+    buffer.length >= 4 &&
+    buffer[0] === 0x50 &&
+    buffer[1] === 0x4b &&
+    (buffer[2] === 0x03 || buffer[2] === 0x05) &&
+    (buffer[3] === 0x04 || buffer[3] === 0x06)
+  ) {
+    return "ZIP"
+  }
+  // GZIP
+  if (buffer[0] === 0x1f && buffer[1] === 0x8b) {
+    return "GZIP"
+  }
+  // RAR
+  if (buffer.length >= 4 && buffer[0] === 0x52 && buffer[1] === 0x61 && buffer[2] === 0x72 && buffer[3] === 0x21) {
+    return "RAR"
+  }
+  // 7z
+  if (
+    buffer.length >= 6 &&
+    buffer[0] === 0x37 &&
+    buffer[1] === 0x7a &&
+    buffer[2] === 0xbc &&
+    buffer[3] === 0xaf &&
+    buffer[4] === 0x27 &&
+    buffer[5] === 0x1c
+  ) {
+    return "7Z"
+  }
+  // OLE2 binary (.xls / .doc)
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0xd0 &&
+    buffer[1] === 0xcf &&
+    buffer[2] === 0x11 &&
+    buffer[3] === 0xe0 &&
+    buffer[4] === 0xa1 &&
+    buffer[5] === 0xb1 &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0xe1
+  ) {
+    return "OLE2"
+  }
+  // ELF
+  if (buffer.length >= 4 && buffer[0] === 0x7f && buffer[1] === 0x45 && buffer[2] === 0x4c && buffer[3] === 0x46) {
+    return "ELF"
+  }
+  return false
+}
+
+function decodeUtf16BeBuffer(slice) {
+  const swapped = Buffer.allocUnsafe(slice.length)
+  for (let i = 0; i < slice.length; i += 2) {
+    swapped[i] = slice[i + 1]
+    swapped[i + 1] = slice[i]
+  }
+  return swapped.toString("utf16le")
+}
+
+/**
+ * Safely detects UTF-8, UTF-8 BOM, UTF-16LE (BOM or Excel export), and UTF-16BE CSV encodings
+ * while rejecting binary files (PDF, PNG, ZIP, arbitrary null-byte or binary payloads).
+ */
+function decodeCsvBuffer(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw createImportError("Uploaded CSV file is empty.", 400, "EMPTY_FILE")
+  }
+
+  const binaryKind = looksLikeBinaryMagicBytes(buffer)
+  if (binaryKind) {
+    throw createImportError(
+      `Uploaded file appears to be binary (${binaryKind}) content rather than a valid CSV file.`,
+      400,
+      "MALFORMED_CSV",
+    )
+  }
+
+  // Reject UTF-32 BOMs explicitly before checking UTF-16LE BOM (FF FE 00 00)
+  if (
+    buffer.length >= 4 &&
+    ((buffer[0] === 0xff && buffer[1] === 0xfe && buffer[2] === 0x00 && buffer[3] === 0x00) ||
+      (buffer[0] === 0x00 && buffer[1] === 0x00 && buffer[2] === 0xfe && buffer[3] === 0xff))
+  ) {
+    throw createImportError(
+      "Unsupported UTF-32 CSV encoding. Please save the CSV as UTF-8 or UTF-16.",
+      400,
+      "MALFORMED_CSV",
+    )
+  }
+
+  // 1. UTF-8 BOM (EF BB BF)
+  if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
+    const slice = buffer.subarray(3)
+    if (slice.includes(0x00)) {
+      throw createImportError("CSV file contains invalid binary null bytes.", 400, "MALFORMED_CSV")
+    }
+    const text = stripBom(slice.toString("utf8"))
+    if (hasExcessiveBinaryControlChars(text)) {
+      throw createImportError("CSV file contains invalid binary characters.", 400, "MALFORMED_CSV")
+    }
+    return { text, encoding: "utf-8-bom" }
+  }
+
+  // 2. UTF-16LE BOM (FF FE)
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
+    const slice = buffer.subarray(2)
+    if (slice.length < 2 || slice.length % 2 !== 0) {
+      throw createImportError("CSV file contains malformed UTF-16LE encoding.", 400, "MALFORMED_CSV")
+    }
+    const text = stripBom(slice.toString("utf16le"))
+    if (!text.trim()) {
+      throw createImportError("Uploaded CSV file is empty.", 400, "EMPTY_FILE")
+    }
+    if (hasExcessiveBinaryControlChars(text)) {
+      throw createImportError("CSV file contains invalid binary null bytes.", 400, "MALFORMED_CSV")
+    }
+    return { text, encoding: "utf-16le-bom" }
+  }
+
+  // 3. UTF-16BE BOM (FE FF)
+  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+    const slice = buffer.subarray(2)
+    if (slice.length < 2 || slice.length % 2 !== 0) {
+      throw createImportError("CSV file contains malformed UTF-16BE encoding.", 400, "MALFORMED_CSV")
+    }
+    const text = stripBom(decodeUtf16BeBuffer(slice))
+    if (!text.trim()) {
+      throw createImportError("Uploaded CSV file is empty.", 400, "EMPTY_FILE")
+    }
+    if (hasExcessiveBinaryControlChars(text)) {
+      throw createImportError("CSV file contains invalid binary null bytes.", 400, "MALFORMED_CSV")
+    }
+    return { text, encoding: "utf-16be-bom" }
+  }
+
+  // 4. BOM-less buffer with 0x00 bytes: accept ONLY if provably valid UTF-16LE/BE delimited text
+  if (buffer.includes(0x00)) {
+    if (buffer.length >= 6 && buffer.length % 2 === 0) {
+      const sampleBytes = Math.min(buffer.length, 4096)
+      const pairCount = Math.floor(sampleBytes / 2)
+      let oddNulls = 0
+      let evenNulls = 0
+      for (let i = 0; i < pairCount * 2; i += 2) {
+        if (buffer[i] === 0x00) evenNulls++
+        if (buffer[i + 1] === 0x00) oddNulls++
+      }
+
+      if (oddNulls / pairCount >= 0.5 && evenNulls === 0) {
+        const text = stripBom(buffer.toString("utf16le"))
+        if (
+          !hasExcessiveBinaryControlChars(text) &&
+          (text.includes("\n") || text.includes(",") || text.includes("\t"))
+        ) {
+          return { text, encoding: "utf-16le" }
+        }
+      }
+
+      if (evenNulls / pairCount >= 0.5 && oddNulls === 0) {
+        const text = stripBom(decodeUtf16BeBuffer(buffer))
+        if (
+          !hasExcessiveBinaryControlChars(text) &&
+          (text.includes("\n") || text.includes(",") || text.includes("\t"))
+        ) {
+          return { text, encoding: "utf-16be" }
+        }
+      }
+    }
+
+    throw createImportError("CSV file contains invalid binary null bytes.", 400, "MALFORMED_CSV")
+  }
+
+  // 5. Standard UTF-8 CSV
+  const text = stripBom(buffer.toString("utf8"))
+  if (hasExcessiveBinaryControlChars(text)) {
+    throw createImportError("CSV file contains invalid binary characters.", 400, "MALFORMED_CSV")
+  }
+  return { text, encoding: "utf-8" }
+}
+
+const RESERVED_CUSTOM_FIELD_KEYS = new Set([
+  "_id",
+  "id",
+  "tenantid",
+  "name",
+  "email",
+  "phone",
+  "phonenormalized",
+  "alternatephone",
+  "company",
+  "city",
+  "status",
+  "source",
+  "message",
+  "formid",
+  "landingpage",
+  "ownerid",
+  "assignedto",
+  "metadata",
+  "attribution",
+  "createdat",
+  "updatedat",
+  "__proto__",
+  "constructor",
+  "prototype",
+])
+
+const META_CUSTOM_FIELD_PRESETS = {
+  id: { key: "meta_lead_id", label: "Meta Lead ID" },
+  "created time": { key: "meta_created_time", label: "Meta Created Time" },
+  "ad id": { key: "meta_ad_id", label: "Meta Ad ID" },
+  "ad name": { key: "meta_ad_name", label: "Meta Ad Name" },
+  "adset id": { key: "meta_adset_id", label: "Meta Ad Set ID" },
+  "adset name": { key: "meta_adset_name", label: "Meta Ad Set Name" },
+  "campaign id": { key: "meta_campaign_id", label: "Meta Campaign ID" },
+  "campaign name": { key: "meta_campaign_name", label: "Meta Campaign Name" },
+  "form id": { key: "meta_form_id", label: "Meta Form ID" },
+  "form name": { key: "meta_form_name", label: "Meta Form Name" },
+  "is organic": { key: "is_organic", label: "Is Organic" },
+  platform: { key: "meta_platform", label: "Meta Platform" },
+  "what best describes you": { key: "what_best_describes_you", label: "What Best Describes You" },
+  "what is the current stage of your project": {
+    key: "current_project_stage",
+    label: "Current Project Stage",
+  },
+  "what is the approximate construction area of your project": {
+    key: "construction_area",
+    label: "Construction Area",
+  },
+}
+
+const UPPERCASE_LABEL_TOKENS = new Set(["id", "url", "api", "gst", "pan", "sku", "crm", "utm", "otp", "sq", "ft"])
+
+function toTitleCaseLabel(str) {
+  return str
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => {
+      const lower = word.toLowerCase()
+      if (UPPERCASE_LABEL_TOKENS.has(lower) && (lower === "id" || lower === "url" || lower === "api" || lower === "gst" || lower === "pan" || lower === "sku" || lower === "crm" || lower === "utm" || lower === "otp")) {
+        return lower.toUpperCase()
+      }
+      return lower.charAt(0).toUpperCase() + lower.slice(1)
+    })
+    .join(" ")
+}
+
+function getMetaCustomFieldPreset(header, fallbackLeaf = null) {
+  const candidates = [normalizeHeaderToken(header)]
+  if (fallbackLeaf && fallbackLeaf !== header) {
+    candidates.push(normalizeHeaderToken(fallbackLeaf))
+  }
+  for (const tok of candidates) {
+    if (!tok) continue
+    if (META_CUSTOM_FIELD_PRESETS[tok]) {
+      return META_CUSTOM_FIELD_PRESETS[tok]
+    }
+    if (tok.includes("budget for wooden doors") || (tok.includes("wooden doors") && tok.includes("budget"))) {
+      return { key: "meta_wooden_doors_budget", label: "Wooden Doors Budget" }
+    }
+  }
+  return null
+}
+
+function normalizeCsvHeaderLabel(rawHeader) {
+  const raw = String(rawHeader || "").normalize("NFKC").trim()
+  if (!raw) return "Custom Field"
+
+  const preset = getMetaCustomFieldPreset(raw)
+  if (preset) return preset.label
+
+  // Split secondary helper copy after "?" when question prefix already carries the field concept
+  let working = raw
+  const qIdx = working.indexOf("?")
+  if (qIdx > 0) {
+    const beforeQ = working.slice(0, qIdx).trim()
+    if (beforeQ.replace(/[_-]+/g, " ").trim().split(/\s+/).filter(Boolean).length >= 2) {
+      working = beforeQ
+    }
+  }
+
+  working = working
+    .replace(/[_-]+/g, " ")
+    .replace(/[?!:;"'`~]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+
+  const strippedPrefix = working
+    .replace(
+      /^(?:what is (?:the |your )?(?:approximate )?(?:total )?|please (?:select|enter|specify|provide) (?:your )?|tell us (?:about )?(?:your )?|could you (?:share|tell us) (?:the |your )?)/i,
+      "",
+    )
+    .trim()
+
+  if (
+    strippedPrefix &&
+    strippedPrefix.split(/\s+/).filter(Boolean).length >= 2 &&
+    !/^(?:best|good|name)\b/i.test(strippedPrefix)
+  ) {
+    working = strippedPrefix
+  }
+
+  let formatted = toTitleCaseLabel(working)
+  if (!formatted || formatted.length < 2) {
+    formatted = raw.replace(/\s+/g, " ").trim()
+  }
+  if (formatted.length > 100) {
+    const clipped = formatted.slice(0, 100)
+    const lastSpace = clipped.lastIndexOf(" ")
+    formatted = (lastSpace >= 40 ? clipped.slice(0, lastSpace) : clipped).trim()
+  }
+  if (formatted.length < 2) {
+    formatted = "Custom Field"
+  }
+  return formatted
+}
+
+function clampKeyToMax50(candidateKey, seedForHash = "") {
+  let cleaned = String(candidateKey || "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .replace(/_+/g, "_")
+
+  if (cleaned.length < 2 || RESERVED_CUSTOM_FIELD_KEYS.has(cleaned)) {
+    cleaned = `cf_${cleaned}`.replace(/_+/g, "_").replace(/^_+|_+$/g, "")
+  }
+  if (cleaned.length < 2) {
+    const hash = crypto
+      .createHash("sha256")
+      .update(String(seedForHash || candidateKey || Math.random()))
+      .digest("hex")
+      .slice(0, 8)
+    cleaned = `cf_${hash}`
+  }
+
+  if (cleaned.length <= 50) {
+    return cleaned
+  }
+
+  const hashSuffix = crypto
+    .createHash("sha256")
+    .update(String(seedForHash || cleaned))
+    .digest("hex")
+    .slice(0, 6)
+  const rawPrefix = cleaned.slice(0, 43).replace(/_+$/g, "")
+  const lastUnderscore = rawPrefix.lastIndexOf("_")
+  const trimmedPrefix = lastUnderscore >= 20 ? rawPrefix.slice(0, lastUnderscore) : rawPrefix || "cf"
+  return `${trimmedPrefix}_${hashSuffix}`
+}
+
+function normalizeCsvHeaderKey(rawHeader, condensedLabel = null) {
+  const preset = getMetaCustomFieldPreset(rawHeader)
+  if (preset) return preset.key
+
+  const rawAscii = String(rawHeader || "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .replace(/_+/g, "_")
+
+  const labelAscii = condensedLabel
+    ? String(condensedLabel)
+        .normalize("NFKD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .replace(/_+/g, "_")
+    : ""
+
+  if (rawAscii.length >= 2 && rawAscii.length <= 50 && !RESERVED_CUSTOM_FIELD_KEYS.has(rawAscii)) {
+    return rawAscii
+  }
+
+  if (labelAscii.length >= 2 && labelAscii.length <= 50 && !RESERVED_CUSTOM_FIELD_KEYS.has(labelAscii)) {
+    return labelAscii
+  }
+
+  const baseSource = labelAscii.length >= 2 ? labelAscii : rawAscii
+  return clampKeyToMax50(baseSource, String(rawHeader || ""))
+}
+
+function resolveUniqueCustomFieldKey(baseKey, occupiedKeysSet = new Set(), seedForHash = "") {
+  const safeBase = clampKeyToMax50(baseKey, seedForHash)
+  if (!occupiedKeysSet.has(safeBase)) {
+    return safeBase
+  }
+  for (let i = 2; i <= 9999; i++) {
+    const suffix = `_${i}`
+    const maxBaseLen = 50 - suffix.length
+    const prefix = safeBase.slice(0, maxBaseLen).replace(/_+$/g, "") || "cf"
+    const candidate = `${prefix}${suffix}`
+    if (!occupiedKeysSet.has(candidate)) {
+      return candidate
+    }
+  }
+  const fallbackHash = crypto
+    .createHash("sha256")
+    .update(`${safeBase}:${Date.now()}:${Math.random()}`)
+    .digest("hex")
+    .slice(0, 6)
+  return `${safeBase.slice(0, 43).replace(/_+$/g, "") || "cf"}_${fallbackHash}`
+}
+
+function suggestCustomFieldDefinition(rawHeader, existingCustomFields = [], batchOccupiedKeys = null) {
+  const label = normalizeCsvHeaderLabel(rawHeader)
+  const baseKey = normalizeCsvHeaderKey(rawHeader, label)
+  const occupied = new Set(
+    (Array.isArray(existingCustomFields) ? existingCustomFields : [])
+      .map((cf) => String(cf?.name || "").toLowerCase().trim())
+      .filter(Boolean),
+  )
+  if (batchOccupiedKeys instanceof Set) {
+    batchOccupiedKeys.forEach((k) => occupied.add(String(k).toLowerCase()))
+  }
+  const uniqueKey = resolveUniqueCustomFieldKey(baseKey, occupied, String(rawHeader || ""))
+  return {
+    key: uniqueKey,
+    label,
+    type: "text",
+  }
+}
+
+function suggestColumnSuggestions(headers = [], customFields = [], autoMapping = {}, nestedColumnMeta = {}) {
+  const suggestions = {}
+  const activeFieldKeys = new Set(
+    (Array.isArray(customFields) ? customFields : [])
+      .map((cf) => String(cf?.name || "").toLowerCase().trim())
+      .filter(Boolean),
+  )
+  const plannedBatchKeys = new Set(activeFieldKeys)
+
+  for (const header of headers) {
+    if (!header || RESERVED_OBJECT_KEYS.has(header)) continue
+    const parts = getNestedHeaderParts(header, nestedColumnMeta)
+    if (parts.isContainer) continue
+    const leafOrHeader = parts.isNested ? parts.leaf : header
+    const label = normalizeCsvHeaderLabel(leafOrHeader)
+    const preferredKey = normalizeCsvHeaderKey(leafOrHeader, label)
+    const rawAssigned = autoMapping && Object.hasOwn(autoMapping, header) ? autoMapping[header] : ""
+    const existingTarget =
+      typeof rawAssigned === "string" && rawAssigned.startsWith("customField:")
+        ? rawAssigned
+        : null
+
+    let key = preferredKey
+    if (!existingTarget) {
+      key = resolveUniqueCustomFieldKey(preferredKey, plannedBatchKeys, leafOrHeader)
+      plannedBatchKeys.add(key)
+    } else {
+      key = existingTarget.slice("customField:".length)
+    }
+
+    suggestions[header] = {
+      header,
+      suggestedKey: key,
+      suggestedLabel: label,
+      type: "text",
+      existingCustomFieldKey: existingTarget,
+    }
+  }
+  return suggestions
+}
+
 function normalizeHeaderToken(header) {
   return String(header || "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/[_-]+/g, " ")
     .replace(/[^a-z0-9\s]/g, " ")
@@ -606,7 +1296,11 @@ function formatCellValue(cell) {
     return cell.v ? "true" : "false"
   }
   if (cell.t === "n") {
-    // Preserve integer phone / ID numbers verbatim without scientific notation
+    // Preserve Excel date/time formatted cells without losing formatted timestamp text,
+    // while keeping numeric phones / 15-digit IDs verbatim without scientific notation.
+    if (cell.w && cell.z && xlsx?.SSF?.is_date?.(cell.z)) {
+      return String(cell.w).trim()
+    }
     if (Number.isFinite(cell.v) && Number.isInteger(cell.v)) {
       return cell.v.toFixed(0)
     }
@@ -730,7 +1424,8 @@ function parseLeadImportFile({ buffer, originalName = "", mimetype = "" }) {
       }
       const keys = Object.keys(item)
       keys.forEach((k) => {
-        if (String(k).trim()) headerSet.add(String(k).trim())
+        const cleanK = String(k).trim()
+        if (cleanK && !RESERVED_OBJECT_KEYS.has(cleanK)) headerSet.add(cleanK)
       })
       validObjects.push(item)
     }
@@ -759,13 +1454,14 @@ function parseLeadImportFile({ buffer, originalName = "", mimetype = "" }) {
     })
   } else {
     // Reject obvious binary PDF/ZIP/PNG masquerading as CSV, or corrupt buffers for Excel
+    let csvText = ""
+    let detectedEncoding = null
     if (fileType === "csv") {
-      const sampleText = stripBom(buffer.toString("utf8"))
-      if (!sampleText.trim()) {
+      const decoded = decodeCsvBuffer(buffer)
+      csvText = decoded.text
+      detectedEncoding = decoded.encoding
+      if (!csvText.trim()) {
         throw createImportError("Uploaded CSV file is empty.", 400, "EMPTY_FILE")
-      }
-      if (buffer.includes(0x00)) {
-        throw createImportError("CSV file contains invalid binary null bytes.", 400, "MALFORMED_CSV")
       }
     }
 
@@ -773,7 +1469,7 @@ function parseLeadImportFile({ buffer, originalName = "", mimetype = "" }) {
     try {
       workbook =
         fileType === "csv"
-          ? xlsx.read(stripBom(buffer.toString("utf8")), { type: "string", raw: true })
+          ? xlsx.read(csvText, { type: "string", raw: true })
           : xlsx.read(buffer, { type: "buffer", cellDates: false })
     } catch (parseErr) {
       throw createImportError(
@@ -832,15 +1528,26 @@ function parseLeadImportFile({ buffer, originalName = "", mimetype = "" }) {
     if (!headerResult.hasRealHeader) {
       throw createImportError("First row does not contain valid column headers.", 400, "INVALID_HEADERS")
     }
-    headers = headerResult.headers
+    const rawColIndices = []
+    headers = []
+    headerResult.headers.forEach((h, idx) => {
+      if (!RESERVED_OBJECT_KEYS.has(h)) {
+        headers.push(h)
+        rawColIndices.push(idx)
+      }
+    })
+    if (headers.length === 0) {
+      throw createImportError("First row does not contain safe column headers.", 400, "INVALID_HEADERS")
+    }
 
     for (let r = range.s.r + 1; r <= range.e.r; r++) {
       const rowObj = { __rowNumber: r - range.s.r }
       let hasAnyValue = false
-      for (let c = range.s.c; c <= range.e.c; c++) {
+      for (let idxPos = 0; idxPos < rawColIndices.length; idxPos++) {
+        const c = range.s.c + rawColIndices[idxPos]
         const addr = xlsx.utils.encode_cell({ r, c })
         const val = formatCellValue(selectedSheet[addr])
-        const colName = headers[c - range.s.c]
+        const colName = headers[idxPos]
         rowObj[colName] = val
         if (val !== "") {
           hasAnyValue = true
@@ -912,28 +1619,45 @@ function matchExactFieldForHeader(header, customFields = [], nestedColumnMeta = 
   const leafToken = normalizeHeaderToken(parts.leaf)
   if (!fullToken && !leafToken) return null
 
-  if (IGNORED_METADATA_TOKENS.has(fullToken) || (parts.isNested && IGNORED_METADATA_TOKENS.has(leafToken))) {
-    return null
-  }
-
   // For nested fields, first check compound fullToken (e.g. "company.name" -> "company name" -> company)
   // before falling back to leafToken (e.g. "Data.Name" -> "name" -> name).
   const candidateTokens = parts.isNested && fullToken !== leafToken ? [fullToken, leafToken] : [fullToken]
 
+  // 1. Check tenant Custom Fields FIRST so explicit tenant-defined Meta/form custom fields
+  // (such as meta_lead_id, meta_campaign_id, meta_form_name, meta_wooden_doors_budget) auto-map
+  // without bypassing standard IGNORED_METADATA_TOKENS safety for tenants without those custom fields.
+  if (Array.isArray(customFields) && customFields.length > 0) {
+    const preset = !parts.isNested ? getMetaCustomFieldPreset(header) : null
+    const suggestedLabelTok = !parts.isNested ? normalizeHeaderToken(normalizeCsvHeaderLabel(header)) : ""
+    for (const tok of candidateTokens) {
+      if (!tok) continue
+      for (const cf of customFields) {
+        const cfNameLower = String(cf.name || "").toLowerCase().trim()
+        const cfNameTok = normalizeHeaderToken(cf.name)
+        const cfLabelTok = normalizeHeaderToken(cf.label)
+        if (
+          tok === cfNameTok ||
+          tok === cfLabelTok ||
+          (preset && (cfNameLower === preset.key || cfLabelTok === normalizeHeaderToken(preset.label))) ||
+          (suggestedLabelTok && (cfLabelTok === suggestedLabelTok || cfNameTok === suggestedLabelTok))
+        ) {
+          return `customField:${cf.name}`
+        }
+      }
+    }
+  }
+
+  // 2. Prevent internal/metadata headers from auto-mapping onto standard Lead schema fields
+  if (IGNORED_METADATA_TOKENS.has(fullToken) || (parts.isNested && IGNORED_METADATA_TOKENS.has(leafToken))) {
+    return null
+  }
+
+  // 3. Exact standard lead field alias match
   for (const tok of candidateTokens) {
     if (!tok || IGNORED_METADATA_TOKENS.has(tok)) continue
     for (const [fieldKey, aliases] of Object.entries(HEADER_ALIAS_MAP)) {
       if (aliases.includes(tok)) {
         return fieldKey
-      }
-    }
-    if (Array.isArray(customFields) && customFields.length > 0) {
-      for (const cf of customFields) {
-        const cfNameTok = normalizeHeaderToken(cf.name)
-        const cfLabelTok = normalizeHeaderToken(cf.label)
-        if (tok === cfNameTok || tok === cfLabelTok) {
-          return `customField:${cf.name}`
-        }
       }
     }
   }
@@ -981,6 +1705,7 @@ function suggestColumnMapping(headers = [], customFields = [], options = {}) {
   const nestedHeaders = []
 
   for (const header of headers) {
+    if (!header || RESERVED_OBJECT_KEYS.has(header)) continue
     const parts = getNestedHeaderParts(header, nestedColumnMeta)
     if (parts.isContainer) {
       mapping[header] = ""
@@ -995,7 +1720,7 @@ function suggestColumnMapping(headers = [], customFields = [], options = {}) {
 
   const tryAssign = (headerList, matcherFn) => {
     for (const header of headerList) {
-      if (mapping[header]) continue
+      if (Object.hasOwn(mapping, header) && mapping[header]) continue
       const matched = matcherFn(header)
       if (matched && !usedTargets.has(matched)) {
         mapping[header] = matched
@@ -1030,9 +1755,10 @@ function normalizeValueForConflictComparison(targetField, rawVal, defaultCountry
     return str.toLowerCase()
   }
   if (targetField === "phone" || targetField === "alternatePhone") {
-    const norm = normalizePhoneE164(str, defaultCountry)
+    const cleaned = normalizeMetaPhoneInput(str)
+    const norm = normalizePhoneE164(cleaned, defaultCountry)
     if (norm) return norm
-    return str.replace(/[\s()-]/g, "").toLowerCase()
+    return cleaned.replace(/[\s()-]/g, "").toLowerCase()
   }
   if (targetField === "status") {
     const res = normalizeLeadStatus(str)
@@ -1375,14 +2101,15 @@ function validateAndNormalizeImportRow(rawRow = {}, cleanMapping = {}, options =
     errors.push(`Invalid email format '${extracted.email}'`)
   }
 
-  // 3. Phone validation & normalization (using existing phoneNormalizer.js)
-  const phone = (extracted.phone || "").trim()
+  // 3. Phone validation & normalization (using existing phoneNormalizer.js; supports Meta "p:+..." prefix)
+  const rawPhoneInput = (extracted.phone || "").trim()
+  const phone = normalizeMetaPhoneInput(rawPhoneInput)
   let phoneNormalized = ""
-  if (phone) {
-    const hasInvalidAlpha = /[a-zA-Z]/.test(phone) || !PHONE_SYNTAX_REGEX.test(phone)
+  if (rawPhoneInput) {
+    const hasInvalidAlpha = !phone || /[a-zA-Z]/.test(phone) || !PHONE_SYNTAX_REGEX.test(phone)
     phoneNormalized = hasInvalidAlpha ? "" : normalizePhoneE164(phone, options.defaultCountry || "+91")
     if (hasInvalidAlpha || !phoneNormalized || !isValidE164(phoneNormalized)) {
-      errors.push(`Invalid phone format '${phone}'`)
+      errors.push(`Invalid phone format '${rawPhoneInput}'`)
     }
   }
 
@@ -1392,12 +2119,13 @@ function validateAndNormalizeImportRow(rawRow = {}, cleanMapping = {}, options =
   }
 
   // 4. Alternate phone validation if provided
-  const alternatePhone = (extracted.alternatePhone || "").trim()
-  if (alternatePhone) {
-    const altHasAlpha = /[a-zA-Z]/.test(alternatePhone) || !PHONE_SYNTAX_REGEX.test(alternatePhone)
+  const rawAltPhoneInput = (extracted.alternatePhone || "").trim()
+  const alternatePhone = normalizeMetaPhoneInput(rawAltPhoneInput)
+  if (rawAltPhoneInput) {
+    const altHasAlpha = !alternatePhone || /[a-zA-Z]/.test(alternatePhone) || !PHONE_SYNTAX_REGEX.test(alternatePhone)
     const altNorm = altHasAlpha ? "" : normalizePhoneE164(alternatePhone, options.defaultCountry || "+91")
     if (altHasAlpha || !altNorm || !isValidE164(altNorm)) {
-      errors.push(`Invalid alternate phone format '${alternatePhone}'`)
+      errors.push(`Invalid alternate phone format '${rawAltPhoneInput}'`)
     }
   }
 
@@ -1472,6 +2200,14 @@ function validateAndNormalizeImportRow(rawRow = {}, cleanMapping = {}, options =
     } else if (def.type === "checkbox") {
       const lower = value.toLowerCase()
       coerced = lower === "true" || lower === "yes" || lower === "1"
+    } else if (def.type === "date") {
+      const dateCheck = parseAndValidateImportDate(value)
+      if (!dateCheck.valid) {
+        errors.push(`Custom field '${def.label}' must be a valid date or ISO 8601 timestamp ('${value}')`)
+        continue
+      }
+      // Preserve original source timestamp & timezone offset verbatim (e.g. 2026-12-21T10:00:28+05:30)
+      coerced = dateCheck.value
     } else if (def.type === "dropdown" && Array.isArray(def.options) && def.options.length > 0) {
       const match = def.options.find((opt) => opt.toLowerCase() === value.toLowerCase())
       if (!match) {
@@ -1479,6 +2215,13 @@ function validateAndNormalizeImportRow(rawRow = {}, cleanMapping = {}, options =
         continue
       }
       coerced = match
+    } else if ((def.name === "meta_created_time" || def.name === "created_time") && value) {
+      const dateCheck = parseAndValidateImportDate(value)
+      if (!dateCheck.valid) {
+        warnings.push(
+          `Custom field '${def.label}' ('${value}') is not a recognized date or ISO 8601 timestamp — preserved as text`,
+        )
+      }
     }
 
     customFields.push({
@@ -1490,6 +2233,60 @@ function validateAndNormalizeImportRow(rawRow = {}, cleanMapping = {}, options =
     })
   }
 
+  // Extract optional Meta Ads attribution values from mapped Custom Fields without mutating customFields or Lead.source
+  const cfLookup = new Map()
+  for (const cf of customFields) {
+    const strVal = cf.value !== undefined && cf.value !== null ? String(cf.value).trim() : ""
+    if (strVal !== "") {
+      cfLookup.set(String(cf.key || "").toLowerCase(), strVal)
+    }
+  }
+  const pickCf = (...keys) => {
+    for (const k of keys) {
+      if (cfLookup.has(k)) return cfLookup.get(k)
+    }
+    return ""
+  }
+
+  const metaLeadId = pickCf("meta_lead_id")
+  const metaCreatedTime = pickCf("meta_created_time", "created_time")
+  const metaAdId = pickCf("meta_ad_id", "ad_id")
+  const metaAdName = pickCf("meta_ad_name", "ad_name")
+  const metaAdsetId = pickCf("meta_adset_id", "adset_id")
+  const metaAdsetName = pickCf("meta_adset_name", "adset_name")
+  const metaCampaignId = pickCf("meta_campaign_id", "campaign_id")
+  const metaCampaignName = pickCf("meta_campaign_name", "campaign_name")
+  const metaFormId = pickCf("meta_form_id", "form_id")
+  const metaFormName = pickCf("meta_form_name", "form_name")
+  const metaPlatformRaw = pickCf("meta_platform", "platform")
+  const metaIsOrganic = pickCf("is_organic", "meta_is_organic")
+
+  const normPlatformLower = metaPlatformRaw.toLowerCase()
+  const nativePlatform =
+    normPlatformLower === "fb" || normPlatformLower === "facebook"
+      ? "fb"
+      : normPlatformLower === "ig" || normPlatformLower === "instagram"
+      ? "ig"
+      : ""
+
+  const finalSource = (extracted.source || "").trim() || defaultSource
+
+  const metaAttributionMetadata = {
+    ...(metaLeadId ? { metaLeadId } : {}),
+    ...(metaCreatedTime ? { metaCreatedTime } : {}),
+    ...(metaAdId ? { adId: metaAdId } : {}),
+    ...(metaAdName ? { adName: metaAdName, utmContent: metaAdName } : {}),
+    ...(metaAdsetId ? { adsetId: metaAdsetId } : {}),
+    ...(metaAdsetName ? { adsetName: metaAdsetName, utmTerm: metaAdsetName } : {}),
+    ...(metaCampaignId ? { campaignId: metaCampaignId } : {}),
+    ...(metaCampaignName ? { campaignName: metaCampaignName, utmCampaign: metaCampaignName } : {}),
+    ...(metaFormId ? { formId: metaFormId, metaFormId } : {}),
+    ...(metaFormName ? { formName: metaFormName } : {}),
+    ...(metaPlatformRaw ? { platform: metaPlatformRaw } : {}),
+    ...(metaIsOrganic ? { isOrganic: metaIsOrganic } : {}),
+    ...(metaCampaignName || metaAdName || metaAdsetName || metaLeadId ? { utmSource: finalSource } : {}),
+  }
+
   const normalizedPayload = {
     name,
     email,
@@ -1499,12 +2296,21 @@ function validateAndNormalizeImportRow(rawRow = {}, cleanMapping = {}, options =
     company: (extracted.company || "").trim(),
     city: (extracted.city || "").trim(),
     status,
-    source: (extracted.source || "").trim() || defaultSource,
+    source: finalSource,
     expectedDealAmount,
     ...(closedWonAmount !== null ? { closedWonAmount } : {}),
     tags,
     message,
     ...(customFields.length > 0 ? { customFields } : {}),
+    ...(metaAdId ? { adId: metaAdId } : {}),
+    ...(metaAdName ? { adName: metaAdName, utm_content: metaAdName } : {}),
+    ...(metaAdsetId ? { adsetId: metaAdsetId, adSetId: metaAdsetId } : {}),
+    ...(metaAdsetName ? { adsetName: metaAdsetName, utm_term: metaAdsetName } : {}),
+    ...(metaCampaignId ? { campaignId: metaCampaignId } : {}),
+    ...(metaCampaignName ? { campaignName: metaCampaignName, utm_campaign: metaCampaignName } : {}),
+    ...(metaFormId ? { metaFormId, formId: metaFormId } : {}),
+    ...(nativePlatform ? { platform: nativePlatform } : {}),
+    ...(Object.keys(metaAttributionMetadata).length > 0 ? { utm_source: finalSource } : {}),
   }
 
   return {
@@ -1513,6 +2319,7 @@ function validateAndNormalizeImportRow(rawRow = {}, cleanMapping = {}, options =
     errors,
     warnings,
     payload: normalizedPayload,
+    metaAttributionMetadata,
   }
 }
 
@@ -2046,6 +2853,7 @@ async function executeImportLeads({
                 ...validation.payload,
                 workspaceId: workspaceId || null,
                 metadata: {
+                  ...(validation.metaAttributionMetadata || {}),
                   importBatchId: cleanBatchId,
                   importFileName: fileName ? String(fileName).slice(0, 120) : "",
                   idempotencyKey,
@@ -2176,10 +2984,176 @@ async function executeImportLeads({
   }
 }
 
+/**
+ * Safely creates one or multiple tenant-scoped CustomField definitions from unmapped CSV headers
+ * ONLY on explicit user action. Handles key length (<=50), label length (<=100), Unicode normalization,
+ * deterministic key collision suffixing without overwriting/renaming existing fields, and Mongo 11000 races.
+ */
+async function createImportCustomFields({ tenantId, items = [], actor = null, req = null }) {
+  if (!tenantId || typeof tenantId !== "string" || !tenantId.trim()) {
+    throw createImportError("Tenant context is required to create custom fields.", 403, "NO_TENANT_CONTEXT")
+  }
+  const cleanTenantId = tenantId.trim()
+
+  if (!Array.isArray(items) || items.length === 0) {
+    throw createImportError("At least one column definition is required to create custom fields.", 400, "NO_FIELDS")
+  }
+  if (items.length > 50) {
+    throw createImportError("Cannot create more than 50 custom fields in a single request.", 400, "TOO_MANY_FIELDS")
+  }
+
+  const existingAll = await CustomField.find({ tenantId: cleanTenantId })
+    .setOptions({ skipTenantFilter: true })
+    .sort({ order: 1, createdAt: 1 })
+    .lean()
+
+  const occupiedKeys = new Set(
+    existingAll.map((cf) => String(cf.name || "").toLowerCase().trim()).filter(Boolean),
+  )
+
+  let nextOrder = existingAll.reduce((maxVal, cf) => Math.max(maxVal, Number(cf?.order) || 0), 0)
+  const created = []
+
+  for (const item of items) {
+    const rawHeader = typeof item?.header === "string" ? item.header.trim() : ""
+    const rawLabel = typeof item?.label === "string" && item.label.trim() ? item.label.trim() : rawHeader
+    const rawKeyInput = typeof item?.name === "string" && item.name.trim() ? item.name.trim() : ""
+
+    if (!rawLabel && !rawHeader) {
+      throw createImportError("Each custom field requires a column header or label.", 400, "INVALID_LABEL")
+    }
+
+    // Preserve explicit custom label typed by user ONLY when distinct from raw header (or when no rawHeader exists)
+    const explicitLabel = typeof item?.label === "string" ? item.label.trim() : ""
+    let cleanLabel = rawHeader
+      ? normalizeCsvHeaderLabel(rawHeader)
+      : normalizeCsvHeaderLabel(explicitLabel)
+    if (explicitLabel.length >= 2 && explicitLabel !== rawHeader) {
+      cleanLabel = explicitLabel.replace(/\s+/g, " ")
+      if (cleanLabel.length > 100) {
+        const clipped = cleanLabel.slice(0, 100)
+        const lastSpace = clipped.lastIndexOf(" ")
+        cleanLabel = (lastSpace >= 40 ? clipped.slice(0, lastSpace) : clipped).trim()
+      }
+    }
+    if (cleanLabel.length < 2) {
+      cleanLabel = "Custom Field"
+    }
+
+    const baseKey = rawKeyInput
+      ? clampKeyToMax50(rawKeyInput, `${rawHeader}:${cleanLabel}`)
+      : normalizeCsvHeaderKey(rawHeader || cleanLabel, cleanLabel)
+
+    const requestedType = typeof item?.type === "string" && ALLOWED_FIELD_TYPES.includes(item.type) ? item.type : "text"
+    const type = requestedType === "dropdown" ? "text" : requestedType // Default/safe import type without missing options
+
+    let savedDoc = null
+    let lastRaceErr = null
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const candidateKey = resolveUniqueCustomFieldKey(baseKey, occupiedKeys, `${rawHeader}:${cleanLabel}:${attempt}`)
+      occupiedKeys.add(candidateKey)
+      nextOrder += 1
+
+      try {
+        const doc = new CustomField({
+          tenantId: cleanTenantId,
+          name: candidateKey,
+          label: cleanLabel,
+          type,
+          options: [],
+          required: false,
+          placeholder: "",
+          defaultValue: "",
+          description: rawHeader ? `Created from CSV column '${rawHeader.slice(0, 160)}'` : "Created during lead import",
+          order: nextOrder,
+          status: "active",
+          createdBy: actor?._id || actor?.id || null,
+        })
+        savedDoc = await doc.save()
+        break
+      } catch (saveErr) {
+        if (saveErr?.code === 11000) {
+          lastRaceErr = saveErr
+          // Another concurrent request grabbed this key; refresh occupiedKeys from DB and pick next suffix
+          const refreshed = await CustomField.find({ tenantId: cleanTenantId })
+            .setOptions({ skipTenantFilter: true })
+            .select("name")
+            .lean()
+          refreshed.forEach((cf) => {
+            if (cf?.name) occupiedKeys.add(String(cf.name).toLowerCase().trim())
+          })
+          continue
+        }
+        throw saveErr
+      }
+    }
+
+    if (!savedDoc) {
+      throw lastRaceErr || createImportError("Failed to allocate unique custom field key after retries.", 409, "KEY_COLLISION")
+    }
+
+    created.push({
+      _id: savedDoc._id.toString(),
+      key: `customField:${savedDoc.name}`,
+      name: savedDoc.name,
+      label: savedDoc.label,
+      type: savedDoc.type,
+      options: savedDoc.options || [],
+      required: Boolean(savedDoc.required),
+      order: savedDoc.order,
+      sourceHeader: rawHeader,
+    })
+  }
+
+  try {
+    await audit.log({
+      tenantId: cleanTenantId,
+      actor,
+      action: "custom_field.import_create",
+      entity: "custom_field",
+      summary: `Created ${created.length} custom field(s) during lead import`,
+      details: {
+        createdKeys: created.map((c) => c.name),
+      },
+      req,
+    })
+  } catch (auditErr) {
+    console.warn("[LeadImportService] Audit log notice on import custom field creation:", auditErr.message)
+  }
+
+  const allActive = await CustomField.find({ tenantId: cleanTenantId, status: "active" })
+    .setOptions({ skipTenantFilter: true })
+    .sort({ order: 1, createdAt: 1 })
+    .select("name label type options required order")
+    .lean()
+
+  return {
+    created,
+    customFields: allActive.map((cf) => ({
+      key: `customField:${cf.name}`,
+      name: cf.name,
+      label: cf.label,
+      type: cf.type,
+      options: cf.options || [],
+      required: Boolean(cf.required),
+      order: cf.order || 0,
+    })),
+  }
+}
+
 module.exports = {
   MAX_IMPORT_FILE_BYTES,
   MAX_IMPORT_ROWS,
   SUPPORTED_LEAD_FIELDS,
+  decodeCsvBuffer,
+  parseAndValidateImportDate,
+  normalizeMetaPhoneInput,
+  normalizeCsvHeaderLabel,
+  normalizeCsvHeaderKey,
+  resolveUniqueCustomFieldKey,
+  suggestCustomFieldDefinition,
+  suggestColumnSuggestions,
+  createImportCustomFields,
   parseLeadImportFile,
   parseNestedJsonCell,
   expandNestedJsonColumns,

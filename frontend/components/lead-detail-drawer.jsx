@@ -107,6 +107,40 @@ const STATUS_CONFIG = {
 
 const ALL_STATUSES = ["New", "Engaged", "Proposal Sent", "Closed-Won", "Closed-Lost"]
 
+const PRESERVED_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/**
+ * Formats ISO 8601 dates/timestamps in their original source timezone without silent local TZ conversion.
+ */
+function formatPreservedSourceDateTime(rawValue) {
+  if (rawValue === undefined || rawValue === null) return "—"
+  const str = String(rawValue).trim()
+  if (!str) return "—"
+
+  const isoMatch =
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/i.exec(str)
+  if (!isoMatch) {
+    return str
+  }
+
+  const year = Number(isoMatch[1])
+  const monthIdx = Number(isoMatch[2]) - 1
+  const day = Number(isoMatch[3])
+  const monthLabel = PRESERVED_MONTH_NAMES[monthIdx]
+  if (!monthLabel || monthIdx < 0 || monthIdx > 11 || day < 1 || day > 31) {
+    return str
+  }
+
+  const datePart = `${String(day).padStart(2, "0")} ${monthLabel} ${year}`
+  if (isoMatch[4] === undefined || isoMatch[5] === undefined) {
+    return datePart
+  }
+
+  const timePart = `${isoMatch[4]}:${isoMatch[5]}${isoMatch[6] !== undefined ? `:${isoMatch[6]}` : ""}`
+  const tzPart = isoMatch[8] ? ` (${isoMatch[8].toUpperCase()})` : ""
+  return `${datePart}, ${timePart}${tzPart}`
+}
+
 export default function LeadDetailDrawer({
   isOpen,
   leadId,
@@ -2688,9 +2722,29 @@ export default function LeadDetailDrawer({
                       <span className="text-slate-800 break-all block">{lead?.attribution?.firstTouch?.referrer || lead?.metadata?.referrer || "Direct / None"}</span>
                     </div>
                     <div>
-                      <span className="text-slate-400 block text-[10px]">Submission Timestamp</span>
+                      <span className="text-slate-400 block text-[10px]">CRM Created At</span>
                       <span className="text-slate-800">{lead?.createdAt ? new Date(lead.createdAt).toLocaleString() : "—"}</span>
                     </div>
+                    {(() => {
+                      const originalMetaCreatedAt =
+                        lead?.metadata?.metaCreatedTime ||
+                        normalizedCustomFields.find((f) => f.key === "meta_created_time" || f.key === "created_time")?.value
+                      if (!originalMetaCreatedAt) return null
+                      return (
+                        <div>
+                          <span className="text-slate-400 block text-[10px]">Original Meta Submission Date</span>
+                          <span
+                            className="font-semibold text-indigo-700 block break-all"
+                            title={String(originalMetaCreatedAt)}
+                          >
+                            {formatPreservedSourceDateTime(originalMetaCreatedAt)}
+                          </span>
+                          <span className="text-[10px] text-slate-500 break-all block">
+                            {String(originalMetaCreatedAt)}
+                          </span>
+                        </div>
+                      )
+                    })()}
                     <div>
                       <span className="text-slate-400 block text-[10px]">Verification Status</span>
                       <span className={lead?.isEmailVerified ? "text-emerald-700 font-semibold" : "text-slate-600"}>
@@ -2757,9 +2811,16 @@ export default function LeadDetailDrawer({
                                   {field.value === true || String(field.value).toLowerCase() === "true" ? "Yes" : "No"}
                                 </span>
                               ) : field.type === "date" ? (
-                                <span className="font-mono text-slate-800">
-                                  {isNaN(Date.parse(field.value)) ? String(field.value) : new Date(field.value).toLocaleDateString()}
-                                </span>
+                                <div className="space-y-0.5">
+                                  <span className="font-mono text-slate-800 block break-all" title={String(field.value)}>
+                                    {formatPreservedSourceDateTime(field.value)}
+                                  </span>
+                                  {/[T ]\d{2}:\d{2}|Z$|[+-]\d{2}:?\d{2}$/i.test(String(field.value)) && (
+                                    <span className="font-mono text-[10px] text-slate-500 block break-all">
+                                      Raw: {String(field.value)}
+                                    </span>
+                                  )}
+                                </div>
                               ) : field.type === "select" || field.type === "dropdown" ? (
                                 <span className="inline-flex items-center px-2.5 py-1 rounded-md text-[11px] font-semibold bg-indigo-50 text-indigo-800 border border-indigo-100">
                                   {String(field.value)}
@@ -2868,8 +2929,8 @@ export default function LeadDetailDrawer({
                         </div>
                         <div>
                           <span className="text-slate-400 block text-[10px]">Form</span>
-                          <span className="text-slate-800 truncate block" title={lead?.formName || lead?.formId || lead?.metadata?.formId || ""}>
-                            {lead?.formName || lead?.formId || lead?.metadata?.formId || "—"}
+                          <span className="text-slate-800 truncate block" title={lead?.formName || lead?.metadata?.formName || lead?.formId || lead?.metadata?.formId || ""}>
+                            {lead?.formName || lead?.metadata?.formName || lead?.formId || lead?.metadata?.formId || "—"}
                           </span>
                         </div>
                         {(lead?.platform || lead?.metadata?.platform) && (
@@ -2884,14 +2945,34 @@ export default function LeadDetailDrawer({
                             </span>
                           </div>
                         )}
-                        {lead?.metaLeadId && (
+                        {(lead?.metaLeadId || lead?.metadata?.metaLeadId) && (
                           <div>
                             <span className="text-slate-400 block text-[10px]">Meta Lead ID</span>
-                            <span className="text-slate-800 truncate block" title={lead.metaLeadId}>
-                              {lead.metaLeadId}
+                            <span className="text-slate-800 truncate block" title={lead?.metaLeadId || lead?.metadata?.metaLeadId}>
+                              {lead?.metaLeadId || lead?.metadata?.metaLeadId}
                             </span>
                           </div>
                         )}
+                        {(() => {
+                          const originalMetaCreatedAt =
+                            lead?.metadata?.metaCreatedTime ||
+                            normalizedCustomFields.find((f) => f.key === "meta_created_time" || f.key === "created_time")?.value
+                          if (!originalMetaCreatedAt) return null
+                          return (
+                            <div className="col-span-2 sm:col-span-2">
+                              <span className="text-slate-400 block text-[10px]">Original Meta Submission Date</span>
+                              <span
+                                className="text-indigo-700 font-semibold block break-all"
+                                title={String(originalMetaCreatedAt)}
+                              >
+                                {formatPreservedSourceDateTime(originalMetaCreatedAt)}
+                              </span>
+                              <span className="text-[10px] text-slate-500 block break-all">
+                                {String(originalMetaCreatedAt)}
+                              </span>
+                            </div>
+                          )
+                        })()}
                         <div>
                           <span className="text-slate-400 block text-[10px]">GCLID</span>
                           <span className="text-slate-800 truncate block">
@@ -3013,10 +3094,30 @@ export default function LeadDetailDrawer({
                         {lead?.verificationStatus || (lead?.isEmailVerified ? "Verified" : "Unverified")}
                       </span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-400">Created At:</span>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400 shrink-0">CRM Created At:</span>
                       <span>{lead?.createdAt ? new Date(lead.createdAt).toLocaleString() : "—"}</span>
                     </div>
+                    {lead?.metadata?.importedAt && (
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400 shrink-0">Imported At (Audit):</span>
+                        <span>{new Date(lead.metadata.importedAt).toLocaleString()}</span>
+                      </div>
+                    )}
+                    {(() => {
+                      const originalMetaCreatedAt =
+                        lead?.metadata?.metaCreatedTime ||
+                        normalizedCustomFields.find((f) => f.key === "meta_created_time" || f.key === "created_time")?.value
+                      if (!originalMetaCreatedAt) return null
+                      return (
+                        <div className="flex justify-between gap-2 sm:col-span-2">
+                          <span className="text-slate-400 shrink-0">Original CSV / Meta Date:</span>
+                          <span className="font-semibold text-indigo-700 text-right break-all">
+                            {String(originalMetaCreatedAt)}
+                          </span>
+                        </div>
+                      )
+                    })()}
                     <div className="flex justify-between">
                       <span className="text-slate-400">Last Contacted:</span>
                       <span>{lead?.lastContactedAt ? new Date(lead.lastContactedAt).toLocaleString() : "Never"}</span>

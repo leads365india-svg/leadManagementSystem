@@ -27,6 +27,10 @@ import {
   Sparkles,
   Trash2,
   Layers,
+  Plus,
+  Sliders,
+  X,
+  Lock,
 } from "lucide-react"
 
 const WORKFLOW_STEPS = [
@@ -151,8 +155,17 @@ export default function ImportLeadsClient() {
 
   // Step 2: Mapping & options
   const [columnMapping, setColumnMapping] = useState({})
+  const [columnSuggestions, setColumnSuggestions] = useState({})
   const [defaultSource, setDefaultSource] = useState("Bulk Import")
   const [targetWorkspaceId, setTargetWorkspaceId] = useState("")
+  const [unmappedAckChecked, setUnmappedAckChecked] = useState(false)
+
+  // Dynamic Custom Field Creation modal (single or bulk)
+  const [cfModalOpen, setCfModalOpen] = useState(false)
+  const [cfModalMode, setCfModalMode] = useState("single") // single | bulk
+  const [cfDraftItems, setCfDraftItems] = useState([])
+  const [creatingCustomFields, setCreatingCustomFields] = useState(false)
+  const [cfCreateError, setCfCreateError] = useState(null)
 
   // Step 3: Preview & Validation
   const [previewLoading, setPreviewLoading] = useState(false)
@@ -209,6 +222,13 @@ export default function ImportLeadsClient() {
     return () => window.removeEventListener("leadflow_workspace_changed", handleWorkspaceChanged)
   }, [user, canImportLeads, loadConfig])
 
+  const canCreateCustomFields = useMemo(() => {
+    if (importConfig?.scope?.canCreateCustomFields !== undefined) {
+      return Boolean(importConfig.scope.canCreateCustomFields)
+    }
+    return user?.role === "account_admin"
+  }, [importConfig, user])
+
   const allTargetFields = useMemo(() => {
     const std = (importConfig.supportedFields || []).map((f) => ({
       ...f,
@@ -224,6 +244,18 @@ export default function ImportLeadsClient() {
     return [...std, ...cfs]
   }, [importConfig])
 
+  const validTargetKeySet = useMemo(() => new Set(allTargetFields.map((f) => f.key)), [allTargetFields])
+
+  const malformedContainerColumns = useMemo(() => {
+    const set = new Set()
+    for (const c of nestedJsonInfo?.containers || []) {
+      if (c?.malformedRowCount > 0 && c?.column) {
+        set.add(c.column)
+      }
+    }
+    return set
+  }, [nestedJsonInfo])
+
   const mappingStatus = useMemo(() => {
     const mappedTargets = new Set(Object.values(columnMapping).filter(Boolean))
     const hasName = mappedTargets.has("name")
@@ -232,6 +264,18 @@ export default function ImportLeadsClient() {
       (h) => !columnMapping[h] && !nestedColumnMeta?.[h]?.isContainer,
     )
     const mappedHeaders = parsedHeaders.filter((h) => Boolean(columnMapping[h]))
+    const standardMappedHeaders = mappedHeaders.filter(
+      (h) => !String(columnMapping[h]).startsWith("customField:") && validTargetKeySet.has(columnMapping[h]),
+    )
+    const customMappedHeaders = mappedHeaders.filter(
+      (h) => String(columnMapping[h]).startsWith("customField:") && validTargetKeySet.has(columnMapping[h]),
+    )
+    const invalidHeaders = parsedHeaders.filter((h) => {
+      const target = columnMapping[h]
+      if (target && !validTargetKeySet.has(target)) return true
+      if (nestedColumnMeta?.[h]?.isContainer && malformedContainerColumns.has(h)) return true
+      return false
+    })
 
     const missingRequired = []
     if (!hasName) missingRequired.push("Lead Name")
@@ -243,10 +287,14 @@ export default function ImportLeadsClient() {
       hasEmailOrPhone,
       unmappedHeaders,
       mappedHeaders,
+      standardMappedHeaders,
+      customMappedHeaders,
+      invalidHeaders,
+      totalColumns: parsedHeaders.length,
       missingRequired,
       isReady: missingRequired.length === 0,
     }
-  }, [columnMapping, parsedHeaders, nestedColumnMeta])
+  }, [columnMapping, parsedHeaders, nestedColumnMeta, validTargetKeySet, malformedContainerColumns])
 
   const fieldLabelLookup = useMemo(() => {
     const map = {}
@@ -358,6 +406,11 @@ export default function ImportLeadsClient() {
     setNestedColumnMeta({})
     setNestedJsonInfo(null)
     setColumnMapping({})
+    setColumnSuggestions({})
+    setUnmappedAckChecked(false)
+    setCfModalOpen(false)
+    setCfDraftItems([])
+    setCfCreateError(null)
     setPreviewData(null)
     setImportResult(null)
     setFailedChunkRows([])
@@ -432,6 +485,18 @@ export default function ImportLeadsClient() {
       setNestedColumnMeta(res.data.nestedColumnMeta || {})
       setNestedJsonInfo(res.data.nestedJson || null)
       setColumnMapping(res.data.autoMapping || {})
+      setColumnSuggestions(res.data.columnSuggestions || {})
+      setUnmappedAckChecked(false)
+
+      // Suggest Meta Ads source automatically when Meta Lead Ads export headers are uploaded
+      const lowerHeaders = new Set((res.data.headers || []).map((h) => String(h || "").toLowerCase().trim()))
+      const looksLikeMetaAds =
+        (lowerHeaders.has("campaign_id") || lowerHeaders.has("adset_id") || lowerHeaders.has("ad_id")) &&
+        lowerHeaders.has("form_id")
+      if (looksLikeMetaAds && !lowerHeaders.has("source") && defaultSource === "Bulk Import") {
+        setDefaultSource("Meta Ads")
+      }
+
       setStep(2)
       toast.success(`Parsed ${res.data.totalRows} row(s) from ${res.data.fileName}`)
     } catch (err) {
@@ -443,7 +508,132 @@ export default function ImportLeadsClient() {
     }
   }
 
+  const getSampleValuesForHeader = useCallback(
+    (header) => {
+      const scanList = parsedRows.length > 0 ? parsedRows : sampleRows
+      const samples = []
+      for (const r of scanList) {
+        const val = r?.[header]
+        if (String(val ?? "").trim() !== "") {
+          samples.push(String(val).trim())
+          if (samples.length >= 2) break
+        }
+      }
+      return samples
+    },
+    [parsedRows, sampleRows],
+  )
+
+  const buildDraftForHeader = useCallback(
+    (header) => {
+      const hint = columnSuggestions?.[header]
+      const fallbackLabel = String(header || "Custom Field")
+        .replace(/[_-]+/g, " ")
+        .trim()
+        .slice(0, 100)
+      const fallbackKey = String(header || "custom_field")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, 50)
+      return {
+        header,
+        label: hint?.suggestedLabel || fallbackLabel || "Custom Field",
+        name: hint?.suggestedKey || fallbackKey || "custom_field",
+        type: hint?.type || "text",
+        sampleValues: getSampleValuesForHeader(header),
+        selected: true,
+      }
+    },
+    [columnSuggestions, getSampleValuesForHeader],
+  )
+
+  const openCustomFieldModalForHeaders = (headersList, mode = "single") => {
+    if (!canCreateCustomFields) {
+      toast.error("Account Admin or Settings permissions are required to create custom fields.")
+      return
+    }
+    const drafts = headersList.filter(Boolean).map(buildDraftForHeader)
+    if (drafts.length === 0) return
+    setCfModalMode(mode)
+    setCfDraftItems(drafts)
+    setCfCreateError(null)
+    setCfModalOpen(true)
+  }
+
+  const handleSubmitCreateCustomFields = async (e) => {
+    if (e?.preventDefault) e.preventDefault()
+    const selected = cfDraftItems.filter((item) => item.selected)
+    if (selected.length === 0) {
+      setCfCreateError("Select at least one column to create as a Custom Field.")
+      return
+    }
+
+    for (const item of selected) {
+      if (!item.label || item.label.trim().length < 2) {
+        setCfCreateError(`Label for column '${item.header}' must be at least 2 characters.`)
+        return
+      }
+    }
+
+    try {
+      setCreatingCustomFields(true)
+      setCfCreateError(null)
+      const res = await apiClient.createImportCustomFields({
+        items: selected.map((item) => ({
+          header: item.header,
+          label: item.label.trim().slice(0, 100),
+          name: item.name.trim().slice(0, 50),
+          type: item.type || "text",
+        })),
+        targetWorkspaceId: importConfig?.scope?.canChooseWorkspace ? targetWorkspaceId || null : null,
+      })
+
+      if (!res?.success || !res.data) {
+        throw new Error(res?.error || "Failed to create custom field(s)")
+      }
+
+      const freshFields = res.data.customFields || []
+      setImportConfig((prev) => ({
+        ...prev,
+        customFields: freshFields,
+      }))
+
+      const createdList = res.data.created || []
+      setColumnMapping((prev) => {
+        const next = { ...prev }
+        for (const created of createdList) {
+          if (created.sourceHeader && created.key) {
+            for (const [col, assigned] of Object.entries(next)) {
+              if (col !== created.sourceHeader && assigned === created.key) {
+                next[col] = ""
+              }
+            }
+            next[created.sourceHeader] = created.key
+          }
+        }
+        return next
+      })
+      setUnmappedAckChecked(false)
+      setPreviewData(null)
+      setCfModalOpen(false)
+      setCfDraftItems([])
+      toast.success(`Created & mapped ${createdList.length} custom field(s).`)
+    } catch (err) {
+      const msg = err?.message || "Failed to create custom field(s)"
+      setCfCreateError(msg)
+      toast.error(msg)
+    } finally {
+      setCreatingCustomFields(false)
+    }
+  }
+
   const handleMappingChange = (header, newTarget) => {
+    if (newTarget === "__create_custom_field__") {
+      openCustomFieldModalForHeaders([header], "single")
+      return
+    }
+    setUnmappedAckChecked(false)
     setColumnMapping((prev) => {
       const next = { ...prev }
       if (newTarget) {
@@ -594,20 +784,44 @@ export default function ImportLeadsClient() {
       toast("No validation errors or duplicates to download.")
       return
     }
+    const cfColumnsMap = new Map()
+    for (const r of issueRows) {
+      for (const cf of r.data?.customFields || []) {
+        if (cf?.key && !cfColumnsMap.has(cf.key)) {
+          cfColumnsMap.set(cf.key, cf.label || cf.key)
+        }
+      }
+    }
+    const cfEntries = Array.from(cfColumnsMap.entries())
     downloadCsvFile(
       `lead-import-validation-report-${Date.now()}.csv`,
-      ["Row Number", "Validation Status", "Lead Name", "Email", "Phone", "Company", "City", "Source", "Reason"],
-      issueRows.map((r) => [
-        r.rowNumber,
-        r.status === "duplicate" ? "Duplicate (Skipped)" : "Invalid",
-        r.data?.name || "",
-        r.data?.email || "",
-        r.data?.phone || "",
-        r.data?.company || "",
-        r.data?.city || "",
-        r.data?.source || "",
-        r.reason || "",
-      ]),
+      [
+        "Row Number",
+        "Validation Status",
+        "Lead Name",
+        "Email",
+        "Phone",
+        "Company",
+        "City",
+        "Source",
+        ...cfEntries.map(([, label]) => label),
+        "Reason",
+      ],
+      issueRows.map((r) => {
+        const cfValByKey = new Map((r.data?.customFields || []).map((cf) => [cf.key, cf.value]))
+        return [
+          r.rowNumber,
+          r.status === "duplicate" ? "Duplicate (Skipped)" : "Invalid",
+          r.data?.name || "",
+          r.data?.email || "",
+          r.data?.phone || "",
+          r.data?.company || "",
+          r.data?.city || "",
+          r.data?.source || "",
+          ...cfEntries.map(([k]) => cfValByKey.get(k) ?? ""),
+          r.reason || "",
+        ]
+      }),
     )
     toast.success("Downloaded validation report CSV")
   }
@@ -1212,6 +1426,58 @@ export default function ImportLeadsClient() {
               </div>
             )}
 
+            {/* Mapping Summary & Bulk Custom Field Action */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/90 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-slate-900">Column Mapping Summary</p>
+                  <p className="text-[11px] text-slate-500">
+                    Review how uploaded CSV/Excel columns map into CRM standard and custom fields.
+                  </p>
+                </div>
+                {mappingStatus.unmappedHeaders.length > 0 && (
+                  canCreateCustomFields ? (
+                    <button
+                      type="button"
+                      onClick={() => openCustomFieldModalForHeaders(mappingStatus.unmappedHeaders, "bulk")}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg cursor-pointer self-start"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Create Custom Fields for All Unmapped Columns ({mappingStatus.unmappedHeaders.length})</span>
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                      <Lock className="w-3 h-3" />
+                      Account Admin permission required to create new Custom Fields
+                    </span>
+                  )
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+                <div className="p-2.5 rounded-lg bg-white border border-slate-200">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Total Columns</p>
+                  <p className="text-base font-bold text-slate-900 mt-0.5">{mappingStatus.totalColumns}</p>
+                </div>
+                <div className="p-2.5 rounded-lg bg-white border border-slate-200">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-700">Standard Mapped</p>
+                  <p className="text-base font-bold text-emerald-700 mt-0.5">{mappingStatus.standardMappedHeaders.length}</p>
+                </div>
+                <div className="p-2.5 rounded-lg bg-white border border-slate-200">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-indigo-700">Custom Fields Mapped</p>
+                  <p className="text-base font-bold text-indigo-700 mt-0.5">{mappingStatus.customMappedHeaders.length}</p>
+                </div>
+                <div className="p-2.5 rounded-lg bg-white border border-slate-200">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-amber-700">Unmapped Columns</p>
+                  <p className="text-base font-bold text-amber-700 mt-0.5">{mappingStatus.unmappedHeaders.length}</p>
+                </div>
+                <div className="p-2.5 rounded-lg bg-white border border-slate-200">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-rose-700">Invalid Columns</p>
+                  <p className="text-base font-bold text-rose-700 mt-0.5">{mappingStatus.invalidHeaders.length}</p>
+                </div>
+              </div>
+            </div>
+
             {/* Column Mapping Table */}
             <div className="overflow-x-auto border border-slate-200 rounded-xl">
               <table className="w-full text-left border-collapse text-xs">
@@ -1227,22 +1493,18 @@ export default function ImportLeadsClient() {
                   {parsedHeaders.map((header) => {
                     const selectedTarget = columnMapping[header] || ""
                     const colMeta = nestedColumnMeta?.[header]
-                    const extractedSamples = []
-                    const scanList = parsedRows.length > 0 ? parsedRows : sampleRows
-                    for (const r of scanList) {
-                      const val = r?.[header]
-                      if (String(val ?? "").trim() !== "") {
-                        extractedSamples.push(String(val).trim())
-                        if (extractedSamples.length >= 2) break
-                      }
-                    }
+                    const extractedSamples = getSampleValuesForHeader(header)
                     const sampleValues = extractedSamples.join(" | ")
+                    const isCustomMapped = selectedTarget.startsWith("customField:")
+                    const isInvalidColumn =
+                      (selectedTarget && !validTargetKeySet.has(selectedTarget)) ||
+                      (colMeta?.isContainer && malformedContainerColumns.has(header))
 
                     return (
                       <tr key={header} className={`hover:bg-slate-50/70 ${colMeta?.isNested ? "bg-indigo-50/15" : ""}`}>
                         <td className="py-3 px-4 font-semibold text-slate-900">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span>{header}</span>
+                            <span className="break-all max-w-xs">{header}</span>
                             {colMeta?.isNested && (
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
                                 From {colMeta.container}
@@ -1268,7 +1530,7 @@ export default function ImportLeadsClient() {
                             onChange={(e) => handleMappingChange(header, e.target.value)}
                             className="w-full sm:w-64 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                           >
-                            <option value="">-- Do not import (Unmapped) --</option>
+                            <option value="">-- Do not import (Ignore Column) --</option>
                             {["Required / Contact", "Optional Lead Fields", "Custom Fields"].map((groupName) => {
                               const items = allTargetFields.filter((f) => f.group === groupName)
                               if (items.length === 0) return null
@@ -1288,23 +1550,53 @@ export default function ImportLeadsClient() {
                                 </optgroup>
                               )
                             })}
+                            {!colMeta?.isContainer && canCreateCustomFields && (
+                              <optgroup label="Create New Custom Field">
+                                <option value="__create_custom_field__">+ Create as Custom Field...</option>
+                              </optgroup>
+                            )}
                           </select>
                         </td>
                         <td className="py-3 px-4">
-                          {selectedTarget ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                              <Check className="w-3 h-3" />
-                              Mapped
-                            </span>
-                          ) : colMeta?.isContainer ? (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
-                              Expanded to Fields
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-500 border border-slate-200">
-                              Unmapped (Skipped)
-                            </span>
-                          )}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isInvalidColumn ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                                <XCircle className="w-3 h-3" />
+                                Invalid Column
+                              </span>
+                            ) : selectedTarget ? (
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                                  isCustomMapped
+                                    ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                                    : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                }`}
+                              >
+                                <Check className="w-3 h-3" />
+                                {isCustomMapped ? "Custom Field" : "Standard Mapped"}
+                              </span>
+                            ) : colMeta?.isContainer ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                Expanded to Fields
+                              </span>
+                            ) : (
+                              <>
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200">
+                                  Unmapped (Ignored)
+                                </span>
+                                {canCreateCustomFields && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openCustomFieldModalForHeaders([header], "single")}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 cursor-pointer"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                    <span>Create as Custom Field</span>
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     )
@@ -1437,6 +1729,7 @@ export default function ImportLeadsClient() {
                     <th className="py-2.5 px-3">Company</th>
                     <th className="py-2.5 px-3">City</th>
                     <th className="py-2.5 px-3">Source</th>
+                    <th className="py-2.5 px-3">Custom Fields</th>
                     <th className="py-2.5 px-3">Validation / Duplicate Reason</th>
                   </tr>
                 </thead>
@@ -1468,6 +1761,26 @@ export default function ImportLeadsClient() {
                       <td className="py-2.5 px-3 text-slate-600">{row.data?.city || "—"}</td>
                       <td className="py-2.5 px-3 text-slate-600">{row.data?.source || defaultSource}</td>
                       <td className="py-2.5 px-3 text-[11px]">
+                        {Array.isArray(row.data?.customFields) && row.data.customFields.length > 0 ? (
+                          <div className="flex flex-wrap gap-1 max-w-xs">
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold">
+                              {row.data.customFields.length} field(s)
+                            </span>
+                            {row.data.customFields.slice(0, 2).map((cf) => (
+                              <span
+                                key={cf.key}
+                                title={`${cf.label}: ${cf.value}`}
+                                className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 truncate max-w-[140px]"
+                              >
+                                {cf.label}: {String(cf.value)}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-[11px]">
                         {row.reason ? (
                           <span className={row.status === "duplicate" ? "text-amber-700" : "text-rose-700 font-medium"}>
                             {row.reason}
@@ -1482,7 +1795,7 @@ export default function ImportLeadsClient() {
                   ))}
                   {filteredPreviewRows.length === 0 && (
                     <tr>
-                      <td colSpan={9} className="py-8 text-center text-slate-400">
+                      <td colSpan={10} className="py-8 text-center text-slate-400">
                         No rows match this filter.
                       </td>
                     </tr>
@@ -1578,6 +1891,67 @@ export default function ImportLeadsClient() {
               </div>
             </div>
 
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-3 text-xs">
+              <p className="font-bold text-slate-800 uppercase tracking-wider text-[11px]">
+                Column Preservation Summary
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="p-3 rounded-lg bg-white border border-emerald-200">
+                  <p className="font-semibold text-emerald-800 mb-1">
+                    Data That Will Be Imported ({mappingStatus.mappedHeaders.length} column(s))
+                  </p>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    {mappingStatus.mappedHeaders
+                      .map((h) => `${h} → ${fieldLabelLookup[columnMapping[h]] || columnMapping[h]}`)
+                      .join(", ")}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-white border border-slate-200">
+                  <p className="font-semibold text-slate-800 mb-1">
+                    Columns Excluded From Import ({mappingStatus.unmappedHeaders.length})
+                  </p>
+                  {mappingStatus.unmappedHeaders.length > 0 ? (
+                    <p className="text-[11px] text-amber-700 leading-relaxed">
+                      {mappingStatus.unmappedHeaders.join(", ")}
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-emerald-700">
+                      All uploaded columns are mapped — zero columns will be discarded.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {mappingStatus.unmappedHeaders.length > 0 && (
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 space-y-2.5 text-xs text-amber-950">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">
+                      {mappingStatus.unmappedHeaders.length} column(s) are still unmapped and their data will NOT be saved
+                    </p>
+                    <p className="text-[11px] text-amber-800 mt-0.5">
+                      Go back to Mapping if you want to create Custom Fields for them, or confirm below to proceed without importing them:{" "}
+                      <span className="font-mono font-semibold">{mappingStatus.unmappedHeaders.join(", ")}</span>
+                    </p>
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 pt-1 cursor-pointer select-none font-semibold text-amber-900">
+                  <input
+                    id="unmappedAckCheckbox"
+                    type="checkbox"
+                    checked={unmappedAckChecked}
+                    onChange={(e) => setUnmappedAckChecked(e.target.checked)}
+                    className="w-4 h-4 rounded border-amber-400 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span>
+                    I understand that {mappingStatus.unmappedHeaders.length} unmapped column(s) will be skipped and not stored in the CRM.
+                  </span>
+                </label>
+              </div>
+            )}
+
             <div className="flex items-center justify-between pt-2 border-t border-slate-100">
               <button
                 type="button"
@@ -1590,8 +1964,9 @@ export default function ImportLeadsClient() {
 
               <button
                 type="button"
+                disabled={mappingStatus.unmappedHeaders.length > 0 && !unmappedAckChecked}
                 onClick={handleConfirmImport}
-                className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-sm cursor-pointer"
+                className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-sm cursor-pointer"
               >
                 <UploadCloud className="w-4 h-4" />
                 <span>Confirm & Start Import</span>
@@ -1794,6 +2169,188 @@ export default function ImportLeadsClient() {
           </div>
         )}
       </div>
+
+      {/* Create Custom Field Modal (Single & Bulk) */}
+      {cfModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                  <Sliders className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    {cfModalMode === "bulk"
+                      ? `Create Custom Fields (${cfDraftItems.filter((i) => i.selected).length} selected)`
+                      : "Create Custom Field From CSV Column"}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    New Custom Fields are scoped strictly to your tenant and defaults to Text so all CSV values are preserved verbatim.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={creatingCustomFields}
+                onClick={() => setCfModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitCreateCustomFields} className="flex flex-col flex-1 min-h-0">
+              <div className="p-6 overflow-y-auto space-y-4">
+                {cfCreateError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span>{cfCreateError}</span>
+                  </div>
+                )}
+
+                {cfDraftItems.map((item, idx) => (
+                  <div
+                    key={item.header}
+                    className={`p-4 rounded-xl border space-y-3 ${
+                      item.selected ? "bg-slate-50/70 border-slate-200" : "bg-slate-50/30 border-slate-200/60 opacity-60"
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+                      <div className="space-y-1">
+                        {cfModalMode === "bulk" && (
+                          <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={item.selected}
+                              onChange={(e) => {
+                                const checked = e.target.checked
+                                setCfDraftItems((prev) =>
+                                  prev.map((d, i) => (i === idx ? { ...d, selected: checked } : d)),
+                                )
+                              }}
+                              className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                            />
+                            <span>Include this column</span>
+                          </label>
+                        )}
+                        <p className="text-[11px] text-slate-600 break-all">
+                          <span className="font-semibold text-slate-800">Original Header:</span>{" "}
+                          <code className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-800">
+                            {item.header}
+                          </code>
+                        </p>
+                        <p className="text-[11px] text-slate-500 font-mono">
+                          <span className="font-sans font-semibold text-slate-600">Sample Values:</span>{" "}
+                          {item.sampleValues?.length > 0 ? item.sampleValues.join(" | ") : "Empty in sample rows"}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 text-xs">
+                      <div className="sm:col-span-5">
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Display Label (max 100 chars)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={100}
+                          disabled={!item.selected}
+                          value={item.label}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            setCfDraftItems((prev) =>
+                              prev.map((d, i) => (i === idx ? { ...d, label: val } : d)),
+                            )
+                          }}
+                          className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                          placeholder="e.g. Wooden Doors Budget"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-5">
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Field Key ({item.name.length}/50 chars, lowercase)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={50}
+                          disabled={!item.selected}
+                          value={item.name}
+                          onChange={(e) => {
+                            const clean = e.target.value
+                              .toLowerCase()
+                              .replace(/[^a-z0-9_]+/g, "_")
+                              .slice(0, 50)
+                            setCfDraftItems((prev) =>
+                              prev.map((d, i) => (i === idx ? { ...d, name: clean } : d)),
+                            )
+                          }}
+                          className="w-full px-2.5 py-1.5 font-mono text-[11px] bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                          placeholder="meta_wooden_doors_budget"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">Type</label>
+                        <select
+                          disabled={!item.selected}
+                          value={item.type}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            setCfDraftItems((prev) =>
+                              prev.map((d, i) => (i === idx ? { ...d, type: val } : d)),
+                            )
+                          }}
+                          className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        >
+                          <option value="text">Text</option>
+                          <option value="number">Number</option>
+                          <option value="date">Date</option>
+                          <option value="email">Email</option>
+                          <option value="phone">Phone</option>
+                          <option value="checkbox">Checkbox</option>
+                          <option value="textarea">Textarea</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  disabled={creatingCustomFields}
+                  onClick={() => setCfModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingCustomFields || cfDraftItems.filter((i) => i.selected).length === 0}
+                  className="inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 rounded-lg shadow-xs cursor-pointer"
+                >
+                  {creatingCustomFields ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>Creating Fields...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>
+                        Create & Map {cfDraftItems.filter((i) => i.selected).length} Custom Field(s)
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

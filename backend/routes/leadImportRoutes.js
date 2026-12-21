@@ -4,6 +4,7 @@ const { authenticate, checkPermission } = require("../middleware/authMiddleware"
 const {
   getImportConfig,
   parseImportFileHandler,
+  createImportCustomFieldsHandler,
   previewImportHandler,
   executeImportHandler,
 } = require("../controllers/leadImportController")
@@ -41,6 +42,12 @@ router.use(authenticate)
 
 router.get("/config", checkPermission("leads.create"), getImportConfig)
 router.post("/parse", checkPermission("leads.create"), handleUploadMiddleware, parseImportFileHandler)
+router.post(
+  "/custom-fields",
+  checkPermission("leads.create"),
+  checkPermission("settings.manage"),
+  createImportCustomFieldsHandler,
+)
 router.post("/preview", checkPermission("leads.create"), previewImportHandler)
 router.post("/execute", checkPermission("leads.create"), executeImportHandler)
 

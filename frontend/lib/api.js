@@ -1510,6 +1510,13 @@ class ApiClient {
     })
   }
 
+  async createImportCustomFields(payload) {
+    return this.request("/leads/import/custom-fields", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    })
+  }
+
   // ========================================================
   // AI Call Intelligence: Business Profile, Products & Knowledge (Phase 1)
   // ========================================================

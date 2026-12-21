@@ -1,14 +1,19 @@
 const { CustomField, ALLOWED_FIELD_TYPES } = require("../models/CustomField")
 const audit = require("../services/auditService")
 
-// Helper: Normalize name/key to snake_case
+// Helper: Normalize name/key to snake_case (<= 50 chars, ASCII safe)
 const normalizeKey = (keyOrLabel) => {
   if (!keyOrLabel || typeof keyOrLabel !== "string") return ""
-  return keyOrLabel
+  const normalized = keyOrLabel
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "")
+    .replace(/_+/g, "_")
+  if (normalized.length <= 50) return normalized
+  return normalized.slice(0, 50).replace(/_+$/g, "")
 }
 
 /**
@@ -99,13 +104,14 @@ const createCustomField = async (req, res) => {
       order = 0,
     } = req.body
 
-    // 1. Validate label
+    // 1. Validate label (<= 100 chars per schema)
     if (!label || typeof label !== "string" || !label.trim()) {
       return res.status(400).json({
         success: false,
         error: "Field label is required",
       })
     }
+    const cleanLabel = label.trim().slice(0, 100).trim()
 
     // 2. Validate & normalize field key/name
     const rawKey = name && typeof name === "string" && name.trim() ? name : label
@@ -182,7 +188,7 @@ const createCustomField = async (req, res) => {
       if (existing.status === "archived") {
         // Reactivate previously archived field with updated settings
         existing.status = "active"
-        existing.label = label.trim()
+        existing.label = cleanLabel
         existing.type = type
         existing.options = sanitizedOptions
         existing.required = Boolean(required)
@@ -209,7 +215,7 @@ const createCustomField = async (req, res) => {
     const field = new CustomField({
       tenantId,
       name: cleanKey,
-      label: label.trim(),
+      label: cleanLabel,
       type,
       options: sanitizedOptions,
       required: Boolean(required),
