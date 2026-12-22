@@ -26,7 +26,7 @@ function normalizePhoneE164(phone, defaultPrefix = DEFAULT_COUNTRY_CODE) {
     return ""
   }
 
-  const trimmed = phone.trim()
+  const trimmed = phone.replace(/^p:\s*/i, "").trim()
   if (!trimmed) {
     return ""
   }

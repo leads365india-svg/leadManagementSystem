@@ -875,6 +875,7 @@ const verifyCSRF = (allowedOrigins = []) => {
     // Skip CSRF verification for public integration webhooks and login/trial signup routes (no session to protect)
     const isCsrfExemptPath =
       cleanPath === "/api/integrations/leads/website" ||
+      cleanPath === "/api/internal/google-sheets/run-sync" ||
       cleanPath.startsWith("/api/integrations/webhooks") ||
       cleanPath.startsWith("/api/webhooks/") ||
       cleanPath.startsWith("/api/public/tickets") ||

@@ -95,6 +95,14 @@ async function startWorker() {
     scheduler.startScheduler()
     console.log(`✅ [Worker] Recurring job scheduler initialized.`)
 
+    // Start Google Sheets bounded polling cron if enabled
+    try {
+      const { startSheetSyncCron } = require("./jobs/sheetSyncCron")
+      startSheetSyncCron()
+    } catch (sheetCronErr) {
+      console.warn("⚠️ [Worker] Google Sheets sync cron notice:", sheetCronErr.message)
+    }
+
     // Start polling loop
     processNext()
     console.log(`✅ [Worker] Polling queue for jobs...`)
@@ -119,6 +127,11 @@ async function shutdown(signal) {
   try {
     const { stopMetaPollers } = require("./services/metaPoller.service")
     stopMetaPollers()
+  } catch (_) {}
+
+  try {
+    const { stopSheetSyncCron } = require("./jobs/sheetSyncCron")
+    stopSheetSyncCron()
   } catch (_) {}
 
   if (activeJob) {

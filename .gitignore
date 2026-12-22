@@ -28,6 +28,12 @@ frontend/.env
 frontend/.env.*
 !frontend/.env.example
 
+# Google Service Account & Private Key Material
+*service-account*.json
+*google-credentials*.json
+credentials*.json
+*.pem
+
 # Debug and runtime logs
 *.log
 npm-debug.log*

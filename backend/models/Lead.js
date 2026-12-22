@@ -247,6 +247,29 @@ const leadSchema = new mongoose.Schema(
       default: "",
       trim: true,
     },
+    formName: {
+      type: String,
+      default: undefined,
+      trim: true,
+    },
+    externalLeadId: {
+      type: String,
+      default: undefined,
+      trim: true,
+      set: (v) => (typeof v === "string" && v.trim() ? v.trim() : undefined),
+    },
+    externalSource: {
+      type: String,
+      default: undefined,
+      trim: true,
+      set: (v) => (typeof v === "string" && v.trim() ? v.trim() : undefined),
+    },
+    sheetConfigId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "SheetSyncConfig",
+      default: undefined,
+      index: true,
+    },
     // Multi-tenant Meta (Facebook & Instagram) Lead Ads attribution fields
     metaLeadId: {
       type: String,
@@ -532,6 +555,7 @@ leadSchema.index({ createdAt: -1 })
 leadSchema.index({ name: "text", email: "text" })
 leadSchema.index({ tenantId: 1, "metadata.idempotencyKey": 1 }, { unique: true, partialFilterExpression: { "metadata.idempotencyKey": { $type: "string" } } })
 leadSchema.index({ tenantId: 1, metaLeadId: 1 }, { unique: true, partialFilterExpression: { metaLeadId: { $type: "string" } } })
+leadSchema.index({ tenantId: 1, externalLeadId: 1 }, { unique: true, partialFilterExpression: { externalLeadId: { $type: "string" } } })
 leadSchema.index({ tenantId: 1, "metadata.verificationTokenHash": 1 }, { sparse: true })
 
 // Phase 6 Required Compound Indexes

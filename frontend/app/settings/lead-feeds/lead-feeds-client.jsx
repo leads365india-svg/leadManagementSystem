@@ -7,6 +7,7 @@ import { apiClient, API_BASE_URL } from "@/lib/api"
 import { ScrollableTabs } from "@/components/ui/scrollable-tabs"
 import DirectoryIntegrationPanel from "@/components/integrations/directory-integration-panel"
 import MetaLeadAdsPanel from "@/components/integrations/meta-lead-ads-panel"
+import GoogleSheetsPanel from "@/components/integrations/google-sheets-panel"
 import {
   Globe,
   Key,
@@ -55,6 +56,7 @@ import {
   QrCode,
   MessageSquare,
   Smartphone,
+  FileSpreadsheet,
 } from "lucide-react"
 
 const DEFAULT_BLOCKED_DOMAINS = [
@@ -2119,6 +2121,22 @@ export default function LeadFeedsClient() {
 
         <button
           type="button"
+          onClick={() => setActiveTab("google-sheets")}
+          className={`flex items-center space-x-1.5 py-2.5 px-3 text-xs sm:text-[13px] font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === "google-sheets"
+              ? "border-emerald-600 text-emerald-700 bg-emerald-50/40 rounded-t-lg"
+              : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
+          }`}
+        >
+          <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+          <span>Google Sheets</span>
+          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+            Sync
+          </span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab("generic")}
           className={`flex items-center space-x-1.5 py-2.5 px-3 text-xs sm:text-[13px] font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
             activeTab === "generic"
@@ -3982,6 +4000,11 @@ export default function LeadFeedsClient() {
       {activeTab === "meta" && (
         <MetaLeadAdsPanel onStatusChange={loadMetaStatus} />
       )}
+
+      {/* ========================================================
+          TAB 3A: GOOGLE SHEETS MULTI-TENANT LEAD SYNC
+      ======================================================== */}
+      {activeTab === "google-sheets" && <GoogleSheetsPanel />}
 
       {/* ========================================================
           TAB 3B: OFFICIAL WHATSAPP CLOUD API (CLICK-TO-WHATSAPP ADS & DIRECT REPLY)

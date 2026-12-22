@@ -19,6 +19,7 @@ const superAdminRoutes = require("./routes/superAdminRoutes")
 const integrationRoutes = require("./routes/integrationRoutes")
 const metaWebhookRoutes = require("./routes/metaWebhook.routes")
 const metaIntegrationRoutes = require("./routes/metaIntegration.routes")
+const googleSheetsRoutes = require("./routes/googleSheets")
 const inboundWebhookRoutes = require("./routes/inboundWebhook.routes")
 const followUpRoutes = require("./routes/followUpRoutes")
 const staffRoutes = require("./routes/staffRoutes")
@@ -399,6 +400,8 @@ app.use("/api/audit-logs", auditRoutes)
 app.use("/api/admin/queues", queueMonitorRoutes)
 app.use("/api/webhooks/inbound", inboundWebhookRoutes)
 app.use("/api/integrations/meta", integrationLimiter, metaIntegrationRoutes)
+app.use("/api/integrations/google-sheets", integrationLimiter, googleSheetsRoutes.router)
+app.use("/api/internal/google-sheets", googleSheetsRoutes.internalRouter)
 app.use("/api/integrations", integrationLimiter, integrationRoutes)
 app.use("/api/custom-fields", customFieldRoutes)
 app.use("/api/ai-knowledge", aiKnowledgeRoutes)
@@ -476,6 +479,10 @@ const setupGracefulShutdown = (httpServer) => {
       try {
         const { stopMetaPollers } = require("./services/metaPoller.service")
         stopMetaPollers()
+      } catch (_e) {}
+      try {
+        const { stopSheetSyncCron } = require("./jobs/sheetSyncCron")
+        stopSheetSyncCron()
       } catch (_e) {}
 
       // 0.4 Shutdown Gemini Live sessions
@@ -640,9 +647,11 @@ const startServer = async () => {
       const scheduler = require("./services/schedulerService")
       const { initMetaLeadQueue } = require("./services/metaLeadQueue.service")
       const { startMetaPollers } = require("./services/metaPoller.service")
+      const { startSheetSyncCron } = require("./jobs/sheetSyncCron")
       initMetaLeadQueue({ startWorker: true })
       startMetaPollers()
       scheduler.startScheduler()
+      startSheetSyncCron()
       worker.processNext()
       console.log("✅ Background queue worker polling loop active.")
     }

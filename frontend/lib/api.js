@@ -975,6 +975,62 @@ class ApiClient {
     })
   }
 
+  // --- Multi-Tenant Google Sheets Lead Sync ---
+  async getGoogleSheetServiceAccount() {
+    return this.request("/integrations/google-sheets/service-account")
+  }
+
+  async inspectGoogleSheet(payload) {
+    return this.request("/integrations/google-sheets/inspect", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async connectGoogleSheet(payload) {
+    return this.request("/integrations/google-sheets", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async listGoogleSheets() {
+    return this.request("/integrations/google-sheets")
+  }
+
+  async getGoogleSheet(id) {
+    return this.request(`/integrations/google-sheets/${encodeURIComponent(id)}`)
+  }
+
+  async updateGoogleSheet(id, payload) {
+    return this.request(`/integrations/google-sheets/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload || {}),
+    })
+  }
+
+  async syncGoogleSheetNow(id) {
+    return this.request(`/integrations/google-sheets/${encodeURIComponent(id)}/sync-now`, {
+      method: "POST",
+    })
+  }
+
+  async rescanGoogleSheet(id) {
+    return this.request(`/integrations/google-sheets/${encodeURIComponent(id)}/rescan`, {
+      method: "POST",
+    })
+  }
+
+  async getGoogleSheetLogs(id) {
+    return this.request(`/integrations/google-sheets/${encodeURIComponent(id)}/logs`)
+  }
+
+  async disconnectGoogleSheet(id) {
+    return this.request(`/integrations/google-sheets/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    })
+  }
+
   // --- Phase 24: Generic Connector (Zapier, Make, n8n, Pabbly) Endpoints ---
   async getGenericConnectorStatus() {
     return this.request("/integrations/generic/status")
