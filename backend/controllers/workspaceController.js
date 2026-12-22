@@ -16,6 +16,10 @@ const crypto = require("crypto")
 const dns = require("dns").promises
 const audit = require("../services/auditService")
 const { getAccountEntitlementsByTenantId } = require("../services/trialEntitlementService")
+const {
+  ensureTenantDefaultWorkspaceMemberships,
+  migrateUnscopedRecordsToWorkspace,
+} = require("../services/defaultWorkspaceService")
 
 // Helper to normalize and generate URL slug
 const slugify = (text) => {
@@ -869,17 +873,71 @@ const toggleWorkspaceMode = async (req, res) => {
       }
     }
 
+    const wasEnabled = Boolean(account.workspaceModeEnabled)
+    const priorVisibleWsCount = enabled
+      ? await Workspace.countDocuments({
+          tenantId,
+          status: "active",
+          isSystemManaged: { $ne: true },
+        }).setOptions({ skipTenantFilter: true })
+      : 0
+
     account.workspaceModeEnabled = enabled
     await account.save()
-
-    // Never automatically create a visible default/primary workspace when enabling multi-workspace mode.
-    // Organizations start with All Projects (consolidated tenant data) and only see explicitly created workspaces.
     invalidateAccountWorkspaceModeCache(tenantId)
+
+    let defaultProvisioning = null
+    let recordMigration = null
+    if (enabled) {
+      defaultProvisioning = await ensureTenantDefaultWorkspaceMemberships(tenantId, {
+        includeAllWhenZeroStaff: true,
+        accountDoc: account,
+      })
+
+      if ((!wasEnabled || priorVisibleWsCount === 0) && defaultProvisioning?.workspaceId) {
+        recordMigration = await migrateUnscopedRecordsToWorkspace({
+          tenantId,
+          targetWorkspaceId: defaultProvisioning.workspaceId,
+          dryRun: false,
+          includeArchivedSystemManaged: false,
+        })
+      }
+
+      const [unscopedLeadsCount, unscopedFollowUpsCount] = await Promise.all([
+        Lead.countDocuments({
+          tenantId,
+          isDeleted: { $ne: true },
+          $or: [{ workspaceId: null }, { workspaceId: { $exists: false } }],
+        }).setOptions({ skipTenantFilter: true }),
+        FollowUp.countDocuments({
+          tenantId,
+          $or: [{ workspaceId: null }, { workspaceId: { $exists: false } }],
+        }).setOptions({ skipTenantFilter: true }),
+      ])
+
+      defaultProvisioning.unscopedLeadsCount = unscopedLeadsCount
+      defaultProvisioning.unscopedFollowUpsCount = unscopedFollowUpsCount
+    }
 
     return res.status(200).json({
       success: true,
       message: `Multi-workspace mode ${enabled ? "enabled" : "disabled"} successfully`,
       workspaceModeEnabled: account.workspaceModeEnabled,
+      ...(defaultProvisioning
+        ? {
+            defaultWorkspaceId: defaultProvisioning.workspaceId
+              ? defaultProvisioning.workspaceId.toString()
+              : null,
+            createdDefaultWorkspace: Boolean(defaultProvisioning.createdWorkspace),
+            assignedStaffCount: Array.isArray(defaultProvisioning.usersAssigned)
+              ? defaultProvisioning.usersAssigned.length
+              : 0,
+            migratedRecordsTotal: recordMigration ? recordMigration.totalModified : 0,
+            migratedByCollection: recordMigration ? recordMigration.byCollection : {},
+            unscopedLeadsCount: defaultProvisioning.unscopedLeadsCount || 0,
+            unscopedFollowUpsCount: defaultProvisioning.unscopedFollowUpsCount || 0,
+          }
+        : {}),
     })
   } catch (error) {
     console.error("Error toggling workspace mode:", error.message)

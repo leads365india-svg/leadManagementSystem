@@ -5,10 +5,18 @@ const Team = require("../models/Team")
 const Role = require("../models/Role")
 const Account = require("../models/Account")
 const Lead = require("../models/Lead")
+const Workspace = require("../models/Workspace")
+const WorkspaceMembership = require("../models/WorkspaceMembership")
 const assignmentService = require("../services/assignmentService")
 const audit = require("../services/auditService")
 const { getEffectiveTenant, runWithTenantContext } = require("../middleware/tenantContext")
 const { assertTenantSeatQuota, isAdminRole } = require("../services/trialEntitlementService")
+const {
+  normalizeExplicitWorkspaceCandidates,
+  validateExplicitTenantWorkspaces,
+  resolveOrCreateDefaultTenantWorkspaceId,
+  upsertStaffWorkspaceMemberships,
+} = require("../services/defaultWorkspaceService")
 
 const sendSeatLimitError = (res, limitErr) => {
   return res.status(limitErr.statusCode || limitErr.status || 403).json({
@@ -41,13 +49,6 @@ const DEFAULT_ALLOWED_ROLE_SLUGS = [
   "agent",
   "viewer",
 ]
-
-const toWorkspaceMembershipRole = (staffRole) => {
-  if (staffRole === "account_admin" || staffRole === "workspace_admin") return "workspace_admin"
-  if (staffRole === "manager") return "manager"
-  if (staffRole === "viewer") return "viewer"
-  return "agent"
-}
 
 // Helper to escape regex special characters
 const escapeRegex = (str) => {
@@ -229,6 +230,7 @@ const createStaff = async (req, res) => {
       password = null,
       temporaryPassword = null,
       workspaceId = null,
+      workspaceIds = null,
     } = req.body
 
     if (!name || typeof name !== "string" || !name.trim()) {
@@ -259,6 +261,29 @@ const createStaff = async (req, res) => {
 
     const matchedRole = tenantRoles.find((r) => r.slug === requestedRole)
     const roleIdToAssign = matchedRole ? matchedRole._id : null
+    const targetIsAdmin =
+      requestedRole === "account_admin" ||
+      requestedRole === "super_admin" ||
+      isAdminRole(requestedRole, matchedRole)
+
+    const { hadExplicitBodyInput, candidates: explicitWsCandidates } = normalizeExplicitWorkspaceCandidates({
+      workspaceIds,
+      workspaceId,
+    })
+    let validatedExplicitWsIds = []
+    if (hadExplicitBodyInput && targetTenantId) {
+      try {
+        validatedExplicitWsIds = await validateExplicitTenantWorkspaces({
+          tenantId: targetTenantId,
+          candidates: explicitWsCandidates,
+        })
+      } catch (wsValidationErr) {
+        return res.status(wsValidationErr.status || 400).json({
+          success: false,
+          error: wsValidationErr.message,
+        })
+      }
+    }
 
     const cleanEmail = email.toLowerCase().trim()
 
@@ -331,22 +356,50 @@ const createStaff = async (req, res) => {
       })
     }
 
-    // 5. Workspace assignment & membership
-    const effectiveWorkspaceId = workspaceId || req.headers["x-workspace-id"] || req.workspaceId
-    if (effectiveWorkspaceId && targetTenantId) {
+    // 5. Workspace assignment & membership (preserve explicit/header single workspace;
+    // for non-admin staff without explicit workspaceIds, auto-assign default/sole workspace without breaching multi-workspace isolation)
+    if (targetTenantId) {
       try {
-        const WorkspaceMembership = require("../models/WorkspaceMembership")
-        await WorkspaceMembership.findOneAndUpdate(
-          { tenantId: targetTenantId, workspaceId: effectiveWorkspaceId, userId: newStaff._id },
-          {
-            $setOnInsert: {
+        let targetWorkspaceIds = validatedExplicitWsIds
+
+        if (targetWorkspaceIds.length === 0) {
+          const rawHeaderWs = req.headers["x-workspace-id"] || req.workspaceId
+          const cleanHeaderWs = rawHeaderWs ? String(rawHeaderWs).trim() : ""
+          if (
+            cleanHeaderWs &&
+            cleanHeaderWs !== "all" &&
+            cleanHeaderWs !== "unassigned" &&
+            mongoose.Types.ObjectId.isValid(cleanHeaderWs)
+          ) {
+            const matchedHeaderWs = await Workspace.findOne({
+              _id: cleanHeaderWs,
+              tenantId: targetTenantId,
               status: "active",
-              role: toWorkspaceMembershipRole(newStaff.role),
-              createdAt: new Date(),
-            },
-          },
-          { upsert: true, new: true }
-        )
+            })
+              .setOptions({ skipTenantFilter: true })
+              .select("_id")
+              .lean()
+            if (matchedHeaderWs?._id) {
+              targetWorkspaceIds = [matchedHeaderWs._id]
+            }
+          }
+        }
+
+        if (targetWorkspaceIds.length === 0 && requestedRole !== "account_admin" && requestedRole !== "super_admin") {
+          const defaultWsId = await resolveOrCreateDefaultTenantWorkspaceId(targetTenantId)
+          if (defaultWsId) {
+            targetWorkspaceIds = [defaultWsId]
+          }
+        }
+
+        if (targetWorkspaceIds.length > 0) {
+          await upsertStaffWorkspaceMemberships({
+            tenantId: targetTenantId,
+            user: newStaff,
+            workspaceIds: targetWorkspaceIds,
+            roleDoc: matchedRole,
+          })
+        }
       } catch (wsErr) {
         console.warn("Failed to associate staff with workspace:", wsErr.message)
       }
@@ -492,7 +545,7 @@ const updateStaff = async (req, res) => {
       return res.status(404).json({ success: false, error: "Staff member not found" })
     }
 
-    const { name, phone, role, teamId, managerId, maxOpenLeads, isActive, status } = req.body
+    const { name, phone, role, teamId, managerId, maxOpenLeads, isActive, status, workspaceId, workspaceIds } = req.body
 
     const wasInactive = staff.isActive === false || staff.status === "suspended"
     const requestedReactivate = wasInactive && (isActive === true || status === "active")
@@ -530,6 +583,27 @@ const updateStaff = async (req, res) => {
     const isBucketTransition = Boolean(
       !wasInactive && requestedRole && requestedRole !== previousRole && wasAdminBucket !== targetAdminBucket,
     )
+
+    let validatedUpdateWsIds = null
+    if (targetTenant) {
+      const { hadExplicitBodyInput, candidates: explicitWsCandidates } = normalizeExplicitWorkspaceCandidates({
+        workspaceIds,
+        workspaceId,
+      })
+      if (hadExplicitBodyInput) {
+        try {
+          validatedUpdateWsIds = await validateExplicitTenantWorkspaces({
+            tenantId: targetTenant,
+            candidates: explicitWsCandidates,
+          })
+        } catch (wsValidationErr) {
+          return res.status(wsValidationErr.status || 400).json({
+            success: false,
+            error: wsValidationErr.message,
+          })
+        }
+      }
+    }
 
     if ((requestedReactivate || isBucketTransition) && targetTenant) {
       try {
@@ -578,6 +652,39 @@ const updateStaff = async (req, res) => {
     }
 
     await staff.save()
+
+    // Ensure non-admin staff member has workspace membership when updated without explicit workspaceIds
+    if (targetTenant) {
+      try {
+        if (Array.isArray(validatedUpdateWsIds) && validatedUpdateWsIds.length > 0) {
+          await upsertStaffWorkspaceMemberships({
+            tenantId: targetTenant,
+            user: staff,
+            workspaceIds: validatedUpdateWsIds,
+            roleDoc: effectiveTargetRoleDoc,
+          })
+        } else if (staff.role !== "account_admin" && staff.role !== "super_admin") {
+          const activeCount = await WorkspaceMembership.countDocuments({
+            tenantId: targetTenant,
+            userId: staff._id,
+            status: "active",
+          }).setOptions({ skipTenantFilter: true })
+          if (activeCount === 0) {
+            const defaultWsId = await resolveOrCreateDefaultTenantWorkspaceId(targetTenant)
+            if (defaultWsId) {
+              await upsertStaffWorkspaceMemberships({
+                tenantId: targetTenant,
+                user: staff,
+                workspaceIds: [defaultWsId],
+                roleDoc: effectiveTargetRoleDoc,
+              })
+            }
+          }
+        }
+      } catch (wsErr) {
+        console.warn("Failed to ensure workspace membership during staff update:", wsErr.message)
+      }
+    }
 
     // If team changed, update Team membership lists
     if (newTeamId !== undefined && previousTeamId !== newTeamId) {
@@ -689,6 +796,39 @@ const toggleStaffStatus = async (req, res) => {
     }
 
     await staff.save()
+
+    // Ensure non-admin staff member has workspace membership when updated without explicit workspaceIds
+    if (targetTenant) {
+      try {
+        if (Array.isArray(validatedUpdateWsIds) && validatedUpdateWsIds.length > 0) {
+          await upsertStaffWorkspaceMemberships({
+            tenantId: targetTenant,
+            user: staff,
+            workspaceIds: validatedUpdateWsIds,
+            roleDoc: effectiveTargetRoleDoc,
+          })
+        } else if (staff.role !== "account_admin" && staff.role !== "super_admin") {
+          const activeCount = await WorkspaceMembership.countDocuments({
+            tenantId: targetTenant,
+            userId: staff._id,
+            status: "active",
+          }).setOptions({ skipTenantFilter: true })
+          if (activeCount === 0) {
+            const defaultWsId = await resolveOrCreateDefaultTenantWorkspaceId(targetTenant)
+            if (defaultWsId) {
+              await upsertStaffWorkspaceMemberships({
+                tenantId: targetTenant,
+                user: staff,
+                workspaceIds: [defaultWsId],
+                roleDoc: effectiveTargetRoleDoc,
+              })
+            }
+          }
+        }
+      } catch (wsErr) {
+        console.warn("Failed to ensure workspace membership during staff update:", wsErr.message)
+      }
+    }
 
     let reassignSummary = null
     if (!nextActive && (req.body.reassignTo || req.body.sendToPool)) {
@@ -813,6 +953,39 @@ const adminResetPassword = async (req, res) => {
       staff.tokenVersion = (staff.tokenVersion || 1) + 1
       await staff.save()
 
+    // Ensure non-admin staff member has workspace membership when updated without explicit workspaceIds
+    if (targetTenant) {
+      try {
+        if (Array.isArray(validatedUpdateWsIds) && validatedUpdateWsIds.length > 0) {
+          await upsertStaffWorkspaceMemberships({
+            tenantId: targetTenant,
+            user: staff,
+            workspaceIds: validatedUpdateWsIds,
+            roleDoc: effectiveTargetRoleDoc,
+          })
+        } else if (staff.role !== "account_admin" && staff.role !== "super_admin") {
+          const activeCount = await WorkspaceMembership.countDocuments({
+            tenantId: targetTenant,
+            userId: staff._id,
+            status: "active",
+          }).setOptions({ skipTenantFilter: true })
+          if (activeCount === 0) {
+            const defaultWsId = await resolveOrCreateDefaultTenantWorkspaceId(targetTenant)
+            if (defaultWsId) {
+              await upsertStaffWorkspaceMemberships({
+                tenantId: targetTenant,
+                user: staff,
+                workspaceIds: [defaultWsId],
+                roleDoc: effectiveTargetRoleDoc,
+              })
+            }
+          }
+        }
+      } catch (wsErr) {
+        console.warn("Failed to ensure workspace membership during staff update:", wsErr.message)
+      }
+    }
+
       return res.status(200).json({
         success: true,
         message: `Password for ${staff.name} has been updated directly. Prior sessions invalidated.`,
@@ -827,6 +1000,39 @@ const adminResetPassword = async (req, res) => {
     staff.resetPasswordTokenHash = resetTokenHash
     staff.resetPasswordTokenExpiresAt = resetTokenExpiresAt
     await staff.save()
+
+    // Ensure non-admin staff member has workspace membership when updated without explicit workspaceIds
+    if (targetTenant) {
+      try {
+        if (Array.isArray(validatedUpdateWsIds) && validatedUpdateWsIds.length > 0) {
+          await upsertStaffWorkspaceMemberships({
+            tenantId: targetTenant,
+            user: staff,
+            workspaceIds: validatedUpdateWsIds,
+            roleDoc: effectiveTargetRoleDoc,
+          })
+        } else if (staff.role !== "account_admin" && staff.role !== "super_admin") {
+          const activeCount = await WorkspaceMembership.countDocuments({
+            tenantId: targetTenant,
+            userId: staff._id,
+            status: "active",
+          }).setOptions({ skipTenantFilter: true })
+          if (activeCount === 0) {
+            const defaultWsId = await resolveOrCreateDefaultTenantWorkspaceId(targetTenant)
+            if (defaultWsId) {
+              await upsertStaffWorkspaceMemberships({
+                tenantId: targetTenant,
+                user: staff,
+                workspaceIds: [defaultWsId],
+                roleDoc: effectiveTargetRoleDoc,
+              })
+            }
+          }
+        }
+      } catch (wsErr) {
+        console.warn("Failed to ensure workspace membership during staff update:", wsErr.message)
+      }
+    }
 
     const protocol = req.headers["x-forwarded-proto"] || req.protocol || "http"
     const host = req.get("host") || "localhost:3000"
